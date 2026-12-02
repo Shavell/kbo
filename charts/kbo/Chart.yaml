@@ -1,0 +1,24 @@
+apiVersion: v2
+name: kbo
+description: Kubernetes backup operator - datastore snapshots, cleaned manifests and volume data backed up to S3-compatible object storage, NFS or a volume
+type: application
+# Chart and app share one version line; bump both for every release.
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.29.0-0"
+home: https://github.com/Shavell/kbo
+sources:
+  - https://github.com/Shavell/kbo
+keywords:
+  - kubernetes
+  - backup
+  - restore
+  - operator
+  - etcd
+  - s3
+  - nfs
+maintainers:
+  - name: Shavell
+    url: https://github.com/Shavell
+annotations:
+  artifacthub.io/license: GPL-3.0-only

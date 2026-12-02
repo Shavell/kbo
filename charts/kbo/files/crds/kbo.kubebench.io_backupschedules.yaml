@@ -1,0 +1,674 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: backupschedules.kbo.kubebench.io
+spec:
+  group: kbo.kubebench.io
+  names:
+    categories:
+    - kbo
+    kind: BackupSchedule
+    listKind: BackupScheduleList
+    plural: backupschedules
+    shortNames:
+    - kbs
+    singular: backupschedule
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.schedule
+      name: Schedule
+      type: string
+    - jsonPath: .spec.suspend
+      name: Suspend
+      type: boolean
+    - jsonPath: .status.lastBackup
+      name: Last backup
+      type: string
+    - jsonPath: .status.lastBackupPhase
+      name: Last phase
+      type: string
+    - jsonPath: .status.lastSuccessfulTime
+      name: Last success
+      type: date
+    - jsonPath: .status.nextScheduleTime
+      name: Next
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          BackupSchedule creates a Backup from its template at every scheduled time
+          and deletes the Backups its retention no longer keeps.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: BackupScheduleSpec describes a recurring backup.
+            properties:
+              concurrencyPolicy:
+                default: Forbid
+                description: |-
+                  ConcurrencyPolicy says what happens when the previous backup of the
+                  schedule still runs at the next scheduled time.
+                enum:
+                - Forbid
+                - Allow
+                type: string
+              retention:
+                description: Retention says which backups of the schedule are kept.
+                properties:
+                  keepDaily:
+                    description: KeepDaily keeps the newest backup of each of the
+                      last N days that have one.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  keepFailed:
+                    description: |-
+                      KeepFailed keeps the newest N failed or partially failed backups for
+                      inspection. Defaults to 3.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  keepLast:
+                    description: KeepLast keeps the newest N completed backups.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  keepMonthly:
+                    description: KeepMonthly keeps the newest backup of each of the
+                      last N months that have one.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  keepWeekly:
+                    description: KeepWeekly keeps the newest backup of each of the
+                      last N ISO weeks that have one.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                type: object
+              schedule:
+                description: |-
+                  Schedule in cron format with five fields (minute, hour, day of month,
+                  month, day of week), or a descriptor such as "@daily" or "@every 6h".
+                maxLength: 128
+                minLength: 1
+                type: string
+              startingDeadlineSeconds:
+                description: |-
+                  StartingDeadlineSeconds is how late a run may start when its time was
+                  missed (the operator was down or the schedule suspended). A missed
+                  run older than this is skipped; unset means a missed run is always
+                  started once.
+                format: int64
+                minimum: 1
+                type: integer
+              suspend:
+                description: Suspend stops new runs; running backups continue.
+                type: boolean
+              template:
+                description: Template of the Backup created at every run.
+                properties:
+                  annotations:
+                    additionalProperties:
+                      type: string
+                    description: Annotations added to every Backup of the schedule.
+                    type: object
+                  labels:
+                    additionalProperties:
+                      type: string
+                    description: Labels added to every Backup of the schedule.
+                    type: object
+                  spec:
+                    description: Spec of the Backups.
+                    properties:
+                      deletionPolicy:
+                        default: Delete
+                        description: |-
+                          DeletionPolicy says what happens to the stored data when the Backup
+                          object is deleted: Delete (default) removes it from the storage,
+                          Retain keeps it. Retained data is imported again as a Backup at the
+                          next scan of the storage.
+                        enum:
+                        - Delete
+                        - Retain
+                        type: string
+                      etcd:
+                        default: {}
+                        description: |-
+                          Etcd configures the snapshot of the cluster datastore: etcd, or the
+                          SQLite database of a single-server k3s cluster.
+                        properties:
+                          distribution:
+                            default: Auto
+                            description: |-
+                              Distribution says where the datastore is found. Auto detects k3s,
+                              RKE2 and kubeadm control planes; on a cluster whose control plane is
+                              not reachable (a managed service) the snapshot is skipped with a
+                              warning. With any other value a datastore that cannot be reached
+                              fails the backup.
+                            enum:
+                            - Auto
+                            - K3s
+                            - RKE2
+                            - Kubeadm
+                            - External
+                            type: string
+                          enabled:
+                            default: true
+                            description: Enabled includes the datastore snapshot in
+                              the backup.
+                            type: boolean
+                          endpoints:
+                            description: |-
+                              Endpoints of the etcd members, for example
+                              ["https://10.0.0.10:2379"]. Only with distribution External.
+                            items:
+                              type: string
+                            maxItems: 16
+                            type: array
+                            x-kubernetes-list-type: atomic
+                          nodeSelector:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              NodeSelector picks the control-plane nodes the snapshot pod may run
+                              on. Defaults to the control-plane label of the distribution.
+                            type: object
+                          tlsSecretRef:
+                            description: |-
+                              TLSSecretRef names a Secret in the operator namespace with the keys
+                              "ca.crt", "tls.crt" and "tls.key" used to reach the endpoints. Only
+                              with distribution External.
+                            properties:
+                              name:
+                                description: Name of the Secret in the operator namespace.
+                                maxLength: 253
+                                minLength: 1
+                                type: string
+                            required:
+                            - name
+                            type: object
+                        type: object
+                        x-kubernetes-validations:
+                        - message: endpoints are required when distribution is External
+                          rule: '!has(self.distribution) || self.distribution != ''External''
+                            || (has(self.endpoints) && size(self.endpoints) > 0)'
+                        - message: endpoints are only used when distribution is External
+                          rule: '!has(self.endpoints) || size(self.endpoints) == 0
+                            || (has(self.distribution) && self.distribution == ''External'')'
+                      manifests:
+                        default: {}
+                        description: Manifests configures the export of the cluster's
+                          objects as YAML files.
+                        properties:
+                          cleanup:
+                            default: {}
+                            description: Cleanup configures how exported objects are
+                              cleaned.
+                            properties:
+                              enabled:
+                                default: true
+                                description: |-
+                                  Enabled removes the fields the API server and controllers fill in:
+                                  metadata such as uid, resourceVersion, creationTimestamp and
+                                  managedFields, owner references, the status, bookkeeping annotations,
+                                  allocated addresses of Services, node assignments and the like. Set
+                                  it to false to store objects exactly as the API returns them.
+                                type: boolean
+                              keepStatus:
+                                description: KeepStatus keeps the status of every
+                                  object.
+                                type: boolean
+                              removeAnnotations:
+                                description: |-
+                                  RemoveAnnotations lists more annotation keys to remove. An entry that
+                                  ends with "*" matches every key with that prefix, for example
+                                  "example.com/*".
+                                items:
+                                  type: string
+                                maxItems: 128
+                                type: array
+                                x-kubernetes-list-type: set
+                              removeLabels:
+                                description: RemoveLabels lists more label keys to
+                                  remove, with the same notation.
+                                items:
+                                  type: string
+                                maxItems: 128
+                                type: array
+                                x-kubernetes-list-type: set
+                            type: object
+                          enabled:
+                            default: true
+                            description: Enabled includes the manifests in the backup.
+                            type: boolean
+                          excludedNamespaces:
+                            description: |-
+                              Namespaces to leave out, as names or patterns with "*". An exclusion
+                              wins over an inclusion.
+                            items:
+                              type: string
+                            maxItems: 256
+                            type: array
+                            x-kubernetes-list-type: set
+                          excludedResources:
+                            description: |-
+                              Resource types to leave out, in the same notation. An exclusion wins
+                              over an inclusion.
+                            items:
+                              type: string
+                            maxItems: 256
+                            type: array
+                            x-kubernetes-list-type: set
+                          includeClusterResources:
+                            default: true
+                            description: |-
+                              IncludeClusterResources exports cluster-scoped objects (namespaces,
+                              CustomResourceDefinitions, ClusterRoles, StorageClasses,
+                              PersistentVolumes and so on) as well.
+                            type: boolean
+                          includedNamespaces:
+                            description: |-
+                              Namespaces to include. Entries are names or patterns with "*" (for
+                              example "team-*"). Empty means every namespace.
+                            items:
+                              type: string
+                            maxItems: 256
+                            type: array
+                            x-kubernetes-list-type: set
+                          includedResources:
+                            description: |-
+                              Resource types to include. An entry is "<resource>.<group>" (for
+                              example "deployments.apps"), "<resource>" (that plural name in any
+                              group, for example "secrets"), "*.<group>" (every resource of a group)
+                              or "*". Empty means every resource type.
+                            items:
+                              type: string
+                            maxItems: 256
+                            type: array
+                            x-kubernetes-list-type: set
+                          labelSelector:
+                            description: LabelSelector limits the export to objects
+                              with matching labels.
+                            properties:
+                              matchExpressions:
+                                description: matchExpressions is a list of label selector
+                                  requirements. The requirements are ANDed.
+                                items:
+                                  description: |-
+                                    A label selector requirement is a selector that contains values, a key, and an operator that
+                                    relates the key and values.
+                                  properties:
+                                    key:
+                                      description: key is the label key that the selector
+                                        applies to.
+                                      type: string
+                                    operator:
+                                      description: |-
+                                        operator represents a key's relationship to a set of values.
+                                        Valid operators are In, NotIn, Exists and DoesNotExist.
+                                      type: string
+                                    values:
+                                      description: |-
+                                        values is an array of string values. If the operator is In or NotIn,
+                                        the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                        the values array must be empty. This array is replaced during a strategic
+                                        merge patch.
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                  required:
+                                  - key
+                                  - operator
+                                  type: object
+                                type: array
+                                x-kubernetes-list-type: atomic
+                              matchLabels:
+                                additionalProperties:
+                                  type: string
+                                description: |-
+                                  matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                  map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                  operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                type: object
+                            type: object
+                            x-kubernetes-map-type: atomic
+                        type: object
+                      storageRef:
+                        description: StorageRef names the BackupStorage that receives
+                          the backup.
+                        properties:
+                          name:
+                            description: Name of the BackupStorage.
+                            maxLength: 63
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      timeout:
+                        description: |-
+                          Timeout bounds the whole run; Jobs still running then are stopped and
+                          the backup fails. Defaults to 6h.
+                        type: string
+                      ttl:
+                        description: |-
+                          TTL is how long the backup is kept, counted from its start. When it
+                          expires the Backup object is deleted, and with it the stored data
+                          (see deletionPolicy). Unset means no expiry. Backups of a
+                          BackupSchedule are usually pruned by its retention instead.
+                        type: string
+                      volumes:
+                        default: {}
+                        description: Volumes configures the file-level copy of PersistentVolumeClaim
+                          contents.
+                        properties:
+                          enabled:
+                            default: true
+                            description: Enabled includes volume data in the backup.
+                            type: boolean
+                          excludedNamespaces:
+                            description: |-
+                              Namespaces to leave out, as names or patterns with "*". An exclusion
+                              wins over an inclusion.
+                            items:
+                              type: string
+                            maxItems: 256
+                            type: array
+                            x-kubernetes-list-type: set
+                          includedNamespaces:
+                            description: |-
+                              Namespaces to include. Entries are names or patterns with "*" (for
+                              example "team-*"). Empty means every namespace.
+                            items:
+                              type: string
+                            maxItems: 256
+                            type: array
+                            x-kubernetes-list-type: set
+                          labelSelector:
+                            description: LabelSelector limits the copy to PersistentVolumeClaims
+                              with matching labels.
+                            properties:
+                              matchExpressions:
+                                description: matchExpressions is a list of label selector
+                                  requirements. The requirements are ANDed.
+                                items:
+                                  description: |-
+                                    A label selector requirement is a selector that contains values, a key, and an operator that
+                                    relates the key and values.
+                                  properties:
+                                    key:
+                                      description: key is the label key that the selector
+                                        applies to.
+                                      type: string
+                                    operator:
+                                      description: |-
+                                        operator represents a key's relationship to a set of values.
+                                        Valid operators are In, NotIn, Exists and DoesNotExist.
+                                      type: string
+                                    values:
+                                      description: |-
+                                        values is an array of string values. If the operator is In or NotIn,
+                                        the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                        the values array must be empty. This array is replaced during a strategic
+                                        merge patch.
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                  required:
+                                  - key
+                                  - operator
+                                  type: object
+                                type: array
+                                x-kubernetes-list-type: atomic
+                              matchLabels:
+                                additionalProperties:
+                                  type: string
+                                description: |-
+                                  matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                  map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                  operator is "In", and the values array contains only "value". The requirements are ANDed.
+                                type: object
+                            type: object
+                            x-kubernetes-map-type: atomic
+                          parallelism:
+                            default: 2
+                            description: Parallelism is the number of volumes copied
+                              at the same time.
+                            format: int32
+                            maximum: 32
+                            minimum: 1
+                            type: integer
+                          resources:
+                            description: |-
+                              Resources of the pods that read the volumes. Defaults to the
+                              operator's settings.
+                            properties:
+                              claims:
+                                description: |-
+                                  Claims lists the names of resources, defined in spec.resourceClaims,
+                                  that are used by this container.
+
+                                  This field depends on the
+                                  DynamicResourceAllocation feature gate.
+
+                                  This field is immutable. It can only be set for containers.
+                                items:
+                                  description: ResourceClaim references one entry
+                                    in PodSpec.ResourceClaims.
+                                  properties:
+                                    name:
+                                      description: |-
+                                        Name must match the name of one entry in pod.spec.resourceClaims of
+                                        the Pod where this field is used. It makes that resource available
+                                        inside a container.
+                                      type: string
+                                    request:
+                                      description: |-
+                                        Request is the name chosen for a request in the referenced claim.
+                                        If empty, everything from the claim is made available, otherwise
+                                        only the result of this request.
+                                      type: string
+                                  required:
+                                  - name
+                                  type: object
+                                type: array
+                                x-kubernetes-list-map-keys:
+                                - name
+                                x-kubernetes-list-type: map
+                              limits:
+                                additionalProperties:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                description: |-
+                                  Limits describes the maximum amount of compute resources allowed.
+                                  More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                                type: object
+                              requests:
+                                additionalProperties:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                description: |-
+                                  Requests describes the minimum amount of compute resources required.
+                                  If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                                  otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                                  More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                                type: object
+                            type: object
+                          runAs:
+                            default: Auto
+                            description: RunAs selects the identity of the pods that
+                              read the volumes.
+                            enum:
+                            - Auto
+                            - Root
+                            - Workload
+                            type: string
+                        type: object
+                    required:
+                    - storageRef
+                    type: object
+                required:
+                - spec
+                type: object
+              timeZone:
+                description: |-
+                  TimeZone is the IANA time zone the schedule is read in, for example
+                  "Europe/Istanbul". Defaults to UTC.
+                maxLength: 64
+                type: string
+            required:
+            - schedule
+            - template
+            type: object
+          status:
+            description: BackupScheduleStatus is the observed state of a BackupSchedule.
+            properties:
+              active:
+                description: Active lists the Backups of the schedule that are running.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              backups:
+                description: Backups is the number of Backups of the schedule that
+                  exist.
+                format: int32
+                type: integer
+              conditions:
+                description: 'Conditions: Ready.'
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              lastBackup:
+                description: LastBackup is the name of the newest Backup of the schedule.
+                type: string
+              lastBackupPhase:
+                description: LastBackupPhase is the phase of the newest Backup of
+                  the schedule.
+                enum:
+                - Pending
+                - InProgress
+                - Completed
+                - PartiallyFailed
+                - Failed
+                - Deleting
+                type: string
+              lastScheduleTime:
+                description: LastScheduleTime is the scheduled time of the newest
+                  run.
+                format: date-time
+                type: string
+              lastSuccessfulTime:
+                description: |-
+                  LastSuccessfulTime is the completion time of the newest Backup of the
+                  schedule that completed without a failure.
+                format: date-time
+                type: string
+              nextScheduleTime:
+                description: NextScheduleTime is the scheduled time of the next run.
+                format: date-time
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the generation the status was computed
+                  for.
+                format: int64
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: the name must have at most 48 characters
+          rule: self.metadata.name.size() <= 48
+    served: true
+    storage: true
+    subresources:
+      status: {}

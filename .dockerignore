@@ -1,0 +1,31 @@
+# Build context for the Dockerfile. The build reads go.mod, go.sum, LICENSE,
+# api/, cmd/ and internal/. Everything below is never needed (and some of
+# it should never reach the build daemon).
+
+# VCS, editors, agents
+.git
+.github
+.claude
+.vscode
+.idea
+**/.DS_Store
+
+# Build outputs (rebuilt inside the image)
+bin
+dist
+**/node_modules
+
+# Local state and credentials
+.env
+.env.*
+kubeconfig*
+**/*.kubeconfig
+
+# Repository content that is not part of the image
+charts
+deploy
+docs
+test
+scripts
+kubebench-plugin
+config

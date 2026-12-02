@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"fmt"
 	"unicode/utf8"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,20 +19,6 @@ const (
 	ReasonInProgress      = "InProgress"
 	ReasonPending         = "Pending"
 )
-
-// humanSize formats a byte count with binary units, for the Size column.
-func humanSize(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for v := n / unit; v >= unit; v /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
-}
 
 // clip cuts a message to what a status holds, on a character boundary.
 func clip(message string) string {

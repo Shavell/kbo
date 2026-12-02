@@ -1,0 +1,139 @@
+{{- if .Values.rbac.create }}
+{{- $fullname := include "kbo.fullname" . }}
+# What the operator needs in every namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+rules:
+  # Its own resources, their status and finalizers.
+  - apiGroups: [kbo.kubebench.io]
+    resources: [backupstorages, backups, backupschedules, restores]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [kbo.kubebench.io]
+    resources: [backupstorages/status, backups/status, backupschedules/status, restores/status]
+    verbs: [get, update, patch]
+  - apiGroups: [kbo.kubebench.io]
+    resources: [backupstorages/finalizers, backups/finalizers, backupschedules/finalizers, restores/finalizers]
+    verbs: [update]
+  # Agents run as Jobs: the volume agents next to the claims, in any namespace.
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, delete]
+  # Which claims exist, which pods use them on which node, what a namespace
+  # admits, where the control plane runs, and why a pod does not start.
+  - apiGroups: [""]
+    resources: [pods, persistentvolumeclaims, namespaces, nodes, events]
+    verbs: [get, list, watch]
+  # The PersistentVolume that mounts an NFS storage into its gateway.
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $fullname }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kbo.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# What the operator needs in its own namespace only: the gateways with their
+# Secrets, the Secrets and claims that BackupStorages name, and its lease.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fullname }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [services, secrets, persistentvolumeclaims]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # Leader election records its changes as Events.
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fullname }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kbo.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# The manifest agent reads every resource: a manifest backup holds what it
+# can read, Secrets included.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "kbo.manifestsServiceAccountName" . }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "kbo.manifestsServiceAccountName" . }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "kbo.manifestsServiceAccountName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kbo.manifestsServiceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- if .Values.rbac.restore }}
+---
+# The restore agent applies whatever a backup holds, RBAC objects included,
+# which only cluster-admin may do.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "kbo.restoreServiceAccountName" . }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kbo.restoreServiceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}

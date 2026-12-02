@@ -1,0 +1,27 @@
+{{- $fullname := include "kbo.fullname" . -}}
+kbo {{ include "kbo.version" . }} is installed as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+
+1. Wait for the operator:
+     kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ $fullname }}
+
+2. Describe where backups go (a BackupStorage) and take the first Backup:
+     https://github.com/Shavell/kbo/blob/main/docs/deployment.md#first-backup
+
+3. The datastore snapshot runs a pod with host network and a hostPath on a
+   control-plane node. If the namespace "{{ .Release.Namespace }}" enforces a Pod Security
+   level, it must be "privileged" for that pod:
+     kubectl label namespace {{ .Release.Namespace }} pod-security.kubernetes.io/enforce=privileged --overwrite
+{{- if not .Values.rbac.restore }}
+
+NOTE: rbac.restore=false. A Restore of manifests fails until the ServiceAccount
+"{{ include "kbo.restoreServiceAccountName" . }}" may write the objects it restores.
+{{- end }}
+{{- if not .Values.crds.create }}
+
+WARNING: the CRDs are not part of this release (crds.create=false). Apply the
+kbo-crds.yaml of version {{ include "kbo.version" . }} before every install and upgrade.
+{{- else if .Values.crds.keep }}
+
+The CRDs, and with them your BackupStorage, Backup, BackupSchedule and Restore
+objects, stay in the cluster on `helm uninstall` (crds.keep).
+{{- end }}

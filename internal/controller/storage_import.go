@@ -2,10 +2,8 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"path"
 
 	corev1 "k8s.io/api/core/v1"
@@ -19,9 +17,6 @@ import (
 	"github.com/Shavell/kbo/internal/layout"
 	"github.com/Shavell/kbo/internal/store"
 )
-
-// maxIndexSize bounds an index read from a storage.
-const maxIndexSize = 32 << 20
 
 // importBackups creates a Backup object for every backup in the storage
 // that this cluster does not know: backups another cluster took, or this
@@ -75,35 +70,16 @@ func (r *StorageReconciler) importBackups(ctx context.Context, storage *kbov1.Ba
 	return nil
 }
 
-// readIndex reads and checks the index of a backup.
+// readIndex reads the index of a backup that can be restored.
 func readIndex(ctx context.Context, s store.Store, name string) (*layout.Index, error) {
-	rc, _, err := s.Get(ctx, layout.IndexKey(name))
+	index, err := layout.ReadIndex(ctx, s, name)
 	if err != nil {
 		return nil, err
 	}
-	defer rc.Close()
-	data, err := io.ReadAll(io.LimitReader(rc, maxIndexSize+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxIndexSize {
-		return nil, fmt.Errorf("the index is larger than %d bytes", maxIndexSize)
-	}
-	var index layout.Index
-	if err := json.Unmarshal(data, &index); err != nil {
-		return nil, fmt.Errorf("the index is not valid JSON: %w", err)
-	}
-	switch {
-	case index.FormatVersion < 1:
-		return nil, errors.New("the index has no format version")
-	case index.FormatVersion > layout.FormatVersion:
-		return nil, fmt.Errorf("the backup uses storage format %d; this version of kbo reads up to format %d", index.FormatVersion, layout.FormatVersion)
-	case index.Backup.Name != name:
-		return nil, fmt.Errorf("the index describes the backup %q", index.Backup.Name)
-	case !index.Backup.Status.Phase.Restorable():
+	if !index.Backup.Status.Phase.Restorable() {
 		return nil, fmt.Errorf("the index records the phase %q", index.Backup.Status.Phase)
 	}
-	return &index, nil
+	return index, nil
 }
 
 // createImported creates the Backup object of an index and sets its status.

@@ -1,0 +1,148 @@
+# Default values for the kbo chart. Every key is documented in README.md
+# and validated by values.schema.json.
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/shavell/kbo
+  # Defaults to the chart appVersion.
+  tag: ""
+  # Optional "sha256:..." digest; pins the image and takes precedence over the tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Pull secrets of the operator, its gateways and its agents. Volume agents
+# run in the namespace of the claim they copy: a secret of the same name
+# must exist there for a private registry.
+imagePullSecrets: []
+
+# The CustomResourceDefinitions of the operator. They are part of the release,
+# so `helm upgrade` updates them together with the operator.
+crds:
+  # false: the chart renders no CRD. Apply the kbo-crds.yaml of the release
+  # yourself before every install and upgrade.
+  create: true
+  # Keep the CRDs on `helm uninstall` (helm.sh/resource-policy: keep). Deleting
+  # a CRD deletes every object of its kind.
+  keep: true
+
+# Operator replicas. Leader election is always on: one replica works, the
+# others wait for the lease.
+replicaCount: 1
+
+# Operator settings.
+config:
+  # debug, info or error.
+  logLevel: info
+  # json or console.
+  logFormat: json
+  # Size in bytes of the chunks backups are stored in; 0 keeps the default
+  # of 1 GiB.
+  chunkSize: 0
+
+# The storage gateway pods, one per BackupStorage. A BackupStorage can set
+# its own resources (spec.gateway.resources).
+gateway:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 1Gi
+
+# The agent pods: datastore snapshot, manifest export, volume copies and
+# restores. A Backup or Restore can set the resources of its volume agents.
+agents:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 1Gi
+
+# Additional container environment, e.g. [{name: HTTPS_PROXY, value: http://proxy:3128}].
+extraEnv: []
+
+serviceAccount:
+  create: true
+  # Defaults to the release fullname (or "default" when create is false).
+  name: ""
+  annotations: {}
+
+# What the operator and its agents may do in the cluster.
+rbac:
+  create: true
+  # The manifest agent's ServiceAccount may get and list every resource,
+  # Secrets included: a manifest backup holds what it can read.
+  # The restore agent's ServiceAccount is bound to cluster-admin, because
+  # restoring RBAC objects needs it. false leaves that binding out; a
+  # Restore of manifests then fails until you bind the ServiceAccount
+  # "<fullname>-agent-restore" yourself.
+  restore: true
+
+# Prometheus metrics of the operator on the container port "metrics".
+metrics:
+  enabled: true
+  service:
+    port: 8080
+    annotations: {}
+
+# ServiceMonitor (monitoring.coreos.com/v1) for the Prometheus Operator, whose
+# CRDs must be installed. Needs metrics.enabled.
+serviceMonitor:
+  enabled: false
+  # Labels the Prometheus instance selects ServiceMonitors by, e.g.
+  # release: kube-prometheus-stack.
+  labels: {}
+  annotations: {}
+  # Empty: the Prometheus defaults.
+  interval: ""
+  scrapeTimeout: ""
+  relabelings: []
+  metricRelabelings: []
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+# The root filesystem is read-only; an emptyDir on /tmp is writable.
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  capabilities:
+    drop: [ALL]
+  seccompProfile:
+    type: RuntimeDefault
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+# Probes hit GET /readyz and /healthz on the probes port; these are the timing knobs.
+readinessProbe:
+  enabled: true
+  periodSeconds: 10
+  timeoutSeconds: 3
+  failureThreshold: 3
+livenessProbe:
+  enabled: true
+  periodSeconds: 20
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+priorityClassName: ""
+terminationGracePeriodSeconds: 30
+nodeSelector: {}
+tolerations: []
+affinity: {}

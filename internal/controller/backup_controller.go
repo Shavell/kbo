@@ -310,7 +310,7 @@ func (r *BackupReconciler) finish(ctx context.Context, backup *kbov1.Backup) err
 		final.Phase = kbov1.BackupFailed
 	}
 	final.CompletionTime = &now
-	final.Size = humanSize(final.StoredBytes)
+	final.Size = layout.HumanSize(final.StoredBytes)
 	final.Conditions = runConditions(backup.Generation, now, completed, partiallyFailed, failed, final.Message)
 
 	gw, err := r.open(ctx, backup.Spec.StorageRef.Name)

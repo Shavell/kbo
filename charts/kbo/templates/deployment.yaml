@@ -1,0 +1,126 @@
+{{- include "kbo.validate" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kbo.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+spec:
+  # Leader election: one replica reconciles, the others wait for the lease.
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "kbo.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "kbo.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "kbo.serviceAccountName" . }}
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: manager
+          image: {{ include "kbo.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - manager
+            # The image the operator starts its gateways and agents with: its own.
+            - --image={{ include "kbo.image" . }}
+            - --image-pull-policy={{ .Values.image.pullPolicy }}
+            {{- if .Values.imagePullSecrets }}
+            {{- $names := list }}
+            {{- range .Values.imagePullSecrets }}
+            {{- $names = append $names .name }}
+            {{- end }}
+            - --image-pull-secrets={{ join "," $names }}
+            {{- end }}
+            - --manifests-service-account={{ include "kbo.manifestsServiceAccountName" . }}
+            - --restore-service-account={{ include "kbo.restoreServiceAccountName" . }}
+            - {{ printf "--agent-resources=%s" (toJson .Values.agents.resources) | quote }}
+            - {{ printf "--gateway-resources=%s" (toJson .Values.gateway.resources) | quote }}
+            {{- if .Values.config.chunkSize }}
+            - --chunk-size={{ int64 .Values.config.chunkSize }}
+            {{- end }}
+            - --metrics-bind-address={{ .Values.metrics.enabled | ternary ":8080" "0" }}
+            - --health-probe-bind-address=:8081
+            - --leader-elect=true
+            - --zap-log-level={{ .Values.config.logLevel }}
+            - --zap-encoder={{ .Values.config.logFormat }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            {{- if .Values.metrics.enabled }}
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+            {{- end }}
+            - name: probes
+              containerPort: 8081
+              protocol: TCP
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.readinessProbe }}
+          {{- if .enabled }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+            {{- toYaml (omit . "enabled") | nindent 12 }}
+          {{- end }}
+          {{- end }}
+          {{- with .Values.livenessProbe }}
+          {{- if .enabled }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+            {{- toYaml (omit . "enabled") | nindent 12 }}
+          {{- end }}
+          {{- end }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

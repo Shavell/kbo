@@ -1,0 +1,21 @@
+{{- if .Values.crds.create }}
+{{- /*
+The CRDs are generated into files/crds/ (make generate) and rendered from
+there, so those files stay exactly what controller-gen wrote and their
+descriptions are never read as templates. The chart adds its labels and,
+with crds.keep, the resource policy that leaves them in place on uninstall.
+*/}}
+{{- range $path, $_ := .Files.Glob "files/crds/*.yaml" }}
+{{- $crd := $.Files.Get $path | fromYaml }}
+{{- if ne (toString $crd.kind) "CustomResourceDefinition" }}
+{{- fail (printf "%s is not a CustomResourceDefinition" $path) }}
+{{- end }}
+{{- $metadata := $crd.metadata }}
+{{- $_ := set $metadata "labels" (merge (include "kbo.labels" $ | fromYaml) ($metadata.labels | default dict)) }}
+{{- if $.Values.crds.keep }}
+{{- $_ := set $metadata "annotations" (merge (dict "helm.sh/resource-policy" "keep") ($metadata.annotations | default dict)) }}
+{{- end }}
+---
+{{ toYaml $crd }}
+{{- end }}
+{{- end }}
