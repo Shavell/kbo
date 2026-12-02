@@ -411,6 +411,12 @@ spec:
                       they exist.
                     format: int32
                     type: integer
+                  stage:
+                    description: |-
+                      Stage is the step the object restore is at: "pre-volumes" (namespaces,
+                      CustomResourceDefinitions and claims), "volumes" (waiting for the
+                      volume data), "post-volumes" (everything else) or "all".
+                    type: string
                   updated:
                     description: Updated is the number of existing objects updated.
                     format: int32

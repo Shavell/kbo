@@ -643,6 +643,11 @@ spec:
                     description: StoredBytes is the size of the archive in the storage.
                     format: int64
                     type: integer
+                  warnings:
+                    description: Warnings is the number of resource types that could
+                      not be read.
+                    format: int32
+                    type: integer
                 type: object
               message:
                 description: Message explains a failure or the reason the backup waits.

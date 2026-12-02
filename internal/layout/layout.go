@@ -183,6 +183,12 @@ type VolumeDetails struct {
 	FileBytes int64 `json:"fileBytes"`
 	// RunAs is the identity the reading pod used: Root or Workload.
 	RunAs string `json:"runAs,omitempty"`
+	// User, Group and Groups are the IDs the reading process ran with. A
+	// restore with the Workload identity into a claim that no pod uses
+	// runs with the same ones.
+	User   *int64  `json:"user,omitempty"`
+	Group  *int64  `json:"group,omitempty"`
+	Groups []int64 `json:"groups,omitempty"`
 }
 
 // Index is the document at backups/<backup>/kbo-backup.json. It holds the

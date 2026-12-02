@@ -1,0 +1,500 @@
+package controller
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
+	"github.com/Shavell/kbo/internal/layout"
+	"github.com/Shavell/kbo/internal/store"
+)
+
+const (
+	// runRequeue is how often a run in progress is looked at when no Job
+	// event arrives: it picks up timeouts and reasons pods wait for.
+	runRequeue = 10 * time.Second
+	// tokenMargin is how much longer than the run an agent's token is valid.
+	tokenMargin = time.Hour
+)
+
+// BackupReconciler reconciles Backup objects: it plans a run, drives its
+// Jobs, writes the index and deletes the data with the object
+// (docs/design.md §6.2).
+type BackupReconciler struct {
+	client.Client
+	// Reader reads from the API server what the operator does not cache.
+	Reader   client.Reader
+	Scheme   *runtime.Scheme
+	Recorder events.EventRecorder
+	Config   *Config
+	// KubernetesVersion of the cluster, recorded in every backup.
+	KubernetesVersion string
+	// Open opens a storage's gateway; nil uses the real one.
+	Open gatewayOpener
+}
+
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups="",resources=pods;persistentvolumeclaims;persistentvolumes;namespaces;nodes;events,verbs=get;list;watch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
+
+// Reconcile moves one Backup forward.
+func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var backup kbov1.Backup
+	if err := r.Get(ctx, req.NamespacedName, &backup); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !backup.DeletionTimestamp.IsZero() {
+		return r.finalize(ctx, &backup)
+	}
+	if backup.Labels[kbov1.LabelImported] == "true" && backup.Status.Phase == "" {
+		// Created from an index a moment ago; its status follows. It must
+		// never be mistaken for a new run.
+		return ctrl.Result{}, nil
+	}
+	if controllerutil.AddFinalizer(&backup, kbov1.Finalizer) {
+		if err := r.Update(ctx, &backup); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
+		}
+	}
+	if backup.Status.Phase.Finished() {
+		return r.afterFinish(ctx, &backup)
+	}
+
+	before := backup.Status.DeepCopy()
+	result, runErr := r.run(ctx, &backup)
+	if !equality.Semantic.DeepEqual(before, &backup.Status) {
+		if err := r.Status().Update(ctx, &backup); err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
+			return ctrl.Result{}, errors.Join(runErr, fmt.Errorf("update status: %w", err))
+		}
+		r.announce(&backup, before.Phase)
+	}
+	return result, runErr
+}
+
+// announce emits an Event when the phase changed.
+func (r *BackupReconciler) announce(backup *kbov1.Backup, previous kbov1.BackupPhase) {
+	phase := backup.Status.Phase
+	if phase == previous {
+		return
+	}
+	switch phase {
+	case kbov1.BackupInProgress:
+		r.Recorder.Eventf(backup, nil, corev1.EventTypeNormal, "Started", "Backup", "Backup to storage %s started", backup.Spec.StorageRef.Name)
+	case kbov1.BackupCompleted:
+		r.Recorder.Eventf(backup, nil, corev1.EventTypeNormal, ReasonCompleted, "Backup", "Backup completed, %s stored", backup.Status.Size)
+	case kbov1.BackupPartiallyFailed, kbov1.BackupFailed:
+		r.Recorder.Eventf(backup, nil, corev1.EventTypeWarning, string(phase), "Backup", "%s", firstNonEmpty(backup.Status.Message, "The backup failed"))
+	}
+}
+
+// run advances a Backup that is not finished. It changes backup.Status in
+// memory; the caller stores it.
+func (r *BackupReconciler) run(ctx context.Context, backup *kbov1.Backup) (ctrl.Result, error) {
+	status := &backup.Status
+	now := r.Config.now()
+	status.ObservedGeneration = backup.Generation
+	timeout := backup.Spec.TimeoutOrDefault()
+
+	if status.Phase == "" || status.Phase == kbov1.BackupPending {
+		wait, refuse, err := r.storageState(ctx, backup.Spec.StorageRef.Name)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if refuse == "" && wait != "" && now.Sub(backup.CreationTimestamp.Time) > timeout {
+			refuse = "gave up after " + timeout.String() + ": " + wait
+		}
+		if refuse != "" {
+			r.fail(backup, refuse)
+			return ctrl.Result{}, nil
+		}
+		if wait != "" {
+			status.Phase, status.Message = kbov1.BackupPending, wait
+			status.Conditions = runConditions(backup.Generation, metav1.NewTime(now), false, false, false, "")
+			return ctrl.Result{RequeueAfter: notReadyRequeue}, nil
+		}
+		if err := r.start(ctx, backup); err != nil {
+			return ctrl.Result{}, err
+		}
+		if status.Phase.Finished() {
+			return ctrl.Result{}, nil
+		}
+	}
+
+	access, err := r.Config.loadAccess(ctx, r.Client, backup.Spec.StorageRef.Name)
+	if err != nil {
+		if now.After(status.StartTime.Add(timeout)) {
+			r.fail(backup, "the storage went away during the run: "+err.Error())
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	timedOut := now.After(status.StartTime.Add(timeout))
+	expires := status.StartTime.Add(timeout + tokenMargin)
+	if err := r.stepEtcd(ctx, backup, access, expires, timedOut); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.stepManifests(ctx, backup, access, expires, timedOut); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.stepVolumes(ctx, backup, access, expires, timedOut); err != nil {
+		return ctrl.Result{}, err
+	}
+	if !partsFinished(status) {
+		return ctrl.Result{RequeueAfter: runRequeue}, nil
+	}
+	return ctrl.Result{}, r.finish(ctx, backup)
+}
+
+// storageState says whether the storage of a new run can be used: wait is
+// set while it cannot yet, refuse when it never can.
+func (r *BackupReconciler) storageState(ctx context.Context, name string) (wait, refuse string, err error) {
+	var storage kbov1.BackupStorage
+	if err := r.Get(ctx, types.NamespacedName{Name: name}, &storage); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Sprintf("BackupStorage %s does not exist", name), "", nil
+		}
+		return "", "", err
+	}
+	switch {
+	case !storage.DeletionTimestamp.IsZero():
+		return "", fmt.Sprintf("BackupStorage %s is being deleted", name), nil
+	case storage.Spec.ReadOnly:
+		return "", fmt.Sprintf("BackupStorage %s is read-only", name), nil
+	case storage.Status.Phase != kbov1.BackupStorageReady:
+		return fmt.Sprintf("BackupStorage %s is not ready: %s", name, firstNonEmpty(storage.Status.Message, "its gateway is starting")), "", nil
+	}
+	return "", "", nil
+}
+
+// start plans the run and records the plan in the status.
+func (r *BackupReconciler) start(ctx context.Context, backup *kbov1.Backup) error {
+	status := &backup.Status
+	gw, err := r.open(ctx, backup.Spec.StorageRef.Name)
+	if err != nil {
+		return err
+	}
+	defer gw.Close()
+	// Never write over a backup that is already there under this name:
+	// another cluster's, or one whose object was deleted with its data kept.
+	if _, err := gw.Stat(ctx, layout.IndexKey(backup.Name)); err == nil {
+		r.fail(backup, fmt.Sprintf("a backup named %s already exists in the storage; nothing was written", backup.Name))
+		return nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("look for an existing backup: %w", err)
+	}
+
+	var system corev1.Namespace
+	if err := r.Reader.Get(ctx, types.NamespacedName{Name: metav1.NamespaceSystem}, &system); err != nil {
+		return err
+	}
+	var nodes corev1.NodeList
+	if err := r.Reader.List(ctx, &nodes); err != nil {
+		return err
+	}
+	var volumes *kbov1.VolumesBackupStatus
+	if backup.Spec.VolumesEnabled() {
+		items, err := r.planVolumes(ctx, backup)
+		if err != nil {
+			return err
+		}
+		volumes = &kbov1.VolumesBackupStatus{Phase: kbov1.ComponentPending, Items: items}
+		countVolumes(volumes)
+	}
+
+	now := metav1.NewTime(r.Config.now())
+	*status = kbov1.BackupStatus{
+		ObservedGeneration: backup.Generation,
+		Phase:              kbov1.BackupInProgress,
+		StartTime:          &now,
+		Path:               layout.BackupPrefix(backup.Name),
+		FormatVersion:      layout.FormatVersion,
+		Version:            r.Config.Version,
+		Cluster: &kbov1.ClusterInfo{
+			UID:               string(system.UID),
+			KubernetesVersion: r.KubernetesVersion,
+			Distribution:      clusterDistribution(nodes.Items),
+		},
+		Volumes:    volumes,
+		Conditions: runConditions(backup.Generation, now, false, false, false, ""),
+	}
+	if backup.Spec.EtcdEnabled() {
+		status.Etcd = &kbov1.EtcdBackupStatus{Phase: kbov1.ComponentPending}
+	}
+	if backup.Spec.ManifestsEnabled() {
+		status.Manifests = &kbov1.ManifestsBackupStatus{Phase: kbov1.ComponentPending}
+	}
+	if backup.Spec.TTL != nil && backup.Spec.TTL.Duration > 0 {
+		expires := metav1.NewTime(now.Add(backup.Spec.TTL.Duration))
+		status.ExpiresAt = &expires
+	}
+	return nil
+}
+
+// partsFinished reports whether every part of the run reached its end.
+func partsFinished(status *kbov1.BackupStatus) bool {
+	return (status.Etcd == nil || status.Etcd.Phase.Finished()) &&
+		(status.Manifests == nil || status.Manifests.Phase.Finished()) &&
+		(status.Volumes == nil || status.Volumes.Phase.Finished())
+}
+
+// finish computes the outcome, writes the index and sets the final status.
+// The index is written before the status says the run is over: when the
+// write fails the run stays in progress and finish is tried again.
+func (r *BackupReconciler) finish(ctx context.Context, backup *kbov1.Backup) error {
+	final := backup.Status.DeepCopy()
+	now := metav1.NewTime(r.Config.now())
+	var parts []kbov1.ComponentPhase
+	var messages []string
+	final.StoredBytes, final.Warnings = 0, 0
+	if e := final.Etcd; e != nil {
+		parts = append(parts, e.Phase)
+		final.StoredBytes += e.StoredBytes
+		if e.Phase == kbov1.ComponentSkipped {
+			final.Warnings++
+		}
+		if e.Phase == kbov1.ComponentFailed {
+			messages = append(messages, "datastore: "+e.Message)
+		}
+	}
+	if m := final.Manifests; m != nil {
+		parts = append(parts, m.Phase)
+		final.StoredBytes += m.StoredBytes
+		final.Warnings += m.Warnings
+		if m.Phase == kbov1.ComponentFailed {
+			messages = append(messages, "manifests: "+m.Message)
+		}
+	}
+	if v := final.Volumes; v != nil {
+		parts = append(parts, v.Phase)
+		final.StoredBytes += v.StoredBytes
+		for i := range v.Items {
+			final.Warnings += v.Items[i].Warnings
+		}
+		if v.Failed > 0 {
+			messages = append(messages, fmt.Sprintf("volumes: %d of %d failed", v.Failed, v.Total))
+		}
+	}
+	completed, partiallyFailed, failed := summarize(parts...)
+	final.Message = ""
+	if len(messages) > 0 {
+		final.Message = clip(joinMessages(messages))
+	}
+	switch {
+	case completed:
+		final.Phase = kbov1.BackupCompleted
+	case partiallyFailed:
+		final.Phase = kbov1.BackupPartiallyFailed
+	case failed:
+		final.Phase = kbov1.BackupFailed
+	}
+	final.CompletionTime = &now
+	final.Size = humanSize(final.StoredBytes)
+	final.Conditions = runConditions(backup.Generation, now, completed, partiallyFailed, failed, final.Message)
+
+	gw, err := r.open(ctx, backup.Spec.StorageRef.Name)
+	if err != nil {
+		return err
+	}
+	defer gw.Close()
+	if failed {
+		// Nothing usable: leave no half of a backup behind. Best effort.
+		_, _ = gw.DeletePrefix(ctx, layout.BackupPrefix(backup.Name))
+	} else {
+		index := layout.Index{FormatVersion: layout.FormatVersion, Backup: kbov1.Backup{
+			TypeMeta: metav1.TypeMeta{APIVersion: kbov1.GroupVersion.String(), Kind: "Backup"},
+			ObjectMeta: metav1.ObjectMeta{
+				Name: backup.Name, UID: backup.UID, Labels: backup.Labels, Annotations: backup.Annotations,
+				CreationTimestamp: backup.CreationTimestamp,
+			},
+			Spec:   backup.Spec,
+			Status: *final,
+		}}
+		data, err := json.MarshalIndent(index, "", "  ")
+		if err != nil {
+			return err
+		}
+		if _, err := gw.Put(ctx, layout.IndexKey(backup.Name), bytes.NewReader(append(data, '\n'))); err != nil {
+			return fmt.Errorf("write index: %w", err)
+		}
+	}
+	backup.Status = *final
+	return nil
+}
+
+// fail ends a run that never stored anything.
+func (r *BackupReconciler) fail(backup *kbov1.Backup, message string) {
+	now := metav1.NewTime(r.Config.now())
+	status := &backup.Status
+	status.Phase, status.Message = kbov1.BackupFailed, clip(message)
+	status.CompletionTime = &now
+	status.Conditions = runConditions(backup.Generation, now, false, false, true, status.Message)
+}
+
+// afterFinish cleans up after a finished run and deletes the Backup when
+// its TTL has passed.
+func (r *BackupReconciler) afterFinish(ctx context.Context, backup *kbov1.Backup) (ctrl.Result, error) {
+	if err := r.removeSucceededJobs(ctx, kbov1.LabelBackup, backup.Name); err != nil {
+		return ctrl.Result{}, err
+	}
+	expires := backup.Status.ExpiresAt
+	if expires == nil {
+		return ctrl.Result{}, nil
+	}
+	if left := expires.Sub(r.Config.now()); left > 0 {
+		return ctrl.Result{RequeueAfter: left}, nil
+	}
+	r.Recorder.Eventf(backup, nil, corev1.EventTypeNormal, "Expired", "Delete", "The backup's TTL of %s has passed", backup.Spec.TTL.Duration)
+	return ctrl.Result{}, client.IgnoreNotFound(r.Delete(ctx, backup))
+}
+
+// removeSucceededJobs deletes the Jobs of a finished run that succeeded.
+// Failed ones stay for inspection until their TTL or their owner goes.
+func (r *BackupReconciler) removeSucceededJobs(ctx context.Context, label, owner string) error {
+	return removeSucceededJobs(ctx, r.Client, label, owner)
+}
+
+func removeSucceededJobs(ctx context.Context, c client.Client, label, owner string) error {
+	var jobs batchv1.JobList
+	if err := c.List(ctx, &jobs, client.MatchingLabels{kbov1.LabelManagedBy: kbov1.ManagedByValue, label: owner}); err != nil {
+		return err
+	}
+	for i := range jobs.Items {
+		if finished, succeeded := jobFinished(&jobs.Items[i]); finished && succeeded {
+			err := c.Delete(ctx, &jobs.Items[i], client.PropagationPolicy(metav1.DeletePropagationBackground))
+			if client.IgnoreNotFound(err) != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// finalize deletes the stored data of a Backup that is being deleted,
+// unless something says to keep it, and then lets the object go.
+func (r *BackupReconciler) finalize(ctx context.Context, backup *kbov1.Backup) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(backup, kbov1.Finalizer) {
+		return ctrl.Result{}, nil
+	}
+	wait, err := r.deleteData(ctx, backup)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if wait != "" {
+		if backup.Status.Phase != kbov1.BackupDeleting || backup.Status.Message != wait {
+			backup.Status.Phase, backup.Status.Message = kbov1.BackupDeleting, wait
+			if err := r.Status().Update(ctx, backup); err != nil && !apierrors.IsConflict(err) {
+				return ctrl.Result{}, err
+			}
+			r.Recorder.Eventf(backup, nil, corev1.EventTypeWarning, "DeletionWaits", "Delete", "%s", wait)
+		}
+		return ctrl.Result{RequeueAfter: notReadyRequeue}, nil
+	}
+	controllerutil.RemoveFinalizer(backup, kbov1.Finalizer)
+	if err := r.Update(ctx, backup); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	return ctrl.Result{}, nil
+}
+
+// deleteData removes the backup's directory from its storage. It returns a
+// reason to wait when the storage cannot be reached right now.
+func (r *BackupReconciler) deleteData(ctx context.Context, backup *kbov1.Backup) (wait string, err error) {
+	// Only a run that got as far as planning owns a directory. A Backup
+	// that was refused because its name was taken must not delete the
+	// backup it collided with.
+	if backup.Status.Path == "" ||
+		backup.Spec.DeletionPolicy == kbov1.DeletionPolicyRetain ||
+		backup.Annotations[kbov1.AnnotationSkipDataDeletion] == "true" {
+		return "", nil
+	}
+	var storage kbov1.BackupStorage
+	if err := r.Get(ctx, types.NamespacedName{Name: backup.Spec.StorageRef.Name}, &storage); err != nil {
+		return "", client.IgnoreNotFound(err) // the storage is gone: so is the way to its data
+	}
+	if !storage.DeletionTimestamp.IsZero() || storage.Spec.ReadOnly {
+		return "", nil
+	}
+	if storage.Status.Phase != kbov1.BackupStorageReady {
+		return fmt.Sprintf("waiting for BackupStorage %s to delete the stored data; set the annotation %s=true to delete the object without it",
+			storage.Name, kbov1.AnnotationSkipDataDeletion), nil
+	}
+	gw, err := r.open(ctx, storage.Name)
+	if err != nil {
+		return "", err
+	}
+	defer gw.Close()
+	if _, err := gw.DeletePrefix(ctx, layout.BackupPrefix(backup.Name)); err != nil {
+		return "", fmt.Errorf("delete stored data: %w", err)
+	}
+	return "", nil
+}
+
+func (r *BackupReconciler) open(ctx context.Context, storage string) (gatewayClient, error) {
+	if r.Open != nil {
+		return r.Open(ctx, storage)
+	}
+	access, err := r.Config.loadAccess(ctx, r.Client, storage)
+	if err != nil {
+		return nil, err
+	}
+	return access.admin(r.Config.now())
+}
+
+// joinMessages joins the failure messages of the parts.
+func joinMessages(messages []string) string {
+	out := messages[0]
+	for _, m := range messages[1:] {
+		out += "; " + m
+	}
+	return out
+}
+
+// SetupWithManager registers the reconciler.
+func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("backup").
+		For(&kbov1.Backup{}).
+		Owns(&batchv1.Job{}).
+		// A storage that becomes ready wakes the Backups that wait for it.
+		Watches(&kbov1.BackupStorage{}, handler.EnqueueRequestsFromMapFunc(r.waitingBackups)).
+		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
+		Complete(r)
+}
+
+func (r *BackupReconciler) waitingBackups(ctx context.Context, obj client.Object) []reconcile.Request {
+	var backups kbov1.BackupList
+	if err := r.List(ctx, &backups); err != nil {
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range backups.Items {
+		b := &backups.Items[i]
+		waits := b.Status.Phase == "" || b.Status.Phase == kbov1.BackupPending || b.Status.Phase == kbov1.BackupDeleting
+		if b.Spec.StorageRef.Name == obj.GetName() && waits {
+			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: b.Name}})
+		}
+	}
+	return requests
+}

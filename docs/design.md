@@ -305,12 +305,15 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
   the selected namespaces, matching the label selector, without the
   annotation `kbo.kubebench.io/exclude: "true"` on the claim or its
   namespace, and never a claim that a BackupStorage of type `pvc` uses.
-  Anything else selected is listed as `Skipped` with the reason.
+  A selected claim that holds nothing to copy (not bound, being deleted)
+  is listed as `Skipped`; one that cannot be copied (a block volume, a
+  `ReadWriteOncePod` claim in use) as `Failed`, with the reason, because
+  the backup then lacks data its spec asked for. Exclude such a claim with
+  the annotation to get a complete backup without it.
 - **Placement**: a claim in use by a pod pins the Job to that pod's node
   (node affinity) and makes it tolerate every taint; an unused claim is
   placed by the scheduler (the volume's node affinity applies). A
-  `ReadWriteOncePod` claim that is in use cannot be mounted a second time:
-  `Skipped`.
+  `ReadWriteOncePod` claim that is in use cannot be mounted a second time.
 - **Identity** (`runAs`):
 
   | | user | capabilities added | admitted by Pod Security level |

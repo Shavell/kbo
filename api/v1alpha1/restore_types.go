@@ -176,6 +176,12 @@ type ManifestsRestoreStatus struct {
 	// +optional
 	Message string `json:"message,omitempty"`
 
+	// Stage is the step the object restore is at: "pre-volumes" (namespaces,
+	// CustomResourceDefinitions and claims), "volumes" (waiting for the
+	// volume data), "post-volumes" (everything else) or "all".
+	// +optional
+	Stage string `json:"stage,omitempty"`
+
 	// Created is the number of objects created.
 	// +optional
 	Created int32 `json:"created,omitempty"`

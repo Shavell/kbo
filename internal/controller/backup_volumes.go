@@ -1,0 +1,294 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
+	"github.com/Shavell/kbo/internal/filter"
+	"github.com/Shavell/kbo/internal/gateway"
+	"github.com/Shavell/kbo/internal/layout"
+)
+
+// planVolumes lists the claims the run copies (docs/design.md §5.4): one
+// status item per selected claim, Pending or with the reason it is left out.
+func (r *BackupReconciler) planVolumes(ctx context.Context, backup *kbov1.Backup) ([]kbov1.VolumeBackupStatus, error) {
+	spec := &backup.Spec.Volumes
+	var namespaces corev1.NamespaceList
+	if err := r.Reader.List(ctx, &namespaces); err != nil {
+		return nil, fmt.Errorf("list namespaces: %w", err)
+	}
+	excluded := map[string]bool{}
+	for _, ns := range namespaces.Items {
+		if ns.Annotations[kbov1.AnnotationExclude] == "true" {
+			excluded[ns.Name] = true
+		}
+	}
+	// A claim that is a backup destination is never backed up into itself.
+	var storages kbov1.BackupStorageList
+	if err := r.List(ctx, &storages); err != nil {
+		return nil, err
+	}
+	destinations := map[string]bool{}
+	for _, s := range storages.Items {
+		if s.Spec.PVC != nil {
+			destinations[s.Spec.PVC.ClaimName] = true
+		}
+	}
+
+	opts := []client.ListOption{}
+	if spec.LabelSelector != nil {
+		selector, err := metav1.LabelSelectorAsSelector(spec.LabelSelector)
+		if err != nil {
+			return nil, fmt.Errorf("spec.volumes.labelSelector: %w", err)
+		}
+		opts = append(opts, client.MatchingLabelsSelector{Selector: selector})
+	}
+	var claims corev1.PersistentVolumeClaimList
+	if err := r.Reader.List(ctx, &claims, opts...); err != nil {
+		return nil, fmt.Errorf("list claims: %w", err)
+	}
+	selected := filter.Namespaces(spec.NamespaceFilter)
+	var items []kbov1.VolumeBackupStatus
+	for i := range claims.Items {
+		claim := &claims.Items[i]
+		switch {
+		case !selected(claim.Namespace), excluded[claim.Namespace],
+			claim.Annotations[kbov1.AnnotationExclude] == "true",
+			claim.Namespace == r.Config.Namespace && destinations[claim.Name]:
+			continue
+		}
+		item := kbov1.VolumeBackupStatus{Namespace: claim.Namespace, Name: claim.Name, Phase: kbov1.ComponentPending}
+		switch {
+		case !claim.DeletionTimestamp.IsZero():
+			item.Phase, item.Message = kbov1.ComponentSkipped, "the claim is being deleted"
+		case claim.Status.Phase != corev1.ClaimBound:
+			item.Phase, item.Message = kbov1.ComponentSkipped, "the claim is not bound to a volume"
+		case claim.Spec.VolumeMode != nil && *claim.Spec.VolumeMode == corev1.PersistentVolumeBlock:
+			item.Phase, item.Message = kbov1.ComponentFailed, "block volumes are not supported"
+		}
+		items = append(items, item)
+	}
+	slices.SortFunc(items, func(a, b kbov1.VolumeBackupStatus) int {
+		if c := strings.Compare(a.Namespace, b.Namespace); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return items, nil
+}
+
+// countVolumes derives the totals and the phase of the volume part from
+// its items.
+func countVolumes(v *kbov1.VolumesBackupStatus) {
+	v.Total, v.Completed, v.Failed, v.Skipped, v.StoredBytes = int32(len(v.Items)), 0, 0, 0, 0 //nolint:gosec // a cluster's claims fit
+	active := 0
+	for i := range v.Items {
+		item := &v.Items[i]
+		v.StoredBytes += item.StoredBytes
+		switch item.Phase {
+		case kbov1.ComponentCompleted:
+			v.Completed++
+		case kbov1.ComponentFailed, kbov1.ComponentPartiallyFailed:
+			v.Failed++
+		case kbov1.ComponentSkipped:
+			v.Skipped++
+		default:
+			active++
+		}
+	}
+	switch {
+	case active > 0:
+		v.Phase = kbov1.ComponentInProgress
+	case v.Failed == 0:
+		v.Phase = kbov1.ComponentCompleted
+	case v.Completed > 0:
+		v.Phase = kbov1.ComponentPartiallyFailed
+	default:
+		v.Phase = kbov1.ComponentFailed
+	}
+}
+
+// stepVolumes reads the results of the volume Jobs that run and starts
+// waiting ones, up to the run's parallelism.
+func (r *BackupReconciler) stepVolumes(ctx context.Context, backup *kbov1.Backup, access *storageAccess, expires time.Time, timedOut bool) error {
+	volumes := backup.Status.Volumes
+	if volumes == nil || volumes.Phase.Finished() {
+		return nil
+	}
+	now := r.Config.now()
+	running := 0
+	for i := range volumes.Items {
+		item := &volumes.Items[i]
+		if item.Phase != kbov1.ComponentInProgress {
+			continue
+		}
+		key := types.NamespacedName{Namespace: item.Namespace, Name: jobName(RoleVolumeBackup, string(backup.UID), item.Namespace, item.Name)}
+		outcome, err := watchJob(ctx, r.Client, r.Reader, key, timedOut, now)
+		if err != nil {
+			return err
+		}
+		switch {
+		case !outcome.Done:
+			item.Message = outcome.Waiting
+			running++
+		case outcome.Failure != "":
+			item.Phase, item.Message = kbov1.ComponentFailed, clip(outcome.Failure)
+		default:
+			res := outcome.Result
+			item.Phase, item.Message = kbov1.ComponentCompleted, ""
+			item.Node = firstNonEmpty(res.Node, outcome.Node, item.Node)
+			item.Files, item.Bytes, item.StoredBytes, item.Warnings = res.Files, res.Bytes, res.StoredBytes, res.Warnings
+		}
+	}
+	for i := range volumes.Items {
+		item := &volumes.Items[i]
+		if item.Phase != kbov1.ComponentPending {
+			continue
+		}
+		if timedOut {
+			item.Phase, item.Message = kbov1.ComponentFailed, timedOutMessage
+			continue
+		}
+		if running >= backup.Spec.Volumes.ParallelismOrDefault() {
+			break
+		}
+		if err := r.startVolume(ctx, backup, access, expires, item); err != nil {
+			return err
+		}
+		if item.Phase == kbov1.ComponentInProgress {
+			running++
+		}
+	}
+	countVolumes(volumes)
+	return nil
+}
+
+// startVolume creates the Job that copies one claim, or records why the
+// claim cannot be copied now.
+func (r *BackupReconciler) startVolume(ctx context.Context, backup *kbov1.Backup, access *storageAccess, expires time.Time, item *kbov1.VolumeBackupStatus) error {
+	cfg := r.Config
+	var claim corev1.PersistentVolumeClaim
+	if err := r.Reader.Get(ctx, types.NamespacedName{Namespace: item.Namespace, Name: item.Name}, &claim); err != nil {
+		if apierrors.IsNotFound(err) {
+			item.Phase, item.Message = kbov1.ComponentFailed, "the claim no longer exists"
+			return nil
+		}
+		return err
+	}
+	consumers, err := claimConsumers(ctx, r.Reader, item.Namespace, item.Name)
+	if err != nil {
+		return err
+	}
+	if len(consumers) > 0 && slices.Contains(claim.Spec.AccessModes, corev1.ReadWriteOncePod) {
+		item.Phase = kbov1.ComponentFailed
+		item.Message = fmt.Sprintf("the claim is ReadWriteOncePod and in use by pod %s: it cannot be mounted a second time", consumers[0].Name)
+		return nil
+	}
+	enforce, err := enforcedLevel(ctx, r.Reader, item.Namespace)
+	if err != nil {
+		return err
+	}
+	var consumer *corev1.Pod
+	if len(consumers) > 0 {
+		consumer = &consumers[0]
+	}
+	identity := volumeIdentity(backup.Spec.Volumes.RunAsOrDefault(), enforce, consumer, item.Name, nil, false)
+	node := pinnedNode(consumers)
+
+	prefix := layout.VolumePrefix(backup.Name, item.Namespace, item.Name)
+	token, err := access.token(gateway.AccessAdmin, prefix, "backup/"+backup.Name+"/volume/"+item.Namespace+"/"+item.Name, expires)
+	if err != nil {
+		return err
+	}
+	tmp, tmpMount := tmpVolume("tmp", "/tmp")
+	job, err := cfg.buildJob(r.Scheme, agentJob{
+		Name:      jobName(RoleVolumeBackup, string(backup.UID), item.Namespace, item.Name),
+		Namespace: item.Namespace, Role: RoleVolumeBackup, Owner: backup,
+		Labels:      backupLabels(backup),
+		Annotations: map[string]string{kbov1.AnnotationVolume: item.Namespace + "/" + item.Name},
+		Command:     RoleVolumeBackup,
+		Env: append(gatewayEnv(access, token, prefix),
+			corev1.EnvVar{Name: EnvNamespace, Value: item.Namespace},
+			corev1.EnvVar{Name: EnvClaim, Value: item.Name},
+			corev1.EnvVar{Name: EnvRunAs, Value: identity.RunAs},
+		),
+		Volumes: []corev1.Volume{tmp, {Name: "data", VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: item.Name, ReadOnly: true},
+		}}},
+		Mounts:      []corev1.VolumeMount{tmpMount, {Name: "data", MountPath: VolumeMountPath, ReadOnly: true}},
+		Pod:         identity.Pod,
+		Container:   identity.Container,
+		Node:        node,
+		TolerateAll: node != "",
+		Resources:   backup.Spec.Volumes.Resources,
+		Deadline:    expires.Add(-tokenMargin).Sub(cfg.now()),
+	})
+	if err != nil {
+		return err
+	}
+	if err := createJob(ctx, r.Client, job); err != nil {
+		return err
+	}
+	item.Phase, item.Node, item.Message = kbov1.ComponentInProgress, node, ""
+	return nil
+}
+
+// claimConsumers returns the pods of a namespace that mount the claim and
+// can still run, oldest first.
+func claimConsumers(ctx context.Context, reader client.Reader, namespace, claim string) ([]corev1.Pod, error) {
+	var pods corev1.PodList
+	if err := reader.List(ctx, &pods, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("list pods of %s: %w", namespace, err)
+	}
+	var consumers []corev1.Pod
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		// kbo's own agents are not workloads: a retried agent pod must not
+		// make the claim look in use.
+		if pod.Labels[kbov1.LabelManagedBy] == kbov1.ManagedByValue {
+			continue
+		}
+		if usesClaim(pod, claim) {
+			consumers = append(consumers, *pod)
+		}
+	}
+	slices.SortFunc(consumers, func(a, b corev1.Pod) int {
+		return a.CreationTimestamp.Compare(b.CreationTimestamp.Time)
+	})
+	return consumers, nil
+}
+
+// pinnedNode returns the node the pods that use a claim run on, when they
+// all run on one. A volume that only one node can attach must be read there.
+func pinnedNode(consumers []corev1.Pod) string {
+	node := ""
+	for i := range consumers {
+		switch n := consumers[i].Spec.NodeName; {
+		case n == "":
+		case node == "":
+			node = n
+		case node != n:
+			return "" // used from several nodes: any of them can attach it
+		}
+	}
+	return node
+}
+
+// enforcedLevel returns the Pod Security level a namespace enforces.
+func enforcedLevel(ctx context.Context, reader client.Reader, namespace string) (string, error) {
+	var ns corev1.Namespace
+	if err := reader.Get(ctx, types.NamespacedName{Name: namespace}, &ns); err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	return ns.Labels[LabelPodSecurityEnforce], nil
+}

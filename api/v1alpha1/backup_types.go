@@ -344,6 +344,10 @@ type ManifestsBackupStatus struct {
 	// StoredBytes is the size of the archive in the storage.
 	// +optional
 	StoredBytes int64 `json:"storedBytes,omitempty"`
+
+	// Warnings is the number of resource types that could not be read.
+	// +optional
+	Warnings int32 `json:"warnings,omitempty"`
 }
 
 // VolumeBackupStatus is the result of copying one PersistentVolumeClaim.

@@ -1,0 +1,106 @@
+package controller
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"fmt"
+	"math/big"
+	"slices"
+	"time"
+
+	"github.com/Shavell/kbo/internal/gateway"
+)
+
+const (
+	// certificateLifetime is how long a gateway's certificate is valid.
+	certificateLifetime = 2 * 365 * 24 * time.Hour
+	// certificateRenewBefore is how long before its end a certificate is
+	// replaced.
+	certificateRenewBefore = 30 * 24 * time.Hour
+)
+
+// newCertificate returns a self-signed certificate for the DNS names and
+// its key, both PEM-encoded. A gateway serves it and its clients trust
+// exactly it: there is no certificate authority to protect.
+func newCertificate(dnsNames []string, now time.Time) (certPEM, keyPEM []byte, err error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	if err != nil {
+		return nil, nil, err
+	}
+	template := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: dnsNames[0], Organization: []string{"kbo"}},
+		DNSNames:              dnsNames,
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.Add(certificateLifetime),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), nil
+}
+
+// certificateUsable reports whether a stored certificate can stay: it
+// parses, covers exactly the wanted names and is not close to its end.
+func certificateUsable(certPEM, keyPEM []byte, dnsNames []string, now time.Time) bool {
+	block, _ := pem.Decode(certPEM)
+	if block == nil || len(keyPEM) == 0 {
+		return false
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return false
+	}
+	have, want := slices.Clone(cert.DNSNames), slices.Clone(dnsNames)
+	slices.Sort(have)
+	slices.Sort(want)
+	return slices.Equal(have, want) && now.After(cert.NotBefore) && now.Add(certificateRenewBefore).Before(cert.NotAfter)
+}
+
+// gatewaySecretData returns the data of a gateway's Secret: what is in
+// current when that is still good, new material otherwise. The second
+// result says whether anything changed.
+func gatewaySecretData(current map[string][]byte, dnsNames []string, now time.Time) (map[string][]byte, bool, error) {
+	data := map[string][]byte{}
+	changed := false
+
+	if key := current[SecretKeyTokenKey]; len(key) >= gateway.KeySize {
+		data[SecretKeyTokenKey] = key
+	} else {
+		key, err := gateway.NewKey()
+		if err != nil {
+			return nil, false, fmt.Errorf("generate token key: %w", err)
+		}
+		data[SecretKeyTokenKey] = key
+		changed = true
+	}
+
+	if certificateUsable(current[SecretKeyTLSCert], current[SecretKeyTLSKey], dnsNames, now) {
+		data[SecretKeyTLSCert], data[SecretKeyTLSKey] = current[SecretKeyTLSCert], current[SecretKeyTLSKey]
+	} else {
+		cert, key, err := newCertificate(dnsNames, now)
+		if err != nil {
+			return nil, false, fmt.Errorf("generate certificate: %w", err)
+		}
+		data[SecretKeyTLSCert], data[SecretKeyTLSKey] = cert, key
+		changed = true
+	}
+	return data, changed, nil
+}

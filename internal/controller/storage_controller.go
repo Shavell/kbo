@@ -1,0 +1,426 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
+)
+
+const (
+	// notReadyRequeue is how soon a storage that is not ready is looked at again.
+	notReadyRequeue = 15 * time.Second
+	// readyRequeue is how often a ready storage's probe result is refreshed.
+	readyRequeue = 2 * time.Minute
+)
+
+// Reasons of the Ready condition of a BackupStorage.
+const (
+	ReasonReady          = "Ready"
+	ReasonSecretNotFound = "SecretNotFound"
+	ReasonSecretInvalid  = "SecretInvalid"
+	ReasonClaimNotFound  = "ClaimNotFound"
+	ReasonGatewayPending = "GatewayNotReady"
+	ReasonStorageFailed  = "StorageUnavailable"
+)
+
+// StorageReconciler reconciles BackupStorage objects: it runs a storage
+// gateway for each, reports whether the storage can be used and imports the
+// backups found in it (docs/design.md §6.1).
+type StorageReconciler struct {
+	client.Client
+	// Reader reads from the API server what the operator does not cache.
+	Reader   client.Reader
+	Scheme   *runtime.Scheme
+	Recorder events.EventRecorder
+	Config   *Config
+	// Open opens a storage's gateway; nil uses the real one.
+	Open gatewayOpener
+}
+
+// problem is why a storage cannot be used yet.
+type problem struct {
+	Reason  string
+	Message string
+}
+
+// +kubebuilder:rbac:groups=kbo.kubebench.io,resources=backupstorages;backups;backupschedules;restores,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=kbo.kubebench.io,resources=backupstorages/status;backups/status;backupschedules/status;restores/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=kbo.kubebench.io,resources=backupstorages/finalizers;backups/finalizers;backupschedules/finalizers;restores/finalizers,verbs=update
+
+// Reconcile brings one BackupStorage to its desired state.
+func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var storage kbov1.BackupStorage
+	if err := r.Get(ctx, req.NamespacedName, &storage); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !storage.DeletionTimestamp.IsZero() {
+		return r.finalize(ctx, &storage)
+	}
+	if controllerutil.AddFinalizer(&storage, kbov1.Finalizer) {
+		if err := r.Update(ctx, &storage); err != nil {
+			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
+		}
+	}
+
+	before := storage.Status.DeepCopy()
+	status := &storage.Status
+	status.ObservedGeneration = storage.Generation
+	status.Type = storage.Spec.Type()
+	status.Target = storageTarget(&storage.Spec)
+	status.GatewayURL = r.Config.gatewayURL(storage.Name)
+
+	trouble, err := r.ensure(ctx, &storage)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if trouble == nil {
+		if trouble, err = r.observe(ctx, &storage); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	now := metav1.NewTime(r.Config.now())
+	condition := metav1.Condition{Type: kbov1.ConditionReady, ObservedGeneration: storage.Generation, LastTransitionTime: now}
+	if trouble == nil {
+		status.Phase, status.Message = kbov1.BackupStorageReady, ""
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionTrue, ReasonReady, "The storage answered the last probe"
+		status.LastProbeTime = &now
+		if every := storage.Spec.SyncEvery(); every > 0 && (status.LastSyncTime == nil || now.Sub(status.LastSyncTime.Time) >= every) {
+			if err := r.importBackups(ctx, &storage); err != nil {
+				// The storage is usable; the scan is retried at the next turn.
+				logf.FromContext(ctx).Error(err, "scan of the storage failed")
+			} else {
+				status.LastSyncTime = &now
+			}
+		}
+	} else {
+		status.Phase = kbov1.BackupStorageUnavailable
+		if trouble.Reason == ReasonGatewayPending && before.Phase == "" {
+			status.Phase = kbov1.BackupStoragePending
+		}
+		status.Message = trouble.Message
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, trouble.Reason, trouble.Message
+	}
+	meta.SetStatusCondition(&status.Conditions, condition)
+
+	if wasReady := before.Phase == kbov1.BackupStorageReady; wasReady != (trouble == nil) {
+		if trouble == nil {
+			r.Recorder.Eventf(&storage, nil, corev1.EventTypeNormal, ReasonReady, "Probe", "The storage %s is ready", status.Target)
+		} else {
+			r.Recorder.Eventf(&storage, nil, corev1.EventTypeWarning, trouble.Reason, "Probe", "%s", trouble.Message)
+		}
+	}
+	if err := r.Status().Update(ctx, &storage); err != nil {
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		return ctrl.Result{}, fmt.Errorf("update status: %w", err)
+	}
+	if trouble != nil {
+		return ctrl.Result{RequeueAfter: notReadyRequeue}, nil
+	}
+	return ctrl.Result{RequeueAfter: readyRequeue}, nil
+}
+
+// ensure creates or updates everything a storage's gateway consists of. A
+// problem with what the spec refers to is returned as a problem, not as an
+// error: retrying does not help until someone fixes the reference.
+func (r *StorageReconciler) ensure(ctx context.Context, storage *kbov1.BackupStorage) (*problem, error) {
+	cfg := r.Config
+	hashParts := []string{specHash(&storage.Spec)}
+
+	switch {
+	case storage.Spec.S3 != nil:
+		s3 := storage.Spec.S3
+		var credentials corev1.Secret
+		err := r.Get(ctx, types.NamespacedName{Namespace: cfg.Namespace, Name: s3.CredentialsSecretRef.Name}, &credentials)
+		if apierrors.IsNotFound(err) {
+			return &problem{ReasonSecretNotFound, fmt.Sprintf("Secret %s/%s with the S3 credentials does not exist", cfg.Namespace, s3.CredentialsSecretRef.Name)}, nil
+		} else if err != nil {
+			return nil, err
+		}
+		for _, key := range []string{SecretKeyAccessKeyID, SecretKeySecretAccessKey} {
+			if len(credentials.Data[key]) == 0 {
+				return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s has no key %q", cfg.Namespace, credentials.Name, key)}, nil
+			}
+		}
+		hashParts = append(hashParts, credentials.ResourceVersion)
+		if ref := s3.CABundleSecretRef; ref != nil {
+			var bundle corev1.Secret
+			err := r.Get(ctx, types.NamespacedName{Namespace: cfg.Namespace, Name: ref.Name}, &bundle)
+			if apierrors.IsNotFound(err) {
+				return &problem{ReasonSecretNotFound, fmt.Sprintf("Secret %s/%s with the CA bundle does not exist", cfg.Namespace, ref.Name)}, nil
+			} else if err != nil {
+				return nil, err
+			}
+			if len(bundle.Data[ref.Key]) == 0 {
+				return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s has no key %q", cfg.Namespace, ref.Name, ref.Key)}, nil
+			}
+			hashParts = append(hashParts, bundle.ResourceVersion)
+		}
+	case storage.Spec.PVC != nil:
+		var claim corev1.PersistentVolumeClaim
+		err := r.Get(ctx, types.NamespacedName{Namespace: cfg.Namespace, Name: storage.Spec.PVC.ClaimName}, &claim)
+		if apierrors.IsNotFound(err) {
+			return &problem{ReasonClaimNotFound, fmt.Sprintf("PersistentVolumeClaim %s/%s does not exist", cfg.Namespace, storage.Spec.PVC.ClaimName)}, nil
+		} else if err != nil {
+			return nil, err
+		}
+	case storage.Spec.NFS != nil:
+		pv, pvc := cfg.nfsVolume(storage)
+		if err := apply(ctx, r.Client, r.Reader, r.Scheme, storage, pv, applyOptions{CreateOnly: true}); err != nil {
+			return nil, err
+		}
+		if err := apply(ctx, r.Client, r.Client, r.Scheme, storage, pvc, applyOptions{CreateOnly: true}); err != nil {
+			return nil, err
+		}
+	}
+	if err := r.removeStaleVolumes(ctx, storage); err != nil {
+		return nil, err
+	}
+
+	secretHash, err := r.ensureSecret(ctx, storage)
+	if err != nil {
+		return nil, err
+	}
+	hashParts = append(hashParts, secretHash)
+
+	deployment := cfg.gatewayDeployment(storage, shortHash(16, hashParts...))
+	if err := apply(ctx, r.Client, r.Client, r.Scheme, storage, deployment, applyOptions{}); err != nil {
+		return nil, err
+	}
+	service := cfg.gatewayService(storage)
+	preserveAddress := func(existing, desired client.Object) {
+		have, want := existing.(*corev1.Service), desired.(*corev1.Service)
+		want.Spec.ClusterIP, want.Spec.ClusterIPs = have.Spec.ClusterIP, have.Spec.ClusterIPs
+	}
+	if err := apply(ctx, r.Client, r.Client, r.Scheme, storage, service, applyOptions{Preserve: preserveAddress}); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// ensureSecret keeps the gateway's Secret (signing key and certificate) and
+// returns a hash of its content.
+func (r *StorageReconciler) ensureSecret(ctx context.Context, storage *kbov1.BackupStorage) (string, error) {
+	cfg := r.Config
+	key := types.NamespacedName{Namespace: cfg.Namespace, Name: gatewayName(storage.Name)}
+	var secret corev1.Secret
+	err := r.Get(ctx, key, &secret)
+	exists := err == nil
+	if err != nil && !apierrors.IsNotFound(err) {
+		return "", err
+	}
+	data, changed, err := gatewaySecretData(secret.Data, cfg.gatewayDNSNames(storage.Name), cfg.now())
+	if err != nil {
+		return "", err
+	}
+	hash := shortHash(16, string(data[SecretKeyTokenKey]), string(data[SecretKeyTLSCert]))
+	if exists && !changed {
+		return hash, nil
+	}
+	desired := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: gatewayLabels(storage.Name)},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       data,
+	}
+	if err := controllerutil.SetControllerReference(storage, desired, r.Scheme); err != nil {
+		return "", err
+	}
+	if !exists {
+		if err := r.Create(ctx, desired); err != nil {
+			return "", fmt.Errorf("create gateway secret: %w", err)
+		}
+		return hash, nil
+	}
+	desired.ResourceVersion = secret.ResourceVersion
+	if err := r.Update(ctx, desired); err != nil {
+		return "", fmt.Errorf("update gateway secret: %w", err)
+	}
+	return hash, nil
+}
+
+// removeStaleVolumes deletes the volume pairs of earlier NFS settings of
+// the storage: the export or the mount options changed, or the storage is
+// no longer an NFS storage.
+func (r *StorageReconciler) removeStaleVolumes(ctx context.Context, storage *kbov1.BackupStorage) error {
+	current := ""
+	if storage.Spec.NFS != nil {
+		current = nfsVolumeName(storage)
+	}
+	selector := client.MatchingLabels(gatewaySelector(storage.Name))
+	var claims corev1.PersistentVolumeClaimList
+	if err := r.List(ctx, &claims, client.InNamespace(r.Config.Namespace), selector); err != nil {
+		return err
+	}
+	for i := range claims.Items {
+		if claims.Items[i].Name != current {
+			if err := r.Delete(ctx, &claims.Items[i]); client.IgnoreNotFound(err) != nil {
+				return err
+			}
+		}
+	}
+	var volumes corev1.PersistentVolumeList
+	if err := r.Reader.List(ctx, &volumes, selector); err != nil {
+		return err
+	}
+	for i := range volumes.Items {
+		if volumes.Items[i].Name != current {
+			if err := r.Delete(ctx, &volumes.Items[i]); client.IgnoreNotFound(err) != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// observe reports whether the gateway runs and its storage answers, and if
+// not, the most specific reason the cluster or the gateway gives.
+func (r *StorageReconciler) observe(ctx context.Context, storage *kbov1.BackupStorage) (*problem, error) {
+	var deployment appsv1.Deployment
+	key := types.NamespacedName{Namespace: r.Config.Namespace, Name: gatewayName(storage.Name)}
+	if err := r.Get(ctx, key, &deployment); err != nil {
+		if apierrors.IsNotFound(err) {
+			return &problem{ReasonGatewayPending, "The storage gateway is being created"}, nil
+		}
+		return nil, err
+	}
+	rolledOut := deployment.Status.ObservedGeneration >= deployment.Generation &&
+		deployment.Status.UpdatedReplicas >= 1 && deployment.Status.UnavailableReplicas == 0
+
+	// The gateway knows best why its storage fails; ask it whenever it runs.
+	gw, err := r.open(ctx, storage.Name)
+	if err == nil {
+		defer gw.Close()
+		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		readiness, statusErr := gw.Status(probeCtx)
+		cancel()
+		if statusErr == nil {
+			if readiness.Ready && rolledOut {
+				return nil, nil
+			}
+			if !readiness.Ready {
+				return &problem{ReasonStorageFailed, "The storage cannot be used: " + readiness.Message}, nil
+			}
+		}
+	}
+
+	var pods corev1.PodList
+	if err := r.Reader.List(ctx, &pods, client.InNamespace(r.Config.Namespace), client.MatchingLabels(gatewaySelector(storage.Name))); err != nil {
+		return nil, err
+	}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if reason := waitingReason(pod); reason != "" {
+			return &problem{ReasonGatewayPending, "The storage gateway does not start: " + reason}, nil
+		}
+		if pod.Status.Phase == corev1.PodPending {
+			warning, err := podWarning(ctx, r.Reader, pod)
+			if err != nil {
+				return nil, err
+			}
+			if warning != "" {
+				return &problem{ReasonGatewayPending, "The storage gateway does not start: " + warning}, nil
+			}
+		}
+	}
+	return &problem{ReasonGatewayPending, "The storage gateway is starting"}, nil
+}
+
+func (r *StorageReconciler) open(ctx context.Context, storage string) (gatewayClient, error) {
+	if r.Open != nil {
+		return r.Open(ctx, storage)
+	}
+	access, err := r.Config.loadAccess(ctx, r.Client, storage)
+	if err != nil {
+		return nil, err
+	}
+	return access.admin(r.Config.now())
+}
+
+// finalize removes the Backup objects of a storage that is being deleted.
+// The data stays where it is: deleting a BackupStorage only disconnects it.
+func (r *StorageReconciler) finalize(ctx context.Context, storage *kbov1.BackupStorage) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(storage, kbov1.Finalizer) {
+		return ctrl.Result{}, nil
+	}
+	var backups kbov1.BackupList
+	if err := r.List(ctx, &backups); err != nil {
+		return ctrl.Result{}, err
+	}
+	remaining := 0
+	for i := range backups.Items {
+		backup := &backups.Items[i]
+		if backup.Spec.StorageRef.Name != storage.Name {
+			continue
+		}
+		remaining++
+		if backup.DeletionTimestamp.IsZero() {
+			if err := r.Delete(ctx, backup); client.IgnoreNotFound(err) != nil {
+				return ctrl.Result{}, err
+			}
+		}
+	}
+	if remaining > 0 {
+		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+	}
+	controllerutil.RemoveFinalizer(storage, kbov1.Finalizer)
+	if err := r.Update(ctx, storage); err != nil {
+		return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", err)
+	}
+	return ctrl.Result{}, nil
+}
+
+// SetupWithManager registers the reconciler.
+func (r *StorageReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("backupstorage").
+		For(&kbov1.BackupStorage{}).
+		Owns(&appsv1.Deployment{}).
+		Owns(&corev1.Service{}).
+		Owns(&corev1.PersistentVolumeClaim{}).
+		// Secrets: the gateway's own (owned) and the ones a storage names.
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.storagesOfSecret)).
+		Complete(r)
+}
+
+// storagesOfSecret maps a Secret of the operator namespace to the storages
+// that use it: as their gateway's Secret, their credentials or CA bundle.
+func (r *StorageReconciler) storagesOfSecret(ctx context.Context, obj client.Object) []reconcile.Request {
+	if obj.GetNamespace() != r.Config.Namespace {
+		return nil
+	}
+	var storages kbov1.BackupStorageList
+	if err := r.List(ctx, &storages); err != nil {
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range storages.Items {
+		s := &storages.Items[i]
+		uses := obj.GetName() == gatewayName(s.Name)
+		if s3 := s.Spec.S3; s3 != nil {
+			uses = uses || s3.CredentialsSecretRef.Name == obj.GetName() ||
+				(s3.CABundleSecretRef != nil && s3.CABundleSecretRef.Name == obj.GetName())
+		}
+		if uses {
+			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: s.Name}})
+		}
+	}
+	return requests
+}
