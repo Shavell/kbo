@@ -228,3 +228,58 @@ type ReportObject struct {
 	// Message explains a failed or skipped object.
 	Message string `json:"message,omitempty"`
 }
+
+// ManifestIndexFile is the last entry of a manifest archive.
+const ManifestIndexFile = "index.json"
+
+// CoreGroupDir is the directory name of the core API group in a manifest
+// archive, whose group name is empty.
+const CoreGroupDir = "core"
+
+// ManifestPath returns the path of an object's YAML file inside a manifest
+// archive: cluster/<group>/<resource>/<name>.yaml for a cluster-scoped
+// object, namespaces/<namespace>/<group>/<resource>/<name>.yaml otherwise.
+func ManifestPath(group, resource, namespace, name string) string {
+	if group == "" {
+		group = CoreGroupDir
+	}
+	if namespace == "" {
+		return "cluster/" + group + "/" + resource + "/" + name + ".yaml"
+	}
+	return "namespaces/" + namespace + "/" + group + "/" + resource + "/" + name + ".yaml"
+}
+
+// ManifestIndex is index.json of a manifest archive: what the archive
+// holds, in the order of its entries.
+type ManifestIndex struct {
+	FormatVersion int `json:"formatVersion"`
+	// KubernetesVersion is the version of the API server the objects were read from.
+	KubernetesVersion string `json:"kubernetesVersion,omitempty"`
+	// Cleaned says whether the objects were cleaned for re-applying.
+	Cleaned bool `json:"cleaned"`
+	// Objects lists the YAML files of the archive.
+	Objects []ManifestEntry `json:"objects"`
+	// Failed lists the resource types that could not be read.
+	Failed []ManifestFailure `json:"failed,omitempty"`
+}
+
+// ManifestEntry describes one object of a manifest archive.
+type ManifestEntry struct {
+	// Group is the API group, empty for the core group.
+	Group    string `json:"group,omitempty"`
+	Version  string `json:"version"`
+	Kind     string `json:"kind"`
+	Resource string `json:"resource"`
+	// Namespace is empty for a cluster-scoped object.
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+	// Path of the YAML file inside the archive.
+	Path string `json:"path"`
+}
+
+// ManifestFailure names a resource type that could not be read and why.
+type ManifestFailure struct {
+	// Resource is "<resource>.<group>", or "<resource>" for the core group.
+	Resource string `json:"resource"`
+	Message  string `json:"message"`
+}
