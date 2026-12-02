@@ -1,0 +1,507 @@
+# Design: kbo v0.1 — operator, storage gateway, agents, storage format
+
+Status: **accepted** (implementation contract for the v0.1.0 release).
+Every change in v0.1 implements against this document. When code and this
+document disagree, fix one of them in the same change.
+
+Goals, in priority order:
+
+1. **Trust** — a backup either exists completely or not at all; every
+   stored byte is covered by a checksum that restore verifies; a part that
+   failed or was skipped is reported as such, never hidden.
+2. **Least privilege** — the credentials of a storage and its mount exist
+   in one pod of the operator namespace only. Every other pod works with a
+   token limited to one directory, one access level and a lifetime.
+3. **Open format** — a backup is zstd, tar, YAML and JSON. It can be read
+   and restored with standard tools, without kbo.
+4. **Coverage** — the cluster datastore (etcd, or the SQLite database of a
+   single-server k3s cluster), the cluster's objects as cleaned manifests
+   and the contents of PersistentVolumeClaims of any provisioner, to
+   S3-compatible object storage, an NFS export or a volume.
+5. **Distribution** — one image and one binary; Helm chart and a plain
+   manifest; k3s, k3d and kubeadm clusters.
+
+Out of scope for v0.1 (see [ROADMAP.md](../ROADMAP.md)): client-side
+encryption, volume snapshots through CSI, hooks in workload pods, block
+volumes, restoring etcd from inside the cluster, incremental backups.
+
+---
+
+## 0. Ground rules (all changes)
+
+- Go: `gofmt`, `go vet`, table tests, fake clients; no dead code. A
+  package's doc comment says what it is for. No license headers in files.
+- The API group is `kbo.kubebench.io`; the field manager, the value of
+  `app.kubernetes.io/managed-by` and the container name prefix are `kbo`.
+- No admission webhooks. Validation is the CRD schema and its CEL rules.
+- No telemetry and no connection the administrator did not configure.
+- Everything that parses data from a storage or from the network has a
+  fuzz test next to it (`FuzzXxx`).
+- Docs, comments, commits and pull requests are English, describe kbo on
+  its own and do not name other products (CONTRIBUTING.md).
+- Commits: Conventional Commits with a `Signed-off-by` line (`git commit -s`).
+
+## 1. Components
+
+One binary, `kbo`, in one image (`ghcr.io/shavell/kbo`):
+
+| Command | Runs as | Purpose |
+|---|---|---|
+| `kbo manager` | Deployment in the operator namespace | the controllers (§6) |
+| `kbo gateway` | one Deployment per BackupStorage, operator namespace | the storage gateway (§4) |
+| `kbo agent etcd` | Job on a control-plane node, operator namespace | datastore snapshot (§5.2) |
+| `kbo agent manifests` | Job, operator namespace | manifest export (§5.3) |
+| `kbo agent volume-backup` | Job in the namespace of the claim | archive one volume (§5.4) |
+| `kbo agent volume-restore` | Job in the namespace of the claim | fill one volume (§5.4) |
+| `kbo agent manifests-restore` | Job, operator namespace | apply manifests (§5.5) |
+| `kbo storage …` | on any machine | list, verify and download backups straight from a storage, without a cluster (§7) |
+| `kbo version` | | print the version |
+
+The operator namespace is the namespace the manager runs in (`kbo-system`
+by default). Secrets and PersistentVolumeClaims that kbo objects name are
+read from it.
+
+## 2. API
+
+Group `kbo.kubebench.io`, version `v1alpha1`, all kinds cluster-scoped
+(`api/v1alpha1`, the Go types are the reference):
+
+| Kind | Short | Meaning |
+|---|---|---|
+| `BackupStorage` | `kbst` | a destination: `s3`, `nfs` or `pvc` |
+| `Backup` | `kbb` | one backup run; the spec is immutable |
+| `BackupSchedule` | `kbs` | cron schedule, Backup template, retention |
+| `Restore` | `kbr` | one restore run from a Backup; the spec is immutable |
+
+Cluster scope is deliberate: a backup reads every namespace, so creating
+one is a cluster administrator's permission, and a cluster-scoped owner may
+own Jobs in any namespace, which makes garbage collection work everywhere.
+
+Rules that are not in the schema:
+
+- A `BackupStorage` name is a DNS label of at most 40 characters (it names
+  the gateway's Service); a `Backup` or `Restore` name has at most 63
+  characters (it is a label value); a `BackupSchedule` name at most 48 (its
+  Backups are called `<schedule>-<yyyymmddhhmmss>`, the scheduled time in UTC).
+- Conditions: `Ready` (BackupStorage, BackupSchedule); `Complete` and
+  `Failed` (Backup, Restore), in the manner of a Job, so
+  `kubectl wait --for=condition=Complete` works.
+- Phases of a Backup: `Pending` (waits for its storage), `InProgress`,
+  `Completed` (every enabled part succeeded or was skipped by design),
+  `PartiallyFailed` (an index exists, at least one part or volume failed),
+  `Failed` (nothing usable was stored), `Deleting`.
+
+## 3. Storage format
+
+Package `internal/layout`; format version 1. Below the prefix of a
+BackupStorage:
+
+```
+backups/<backup>/kbo-backup.json                  index, written last
+backups/<backup>/etcd/artifact.json               descriptor
+backups/<backup>/etcd/snapshot.db.zst.00000       (state.db.zst.* for SQLite)
+backups/<backup>/manifests/artifact.json
+backups/<backup>/manifests/manifests.tar.zst.00000
+backups/<backup>/volumes/<namespace>/<claim>/artifact.json
+backups/<backup>/volumes/<namespace>/<claim>/data.tar.zst.00000
+restores/<restore>/report-<stage>.json
+kbo-probe/<random>                                written and removed by probes
+```
+
+- **Keys** (`store.ValidateKey`): segments of `[A-Za-z0-9._-]`, at most 200
+  bytes each and 900 in total, never empty, `.` or `..`, never starting
+  with `-`. Every implementation refuses anything else.
+- **Artifact** (`internal/artifact`): the data is hashed (SHA-256),
+  compressed with zstd and cut into chunk objects of at most 1 GiB named
+  `<name>.00000`, `<name>.00001`, …; each chunk has its own SHA-256. The
+  chunks concatenated in order are one plain zstd stream. `artifact.json`
+  (`layout.Artifact`) is written after the last chunk and lists the
+  chunks; without it the directory is not an artifact. A writer first
+  clears its directory, so a retry never leaves chunks the descriptor does
+  not list.
+- **Index** (`layout.Index`): the Backup object (metadata, spec, status)
+  as it was when the run finished. It is written last and is the commit
+  marker: a backup exists for readers when its index exists.
+- **Reading** verifies the format version (a higher one is refused), the
+  size and SHA-256 of every chunk and of the whole data
+  (`artifact.ErrCorrupt`).
+
+Restoring by hand: `cat data.tar.zst.* | zstd -d | tar -x` (the chunk
+names sort in order); the checksums are in `artifact.json`.
+
+## 4. Storage gateway
+
+Package `internal/gateway`; the package comment lists the protocol.
+
+- One gateway Deployment (one replica, strategy `Recreate`) and Service
+  `kbo-gateway-<storage>` per BackupStorage, port 8443, TLS 1.3.
+- It is the only pod with the storage's credentials (S3: environment from
+  the credentials Secret) or mount (NFS, PVC: mounted at `/storage`). It
+  has no Kubernetes API access (`automountServiceAccountToken: false`).
+- The manager keeps a Secret `kbo-gateway-<storage>` with a signing key
+  (32 random bytes) and a self-signed certificate for the Service's DNS
+  names. Clients trust exactly that certificate; it is re-issued 30 days
+  before it expires or when its names change.
+- **Tokens** (`gateway.Claims`): `access` (`r` read, `w` write only, `a`
+  everything including delete), `prefix`, `expires`, `subject`; signed with
+  HMAC-SHA256. The manager signs them; the gateway only verifies.
+  - a backup agent gets `a` for its artifact directory;
+  - a restore agent gets `r` for the artifact it reads, and the
+    manifests-restore agent a second token `w` for `restores/<restore>`;
+  - the manager uses `a` without a prefix, valid for minutes.
+- A `PUT` carries the SHA-256 of its body as the trailer `X-Kbo-Sha256`;
+  the gateway commits the object only when the bytes it received match.
+- `/readyz` is the pod's readiness probe: 200 when the last storage probe
+  (write, read back, delete a small object; list only for a read-only
+  storage) succeeded. `/v1/status` returns the probe's error to the manager.
+- **NFS**: the manager creates a PersistentVolume
+  `kbo-gateway-<storage>-<hash>` (`nfs` source, the spec's `mountOptions`,
+  reclaim policy `Retain`, capacity nominal) and a pre-bound claim in the
+  operator namespace; the hash covers server, path and options, so a change
+  creates a new pair and the old one is removed. An inline `nfs` volume is
+  not used: it cannot carry mount options, and nodes without the
+  `mount.nfs` helper (a stock k3d node, for example) can only mount with
+  an explicit version such as `nfsvers=4.1`.
+- **S3** (`internal/store/s3`): path-style addressing unless
+  `addressingStyle` says otherwise; multipart uploads with 16 MiB parts; an
+  aborted upload leaves no object and no pending multipart upload; an
+  object that fits in one part is sent as a single request.
+- **Files** (`internal/store/fs`): all operations are confined to the root
+  directory (`os.Root`); an object is written to a temporary file, synced
+  and renamed; directories `0750`, files `0640`.
+
+## 5. Agents
+
+### 5.1 Common contract
+
+An agent is a container of a Job the manager creates. Configuration comes
+from the environment:
+
+| Variable | Meaning |
+|---|---|
+| `KBO_GATEWAY_URL` | `https://kbo-gateway-<storage>.<namespace>.svc:8443` |
+| `KBO_GATEWAY_CA` | the gateway's certificate (PEM) |
+| `KBO_GATEWAY_TOKEN` | token for `KBO_PREFIX` |
+| `KBO_PREFIX` | the artifact directory the agent writes or reads |
+| `KBO_SPEC` | JSON of the part of the spec the agent implements |
+| `KBO_CHUNK_SIZE` | chunk size in bytes (optional) |
+| `KBO_NODE_NAME` | the node the pod runs on (downward API) |
+| `KBO_REPORT_TOKEN`, `KBO_REPORT_PREFIX` | manifests-restore: where the report goes |
+
+An agent ends by writing an `agent.Result` as JSON to the termination
+message (at most about 1.5 kB): `ok`, `skipped`, `message`, counters. Exit
+status 0 for `ok` (including `skipped`), 1 otherwise. A skipped agent
+found, by design, nothing it can do (for example a datastore outside the
+cluster); the manager reports the part as `Skipped` with the message.
+Logs are JSON lines on stderr (`log/slog`).
+
+### 5.2 `etcd`
+
+`KBO_SPEC`: `EtcdBackupSpec` with the resolved distribution (never `Auto`).
+
+| Distribution | Pod | Source |
+|---|---|---|
+| `K3s`, `RKE2` with embedded etcd | node with `node-role.kubernetes.io/etcd=true`, host network, `hostPath` of the server directory read-only | `https://127.0.0.1:2379`, `tls/etcd/server-ca.crt`, `client.crt`, `client.key` below `/var/lib/rancher/<k3s\|rke2>/server` |
+| `K3s` without the etcd label | node with `node-role.kubernetes.io/control-plane=true`, same mount | SQLite: `db/state.db` |
+| `Kubeadm` | node of a `kube-system` pod labelled `component=etcd`, host network, `hostPath` `/etc/kubernetes/pki/etcd` | `https://127.0.0.1:2379`, `ca.crt`, `healthcheck-client.crt`, `healthcheck-client.key` |
+| `External` | any node, pod network | `spec.etcd.endpoints`, Secret `tlsSecretRef` |
+
+- The pod runs as user 0 with every capability dropped, a read-only root
+  file system and the `RuntimeDefault` seccomp profile; user 0 is needed
+  because the key files are readable by root only. `dnsPolicy` is
+  `ClusterFirstWithHostNet`. It tolerates every taint.
+- etcd: the snapshot stream of the maintenance API is piped straight into
+  the artifact (no file on disk). The stream ends with the SHA-256 of
+  everything before it; the agent verifies that trailer while it streams
+  and fails on a mismatch. The stored file is the stream as received, as
+  `etcdutl snapshot restore` expects it.
+- SQLite: `VACUUM INTO` a file in an `emptyDir`, opened read-only with a
+  busy timeout, then `PRAGMA integrity_check`, then the file is streamed
+  into the artifact. The database directory is mounted, never the single
+  file: the write-ahead log next to it holds the newest state.
+- `Auto` (resolved by the manager, §6.2): k3s or RKE2 by the node's
+  kubelet version (`+k3s`, `+rke2`), kubeadm by the etcd static pod. If
+  none matches, the control plane is not reachable from the cluster (a
+  managed service): the part is `Skipped` with a warning.
+
+### 5.3 `manifests`
+
+`KBO_SPEC`: `ManifestsBackupSpec`. The agent's ServiceAccount may `get`
+and `list` every resource.
+
+- Discovery of every resource that supports `list` and `get`, in its
+  preferred version. Lists are paged (500 per page). A resource that
+  cannot be listed (an unavailable aggregated API, for example) is a
+  warning with its name, not a failure.
+- **Never exported**, unless `includedResources` names the resource
+  itself (a wildcard does not count): `events` (both groups), `nodes`,
+  `leases`, `endpoints`, `endpointslices`, everything of the groups
+  `metrics.k8s.io`, `custom.metrics.k8s.io` and `external.metrics.k8s.io`,
+  `csinodes`, `csistoragecapacities`, `volumeattachments`,
+  `certificatesigningrequests`, `ipaddresses`, `servicecidrs`,
+  `resourceslices`, and kbo's own `backups` and `restores` (a backup is
+  described by its index, not by an object in another backup).
+- **Objects left out**: Pods, ReplicaSets, Jobs and ControllerRevisions
+  that have a controller owner (their owner recreates them); the ConfigMap
+  `kube-root-ca.crt`; APIServices labelled
+  `kube-aggregator.kubernetes.io/automanaged`; FlowSchemas and
+  PriorityLevelConfigurations annotated
+  `apf.kubernetes.io/autoupdate-spec: "true"`.
+- Filters: namespaces (`*` patterns), resource types
+  (`<resource>.<group>`, `<resource>`, `*.<group>`, `*`), label selector,
+  `includeClusterResources`.
+- **Cleaning** (`internal/clean`, on unless `cleanup.enabled: false`), a
+  superset of what a "neat" manifest view removes:
+  - metadata: `uid`, `resourceVersion`, `generation`, `creationTimestamp`,
+    `deletionTimestamp`, `deletionGracePeriodSeconds`, `selfLink`,
+    `managedFields`, `ownerReferences`, `generateName` when a name is set;
+    the finalizers `kubernetes.io/pvc-protection`,
+    `kubernetes.io/pv-protection`, `foregroundDeletion` and `orphan`;
+  - annotations: `kubectl.kubernetes.io/last-applied-configuration`,
+    `deployment.kubernetes.io/revision`,
+    `control-plane.alpha.kubernetes.io/leader`,
+    `pv.kubernetes.io/bind-completed`,
+    `pv.kubernetes.io/bound-by-controller`,
+    `volume.kubernetes.io/selected-node`,
+    `volume.kubernetes.io/storage-provisioner`,
+    `volume.beta.kubernetes.io/storage-provisioner`, and the keys of
+    `cleanup.removeAnnotations`; labels of `cleanup.removeLabels`; an empty
+    `annotations` or `labels` map is dropped;
+  - `status`, unless `cleanup.keepStatus`;
+  - `creationTimestamp: null` in every nested `metadata` (templates);
+  - Service: `clusterIP` and `clusterIPs` unless `None`,
+    `healthCheckNodePort`, `ipFamilies` and `ipFamilyPolicy` when both were
+    defaulted (single stack);
+  - Pod (without a controller): `nodeName`, the projected
+    `kube-api-access-*` volume and its mounts, `serviceAccount` (the
+    deprecated twin of `serviceAccountName`), the two default tolerations
+    for `not-ready` and `unreachable` with 300 seconds;
+  - PersistentVolumeClaim: `volumeName` when the claim was provisioned
+    dynamically (it has a storage-provisioner annotation);
+  - PersistentVolume: `claimRef.uid` and `claimRef.resourceVersion`;
+  - Job: `spec.selector` and the labels `controller-uid`,
+    `batch.kubernetes.io/controller-uid` in the template, unless
+    `manualSelector`;
+  - Secret of type `kubernetes.io/service-account-token`: `data` and the
+    annotation `kubernetes.io/service-account.uid`;
+  - ServiceAccount: `secrets` entries (legacy token references);
+  - Namespace: `spec.finalizers`.
+  Cleaning never fails on an object it does not understand: unknown
+  shapes are left as they are.
+- **Archive** (`tar+zstd`): one YAML file per object,
+  `cluster/<group>/<resource>/<name>.yaml` and
+  `namespaces/<namespace>/<group>/<resource>/<name>.yaml` (the core group
+  is `core`), sorted; last entry `index.json` with one record per object
+  (`group`, `version`, `kind`, `resource`, `namespace`, `name`, `path`),
+  whether cleaning was applied, the resources that failed to list, and the
+  cluster's version.
+
+### 5.4 `volume-backup` and `volume-restore`
+
+Package `internal/agent/volume`. The claim is mounted at `/data`
+(read-only for a backup).
+
+- **Selection** (manager): bound claims with `volumeMode: Filesystem` in
+  the selected namespaces, matching the label selector, without the
+  annotation `kbo.kubebench.io/exclude: "true"` on the claim or its
+  namespace, and never a claim that a BackupStorage of type `pvc` uses.
+  Anything else selected is listed as `Skipped` with the reason.
+- **Placement**: a claim in use by a pod pins the Job to that pod's node
+  (node affinity) and makes it tolerate every taint; an unused claim is
+  placed by the scheduler (the volume's node affinity applies). A
+  `ReadWriteOncePod` claim that is in use cannot be mounted a second time:
+  `Skipped`.
+- **Identity** (`runAs`):
+
+  | | user | capabilities added | admitted by Pod Security level |
+  |---|---|---|---|
+  | `Root`, backup | 0 | `DAC_OVERRIDE` | privileged, baseline |
+  | `Root`, restore | 0 | `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID` | privileged, baseline |
+  | `Workload` | the user, group, supplemental groups (plus the workload's `fsGroup` as a supplemental group) and SELinux options of the pod that uses the claim; 65532 when no pod does | none | all levels |
+
+  `Auto` is `Workload` in a namespace whose
+  `pod-security.kubernetes.io/enforce` label is `restricted`, else `Root`.
+  Always: `allowPrivilegeEscalation: false`, capabilities `drop: [ALL]`,
+  read-only root file system, `RuntimeDefault` seccomp profile, no service
+  account token. `fsGroup` is never set on these pods, so the kubelet never
+  changes ownership in the volume.
+- **Archive** (PAX tar): directories, regular files, symbolic links, hard
+  links (second and later links to one inode become link entries), FIFOs;
+  owner and group IDs (numeric), mode including setuid, setgid and sticky
+  bits, modification time with nanoseconds, extended attributes as
+  `SCHILY.xattr.*` records (except `security.selinux`). Sockets are
+  skipped; device nodes are skipped with a warning. A file that cannot be
+  read is a warning and is left out; a file that shrinks while it is read
+  is padded with zeros to the size in its header, with a warning; one that
+  grows is cut at that size. Other file systems mounted below the volume
+  are not entered. The top-level directory `lost+found` is left out.
+  Warnings do not fail the volume; the first 100 are kept in the
+  descriptor and the count in the status.
+- **Restore**: the target must be empty (ignoring `lost+found`) unless
+  `overwrite`; with it, files of the backup replace files with the same
+  path and other files stay. Extraction is confined to the target
+  (`os.Root`): absolute paths, `..` and links that lead outside are
+  refused. Ownership, mode, times and extended attributes are restored
+  after the content; what the pod's identity may not set is a warning. A
+  corrupt chunk fails the volume; what was extracted before stays and the
+  status says so.
+
+### 5.5 `manifests-restore`
+
+Package `internal/agent/restore`. `KBO_SPEC`: `RestoreSpec` plus the
+stage. Its ServiceAccount is bound to `cluster-admin` (creating RBAC
+objects needs it); the binding exists only when the chart value
+`rbac.restore` is true (the default).
+
+- **Stages**: `pre-volumes` (Namespaces, CustomResourceDefinitions,
+  StorageClasses, PersistentVolumes, PersistentVolumeClaims),
+  `post-volumes` (everything else) and `all`. The manager runs
+  `pre-volumes`, then the volume restores, then `post-volumes`, so that
+  workloads start on restored data.
+- **Order** inside a stage: namespaces, CustomResourceDefinitions (then
+  wait until each is `Established`), StorageClasses, PersistentVolumes,
+  PersistentVolumeClaims, ServiceAccounts, Secrets, ConfigMaps,
+  LimitRanges, ResourceQuotas, PriorityClasses, cluster and namespaced
+  RBAC, Services, then the rest by resource name, workloads
+  (Deployments, StatefulSets, DaemonSets, Jobs, CronJobs) after them,
+  admission webhook configurations and APIServices last.
+- **Selection**: the namespace filter and `namespaceMapping` of the spec;
+  the namespaces `kube-system`, `kube-public`, `kube-node-lease` and the
+  operator namespace only when `includedNamespaces` names them. Cluster
+  resources by `clusterResources`: `Auto` restores Namespaces, the
+  CustomResourceDefinitions of restored custom resources and statically
+  provisioned PersistentVolumes bound to restored claims; `All` everything
+  that passes the resource filter; `None` only Namespaces.
+  Dynamically provisioned PersistentVolumes are never restored.
+- Every object is cleaned again (§5.3) whatever the backup did, gets the
+  label `kbo.kubebench.io/restore: <restore>`, and with a namespace
+  mapping its `metadata.namespace`, the `namespace` of RoleBinding and
+  ClusterRoleBinding subjects and of a PersistentVolume's `claimRef` are
+  rewritten.
+- **Existing objects**: `Skip` leaves them; `Update` applies the backed-up
+  object with server-side apply (field manager `kbo`, forced).
+- A refused object is counted as failed with the API server's message and
+  does not stop the run. The report (`layout.Report`) lists the outcome
+  per object, failures first, at most 20 000 entries.
+
+## 6. Controllers
+
+Package `internal/controller`. The manager caches kbo's kinds and, in
+every namespace, the Jobs labelled `app.kubernetes.io/managed-by=kbo`;
+pods, claims, volumes, namespaces and nodes are read from the API server
+when needed, not cached.
+
+### 6.1 BackupStorage
+
+1. Validate the references (credentials Secret with both keys, CA bundle
+   key, claim). A missing one: `Ready=False`, reason `SecretNotFound` or
+   `ClaimNotFound`.
+2. Ensure the gateway Secret, the NFS volume pair, the Deployment and the
+   Service. The pod template carries a checksum of everything it depends
+   on, so a change of credentials restarts the gateway.
+3. `Ready` follows the Deployment's availability; when it is not ready the
+   message is the gateway's probe error (`/v1/status`) or the pod's waiting
+   reason (for example a failed mount).
+4. **Import**: every `syncPeriod` (default 10m, `0s` off) list
+   `backups/`; for every directory with an index and without a Backup
+   object, create the Backup from the index (its `storageRef` set to this
+   storage, label `kbo.kubebench.io/imported: "true"`) and set its status
+   from the index. `status.backups` counts the indexes.
+5. Deletion: the finalizer deletes the Backup objects that reference the
+   storage, without touching stored data, then lets the owned objects go.
+   Deleting a BackupStorage never deletes data.
+
+### 6.2 Backup
+
+1. New: resolve the storage. Missing or not ready: `Pending` with the
+   reason, retried. Read-only storage: `Failed`. An index with the same
+   name already in the storage: `Failed` (nothing is overwritten).
+2. Plan: resolve the etcd distribution, list the claims (§5.4). Record
+   the plan in the status, set `InProgress`.
+3. Run: the etcd and manifests Jobs at once, the volume Jobs
+   `parallelism` at a time. A Job has `backoffLimit: 1`, an
+   `activeDeadlineSeconds` from the backup's timeout and
+   `ttlSecondsAfterFinished` of one day; its owner is the Backup. Results
+   come from the termination message of the Job's last pod; a pod that
+   died without one fails the part with the pod's reason (OOMKilled,
+   deadline exceeded, a rejected pod with the admission message).
+4. Finish when every part is final: write the index through the gateway,
+   set the phase, `completionTime`, `expiresAt` (start + `ttl`), sizes and
+   conditions, emit an Event, delete the succeeded Jobs. `Failed` (no part
+   completed) removes what was stored.
+5. `ttl` expired: the Backup object is deleted.
+6. Deletion (finalizer): with `deletionPolicy: Delete` the directory of
+   the backup is deleted through the gateway first; this waits while the
+   storage is not ready. It is skipped when the storage is gone, being
+   deleted or read-only, or when the Backup carries the annotation
+   `kbo.kubebench.io/skip-data-deletion: "true"`.
+
+### 6.3 BackupSchedule
+
+Cron (five fields or descriptors) in `timeZone`. At a scheduled time one
+Backup is created from the template, labelled
+`kbo.kubebench.io/schedule: <name>`; it is not owned by the schedule, so
+deleting a schedule keeps its backups. Missed times (manager down,
+schedule suspended) run once, for the latest missed time, unless
+`startingDeadlineSeconds` has passed. `Forbid` skips a run while a Backup
+of the schedule is in progress. After every finished Backup the retention
+(`internal/retention`) deletes what no rule keeps.
+
+### 6.4 Restore
+
+`Pending` until the Backup is restorable and its storage ready; then the
+stages of §5.5 with the volume restores in between. Volumes are the
+completed volume entries of the Backup's status whose namespace is
+selected; the target claim must exist (after `pre-volumes`) and must not
+be in use by a pod, otherwise the volume is `Skipped` with the reason.
+`Completed`, `PartiallyFailed` or `Failed` like a Backup.
+
+## 7. Command line tool
+
+`kbo storage` reads a storage directly (`--s3-endpoint`, `--s3-bucket`,
+`--s3-region`, credentials from `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY`; or `--dir`; `--prefix`):
+
+- `list` — the backups with phase, time and size;
+- `show <backup>` — its parts and volumes;
+- `verify <backup>` — read every chunk and check every checksum;
+- `download <backup> etcd|manifests|volume/<namespace>/<claim> -o <file>`
+  — the verified, decompressed data: the snapshot file or the tar archive.
+
+It is how a datastore snapshot reaches a control-plane node when the
+cluster is gone.
+
+## 8. Security model
+
+| Pod | Namespace | Kubernetes API | Storage | Privileges |
+|---|---|---|---|---|
+| manager | operator | kbo kinds, Jobs everywhere, gateway objects, read of pods, claims, volumes, namespaces, nodes | through the gateway, short-lived admin tokens | non-root, restricted |
+| gateway | operator | none | credentials or mount | non-root, restricted |
+| etcd agent | operator | none | token for one directory | user 0 without capabilities, host network, one `hostPath` (read-only) |
+| manifests agent | operator | read everything | token for one directory | non-root, restricted |
+| manifests-restore agent | operator | `cluster-admin` | read token, report token | non-root, restricted |
+| volume agents | the claim's | none | token for one directory | §5.4 |
+
+- The operator namespace needs the `privileged` Pod Security level for the
+  etcd agent; every other pod there meets `restricted`.
+- A token is visible to whoever may read pods in the agent's namespace. It
+  is limited to one artifact directory of one backup and expires with the
+  run's timeout.
+- Whoever may create a Backup can copy every Secret and volume of the
+  cluster to a storage; whoever may create a BackupStorage chooses where.
+  Both are cluster-scoped kinds: grant them like `cluster-admin`.
+
+## 9. Distribution and tests
+
+- Chart `charts/kbo`; `deploy/kubernetes/kbo.yaml` is rendered from it
+  (`make manifests`) and creates the namespace with its Pod Security
+  labels. CRDs are generated by controller-gen into `config/crd` and
+  copied into the chart.
+- Unit tests next to the code; every `store.Store` implementation passes
+  `store/storetest`. Controllers are tested with a fake client and the
+  status subresource.
+- End-to-end tests (`test/e2e`, `make e2e`) run on k3d with an S3 server
+  and an NFS server in containers: backup and restore of a workload with
+  a `local-path` volume to each destination type, the SQLite and the
+  embedded etcd datastore, schedule and retention, import into a second
+  cluster.

@@ -1,0 +1,339 @@
+package gateway
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/Shavell/kbo/internal/store"
+)
+
+// Client talks to a storage gateway. It implements store.Store, so agents
+// and the operator use a gateway exactly like a storage they reach directly.
+type Client struct {
+	base  string
+	token string
+	hc    *http.Client
+}
+
+var _ store.Store = (*Client)(nil)
+
+// NewClient returns a client for the gateway at baseURL (for example
+// "https://kbo-gateway-s3.kbo-system.svc:8443") that authenticates with
+// token. caPEM holds the certificate the gateway serves; it is the only
+// certificate the client trusts. caPEM may be empty for an http:// URL.
+func NewClient(baseURL, token string, caPEM []byte) (*Client, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("gateway URL: %w", err)
+	}
+	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return nil, fmt.Errorf("gateway URL %q: want http(s)://host[:port]", baseURL)
+	}
+	transport := &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 10 * time.Second,
+		// A PUT is answered when the storage has committed the object,
+		// which can take a while after the last byte was sent.
+		ResponseHeaderTimeout: 15 * time.Minute,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConnsPerHost:   4,
+		WriteBufferSize:       256 << 10,
+		ReadBufferSize:        256 << 10,
+	}
+	if u.Scheme == "https" {
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, errors.New("gateway certificate: no PEM certificate found")
+		}
+		// A custom TLS configuration keeps the transport on HTTP/1.1: every
+		// transfer gets a connection of its own and the kernel's flow control.
+		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}
+	}
+	return &Client{
+		base:  strings.TrimSuffix(u.Scheme+"://"+u.Host+u.Path, "/"),
+		token: token,
+		hc:    &http.Client{Transport: transport},
+	}, nil
+}
+
+// Close releases the client's idle connections.
+func (c *Client) Close() { c.hc.CloseIdleConnections() }
+
+// Put streams r to the gateway. The SHA-256 of the stream travels as a
+// trailer; the gateway commits the object only when it received the same
+// bytes, and its answer is compared once more here.
+func (c *Client) Put(ctx context.Context, key string, r io.Reader) (store.Object, error) {
+	if err := store.ValidateKey(key); err != nil {
+		return store.Object{}, err
+	}
+	req, err := c.request(ctx, http.MethodPut, PathObjects+key)
+	if err != nil {
+		return store.Object{}, err
+	}
+	body := &hashingBody{r: r, hash: sha256.New(), req: req}
+	req.Body = body
+	req.ContentLength = -1
+	req.Trailer = http.Header{TrailerSHA256: nil}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Expect", "100-continue")
+
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		if body.err != nil {
+			return store.Object{}, body.err // the source failed, not the gateway
+		}
+		return store.Object{}, transportError(err)
+	}
+	defer drain(resp)
+	if resp.StatusCode != http.StatusOK {
+		return store.Object{}, responseError(resp)
+	}
+	var result PutResult
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
+		return store.Object{}, fmt.Errorf("gateway answer: %w", err)
+	}
+	if want := hex.EncodeToString(body.hash.Sum(nil)); !strings.EqualFold(result.SHA256, want) || result.Size != body.n {
+		return store.Object{}, fmt.Errorf("the gateway stored %d bytes with SHA-256 %s, sent %d bytes with %s",
+			result.Size, result.SHA256, body.n, want)
+	}
+	return store.Object{Key: key, Size: result.Size, Modified: result.Modified}, nil
+}
+
+// Get opens the object as a stream.
+func (c *Client) Get(ctx context.Context, key string) (io.ReadCloser, store.Object, error) {
+	if err := store.ValidateKey(key); err != nil {
+		return nil, store.Object{}, err
+	}
+	req, err := c.request(ctx, http.MethodGet, PathObjects+key)
+	if err != nil {
+		return nil, store.Object{}, err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return nil, store.Object{}, transportError(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer drain(resp)
+		return nil, store.Object{}, responseError(resp)
+	}
+	return resp.Body, objectOf(key, resp), nil
+}
+
+// Stat asks for the object's size and modification time.
+func (c *Client) Stat(ctx context.Context, key string) (store.Object, error) {
+	if err := store.ValidateKey(key); err != nil {
+		return store.Object{}, err
+	}
+	req, err := c.request(ctx, http.MethodHead, PathObjects+key)
+	if err != nil {
+		return store.Object{}, err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return store.Object{}, transportError(err)
+	}
+	defer drain(resp)
+	if resp.StatusCode != http.StatusOK {
+		return store.Object{}, responseError(resp)
+	}
+	return objectOf(key, resp), nil
+}
+
+// Delete removes the object.
+func (c *Client) Delete(ctx context.Context, key string) error {
+	if err := store.ValidateKey(key); err != nil {
+		return err
+	}
+	req, err := c.request(ctx, http.MethodDelete, PathObjects+key)
+	if err != nil {
+		return err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return transportError(err)
+	}
+	defer drain(resp)
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
+		return responseError(resp)
+	}
+	return nil
+}
+
+// DeletePrefix removes everything below prefix.
+func (c *Client) DeletePrefix(ctx context.Context, prefix string) (int, error) {
+	if prefix == "" {
+		return 0, fmt.Errorf("%w: refusing to delete the whole storage", store.ErrInvalidKey)
+	}
+	if err := store.ValidateKey(prefix); err != nil {
+		return 0, err
+	}
+	var result DeleteResult
+	if err := c.json(ctx, http.MethodDelete, PathTree+prefix, &result); err != nil {
+		return 0, err
+	}
+	return result.Deleted, nil
+}
+
+// List returns one level below prefix.
+func (c *Client) List(ctx context.Context, prefix string) (store.Listing, error) {
+	if err := store.ValidatePrefix(prefix); err != nil {
+		return store.Listing{}, err
+	}
+	var listing store.Listing
+	if err := c.json(ctx, http.MethodGet, PathList+prefix, &listing); err != nil {
+		return store.Listing{}, err
+	}
+	if len(listing.Objects) == 0 {
+		listing.Objects = nil
+	}
+	if len(listing.Prefixes) == 0 {
+		listing.Prefixes = nil
+	}
+	return listing, nil
+}
+
+// Status returns the result of the gateway's last probe of its storage.
+// It needs a token with admin access and no prefix.
+func (c *Client) Status(ctx context.Context) (Readiness, error) {
+	var r Readiness
+	err := c.json(ctx, http.MethodGet, PathStatus, &r)
+	return r, err
+}
+
+func (c *Client) request(ctx context.Context, method, path string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	return req, nil
+}
+
+// json sends a request without a body and decodes the JSON answer into out.
+func (c *Client) json(ctx context.Context, method, path string, out any) error {
+	req, err := c.request(ctx, method, path)
+	if err != nil {
+		return err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return transportError(err)
+	}
+	defer drain(resp)
+	if resp.StatusCode != http.StatusOK {
+		return responseError(resp)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(out); err != nil {
+		return fmt.Errorf("gateway answer: %w", err)
+	}
+	return nil
+}
+
+// hashingBody is the body of a PUT: it hashes what it hands to the
+// transport and sets the trailer when the source is exhausted.
+type hashingBody struct {
+	r    io.Reader
+	hash hash.Hash
+	req  *http.Request
+	n    int64
+	err  error
+}
+
+func (b *hashingBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	b.hash.Write(p[:n])
+	b.n += int64(n)
+	switch {
+	case err == io.EOF:
+		b.req.Trailer.Set(TrailerSHA256, hex.EncodeToString(b.hash.Sum(nil)))
+	case err != nil:
+		b.err = err
+	}
+	return n, err
+}
+
+func (b *hashingBody) Close() error { return nil }
+
+func objectOf(key string, resp *http.Response) store.Object {
+	obj := store.Object{Key: key, Size: resp.ContentLength}
+	if t, err := time.Parse(time.RFC3339Nano, resp.Header.Get(HeaderModified)); err == nil {
+		obj.Modified = t
+	}
+	return obj
+}
+
+// drain reads what is left of a response so its connection can be reused.
+func drain(resp *http.Response) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	resp.Body.Close()
+}
+
+// transportError turns a failed round trip into ErrUnavailable, unless the
+// caller's context ended.
+func transportError(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return fmt.Errorf("%w: gateway: %v", store.ErrUnavailable, err)
+}
+
+// responseError maps an error response to the store's errors. A HEAD
+// response has no body, so the status code alone decides there.
+func responseError(resp *http.Response) error {
+	var body ErrorBody
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	_ = json.Unmarshal(data, &body)
+	message := body.Error
+	if message == "" {
+		message = strings.TrimSpace(string(data))
+	}
+	if message == "" {
+		message = resp.Status
+	}
+	code := body.Code
+	if code == "" {
+		switch resp.StatusCode {
+		case http.StatusNotFound:
+			code = CodeNotFound
+		case http.StatusUnauthorized:
+			code = CodeUnauthorized
+		case http.StatusForbidden:
+			code = CodeForbidden
+		case http.StatusBadGateway:
+			code = CodeDenied
+		case http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			code = CodeUnavailable
+		case http.StatusBadRequest:
+			code = CodeBadRequest
+		}
+	}
+	switch code {
+	case CodeNotFound:
+		return fmt.Errorf("%w: %s", store.ErrNotFound, message)
+	case CodeInvalidKey:
+		return fmt.Errorf("%w: %s", store.ErrInvalidKey, message)
+	case CodeReadOnly:
+		return fmt.Errorf("%w: %s", store.ErrReadOnly, message)
+	case CodeDenied:
+		return fmt.Errorf("%w: %s", store.ErrUnauthorized, message)
+	case CodeUnavailable, CodeBusy:
+		return fmt.Errorf("%w: %s", store.ErrUnavailable, message)
+	case CodeUnauthorized, CodeForbidden:
+		return fmt.Errorf("%w: %s", ErrToken, message)
+	}
+	return fmt.Errorf("gateway: %s (HTTP %d)", message, resp.StatusCode)
+}

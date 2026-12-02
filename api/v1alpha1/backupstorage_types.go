@@ -1,0 +1,296 @@
+package v1alpha1
+
+import (
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// StorageType names the kind of destination a BackupStorage describes.
+type StorageType string
+
+const (
+	// StorageTypeS3 is an S3-compatible object storage.
+	StorageTypeS3 StorageType = "S3"
+	// StorageTypeNFS is a directory of an NFS export.
+	StorageTypeNFS StorageType = "NFS"
+	// StorageTypePVC is a PersistentVolumeClaim of the operator namespace.
+	StorageTypePVC StorageType = "PVC"
+)
+
+// DefaultSyncPeriod is how often a storage is scanned for backups to import
+// when spec.syncPeriod is unset.
+const DefaultSyncPeriod = 10 * time.Minute
+
+// BackupStorageSpec describes where backups are stored. Exactly one of s3,
+// nfs and pvc is set.
+// +kubebuilder:validation:XValidation:rule="(has(self.s3) ? 1 : 0) + (has(self.nfs) ? 1 : 0) + (has(self.pvc) ? 1 : 0) == 1",message="exactly one of s3, nfs and pvc must be set"
+type BackupStorageSpec struct {
+	// S3 stores backups in a bucket of an S3-compatible object storage.
+	// +optional
+	S3 *S3StorageSpec `json:"s3,omitempty"`
+
+	// NFS stores backups in a directory of an NFS export.
+	// +optional
+	NFS *NFSStorageSpec `json:"nfs,omitempty"`
+
+	// PVC stores backups in a PersistentVolumeClaim of the operator
+	// namespace, for example a volume of a shared file system.
+	// +optional
+	PVC *PVCStorageSpec `json:"pvc,omitempty"`
+
+	// Prefix is a path below the bucket, export or volume under which
+	// everything is stored, for example "clusters/production". Use a prefix
+	// per cluster when several clusters share one destination.
+	// +optional
+	// +kubebuilder:validation:MaxLength=512
+	// +kubebuilder:validation:Pattern=`^([A-Za-z0-9][A-Za-z0-9._-]*)(/[A-Za-z0-9][A-Za-z0-9._-]*)*$|^$`
+	Prefix string `json:"prefix,omitempty"`
+
+	// ReadOnly makes the operator only read from the storage: backups found
+	// there are imported and can be restored; nothing is written or deleted.
+	// Use it on a cluster that restores what another cluster backs up.
+	// +optional
+	ReadOnly bool `json:"readOnly,omitempty"`
+
+	// SyncPeriod is how often the storage is scanned for backups that are
+	// not known to this cluster; they are imported as Backup objects. "0s"
+	// turns the scan off. Defaults to 10m.
+	// +optional
+	SyncPeriod *metav1.Duration `json:"syncPeriod,omitempty"`
+
+	// Gateway tunes the storage gateway pod, the only pod that holds the
+	// credentials of this storage or mounts it.
+	// +optional
+	Gateway GatewaySpec `json:"gateway,omitempty"`
+}
+
+// S3AddressingStyle selects how the bucket is addressed.
+// +kubebuilder:validation:Enum=Auto;Path;VirtualHosted
+type S3AddressingStyle string
+
+const (
+	// S3AddressingAuto picks virtual-hosted addressing for known public
+	// endpoints and path addressing otherwise.
+	S3AddressingAuto S3AddressingStyle = "Auto"
+	// S3AddressingPath addresses the bucket as https://endpoint/bucket.
+	S3AddressingPath S3AddressingStyle = "Path"
+	// S3AddressingVirtualHosted addresses the bucket as https://bucket.endpoint.
+	S3AddressingVirtualHosted S3AddressingStyle = "VirtualHosted"
+)
+
+// S3StorageSpec describes a bucket of an S3-compatible object storage.
+type S3StorageSpec struct {
+	// Endpoint is the URL of the S3 API, for example
+	// "https://s3.eu-central-1.amazonaws.com" or
+	// "http://objects.storage.svc:9000". The scheme decides whether TLS is used.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https?://[^\s/?#]+/?$`
+	Endpoint string `json:"endpoint"`
+
+	// Bucket that holds the backups. It must exist.
+	// +kubebuilder:validation:MinLength=3
+	// +kubebuilder:validation:MaxLength=63
+	Bucket string `json:"bucket"`
+
+	// Region of the bucket. Most S3-compatible servers accept any value;
+	// defaults to "us-east-1".
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	Region string `json:"region,omitempty"`
+
+	// AddressingStyle selects path or virtual-hosted bucket addressing.
+	// +optional
+	// +kubebuilder:default=Auto
+	AddressingStyle S3AddressingStyle `json:"addressingStyle,omitempty"`
+
+	// CredentialsSecretRef names a Secret in the operator namespace with the
+	// keys "accessKeyId" and "secretAccessKey" and optionally "sessionToken".
+	CredentialsSecretRef SecretReference `json:"credentialsSecretRef"`
+
+	// CABundleSecretRef names a Secret key with PEM certificates of the
+	// certificate authorities to trust for the endpoint, in addition to the
+	// system ones.
+	// +optional
+	CABundleSecretRef *SecretKeyReference `json:"caBundleSecretRef,omitempty"`
+
+	// InsecureSkipTLSVerify turns off verification of the endpoint's TLS
+	// certificate. Use it only for tests.
+	// +optional
+	InsecureSkipTLSVerify bool `json:"insecureSkipTLSVerify,omitempty"`
+}
+
+// NFSStorageSpec describes a directory of an NFS export. The nodes that run
+// the storage gateway need an NFS client, as for every NFS volume.
+type NFSStorageSpec struct {
+	// Server is the host name or IP address of the NFS server.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Server string `json:"server"`
+
+	// Path is the exported directory, for example "/exports/backups".
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=1024
+	// +kubebuilder:validation:Pattern=`^/`
+	Path string `json:"path"`
+
+	// MountOptions are passed to the mount, for example ["nfsvers=4.1"].
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=32
+	MountOptions []string `json:"mountOptions,omitempty"`
+}
+
+// PVCStorageSpec names a PersistentVolumeClaim of the operator namespace.
+type PVCStorageSpec struct {
+	// ClaimName is the name of the PersistentVolumeClaim.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	ClaimName string `json:"claimName"`
+}
+
+// GatewaySpec tunes the storage gateway pod of a BackupStorage.
+type GatewaySpec struct {
+	// Resources of the gateway container.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// NodeSelector of the gateway pod.
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+
+	// Tolerations of the gateway pod.
+	// +optional
+	// +listType=atomic
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+
+	// RunAsUser is the user ID the gateway runs as; it must be allowed to
+	// write to an NFS export or volume. Defaults to 65532.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	RunAsUser *int64 `json:"runAsUser,omitempty"`
+
+	// RunAsGroup is the group ID the gateway runs as. Defaults to 65532.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	RunAsGroup *int64 `json:"runAsGroup,omitempty"`
+
+	// FSGroup is set as the pod's fsGroup, for volumes that support it.
+	// Defaults to the group the gateway runs as for PVC storages.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	FSGroup *int64 `json:"fsGroup,omitempty"`
+}
+
+// BackupStoragePhase summarises the state of a BackupStorage.
+// +kubebuilder:validation:Enum=Pending;Ready;Unavailable
+type BackupStoragePhase string
+
+const (
+	// BackupStoragePending: the gateway is being deployed.
+	BackupStoragePending BackupStoragePhase = "Pending"
+	// BackupStorageReady: the gateway runs and the storage answered the last probe.
+	BackupStorageReady BackupStoragePhase = "Ready"
+	// BackupStorageUnavailable: the gateway does not run or the storage cannot be used.
+	BackupStorageUnavailable BackupStoragePhase = "Unavailable"
+)
+
+// BackupStorageStatus is the observed state of a BackupStorage.
+type BackupStorageStatus struct {
+	// ObservedGeneration is the generation the status was computed for.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Phase summarises the conditions.
+	// +optional
+	Phase BackupStoragePhase `json:"phase,omitempty"`
+
+	// Type is the kind of destination: S3, NFS or PVC.
+	// +optional
+	Type StorageType `json:"type,omitempty"`
+
+	// Target is a display form of the destination, for example
+	// "s3://bucket/prefix" or "nfs://server/path".
+	// +optional
+	Target string `json:"target,omitempty"`
+
+	// Message explains the phase when the storage is not ready.
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// GatewayURL is the in-cluster address of the storage gateway.
+	// +optional
+	GatewayURL string `json:"gatewayURL,omitempty"`
+
+	// LastProbeTime is when the storage was last probed by writing, reading
+	// and deleting a small object.
+	// +optional
+	LastProbeTime *metav1.Time `json:"lastProbeTime,omitempty"`
+
+	// LastSyncTime is when the storage was last scanned for backups to import.
+	// +optional
+	LastSyncTime *metav1.Time `json:"lastSyncTime,omitempty"`
+
+	// Backups is the number of complete backups found in the storage at the last scan.
+	// +optional
+	Backups int32 `json:"backups,omitempty"`
+
+	// Conditions: Ready.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	// +patchStrategy=merge
+	// +patchMergeKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
+}
+
+// BackupStorage is a destination for backups: a bucket of an S3-compatible
+// object storage, a directory of an NFS export or a PersistentVolumeClaim.
+// The operator runs one storage gateway pod per BackupStorage; it is the
+// only pod that holds the credentials or mounts the destination.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 40 && self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')",message="the name must be a DNS label of at most 40 characters"
+// +kubebuilder:resource:scope=Cluster,shortName=kbst,categories=kbo
+// +kubebuilder:printcolumn:name="Type",type=string,JSONPath=`.status.type`
+// +kubebuilder:printcolumn:name="Target",type=string,JSONPath=`.status.target`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Backups",type=integer,JSONPath=`.status.backups`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:printcolumn:name="Message",type=string,JSONPath=`.status.message`,priority=1
+type BackupStorage struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   BackupStorageSpec   `json:"spec"`
+	Status BackupStorageStatus `json:"status,omitempty"`
+}
+
+// BackupStorageList is a list of BackupStorage objects.
+// +kubebuilder:object:root=true
+type BackupStorageList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []BackupStorage `json:"items"`
+}
+
+// Type returns the kind of destination the spec describes.
+func (s *BackupStorageSpec) Type() StorageType {
+	switch {
+	case s.S3 != nil:
+		return StorageTypeS3
+	case s.NFS != nil:
+		return StorageTypeNFS
+	case s.PVC != nil:
+		return StorageTypePVC
+	}
+	return ""
+}
+
+// SyncEvery returns the scan period, or 0 when the scan is turned off.
+func (s *BackupStorageSpec) SyncEvery() time.Duration {
+	return durationOr(s.SyncPeriod, metav1.Duration{Duration: DefaultSyncPeriod}).Duration
+}

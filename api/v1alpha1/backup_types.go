@@ -1,0 +1,579 @@
+package v1alpha1
+
+import (
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// Defaults of a Backup.
+const (
+	// DefaultBackupTimeout bounds a Backup whose spec.timeout is unset.
+	DefaultBackupTimeout = 6 * time.Hour
+	// DefaultVolumeParallelism is the number of volumes copied at once.
+	DefaultVolumeParallelism = 2
+)
+
+// BackupSpec describes what one backup run stores and where. The spec
+// cannot be changed after the Backup was created.
+type BackupSpec struct {
+	// StorageRef names the BackupStorage that receives the backup.
+	StorageRef StorageReference `json:"storageRef"`
+
+	// Etcd configures the snapshot of the cluster datastore: etcd, or the
+	// SQLite database of a single-server k3s cluster.
+	// +optional
+	// +kubebuilder:default={}
+	Etcd EtcdBackupSpec `json:"etcd,omitempty"`
+
+	// Manifests configures the export of the cluster's objects as YAML files.
+	// +optional
+	// +kubebuilder:default={}
+	Manifests ManifestsBackupSpec `json:"manifests,omitempty"`
+
+	// Volumes configures the file-level copy of PersistentVolumeClaim contents.
+	// +optional
+	// +kubebuilder:default={}
+	Volumes VolumesBackupSpec `json:"volumes,omitempty"`
+
+	// TTL is how long the backup is kept, counted from its start. When it
+	// expires the Backup object is deleted, and with it the stored data
+	// (see deletionPolicy). Unset means no expiry. Backups of a
+	// BackupSchedule are usually pruned by its retention instead.
+	// +optional
+	TTL *metav1.Duration `json:"ttl,omitempty"`
+
+	// Timeout bounds the whole run; Jobs still running then are stopped and
+	// the backup fails. Defaults to 6h.
+	// +optional
+	Timeout *metav1.Duration `json:"timeout,omitempty"`
+
+	// DeletionPolicy says what happens to the stored data when the Backup
+	// object is deleted: Delete (default) removes it from the storage,
+	// Retain keeps it. Retained data is imported again as a Backup at the
+	// next scan of the storage.
+	// +optional
+	// +kubebuilder:default=Delete
+	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
+}
+
+// DeletionPolicy says what happens to stored data when a Backup is deleted.
+// +kubebuilder:validation:Enum=Delete;Retain
+type DeletionPolicy string
+
+const (
+	// DeletionPolicyDelete removes the stored data with the Backup object.
+	DeletionPolicyDelete DeletionPolicy = "Delete"
+	// DeletionPolicyRetain keeps the stored data.
+	DeletionPolicyRetain DeletionPolicy = "Retain"
+)
+
+// EtcdDistribution says where the cluster datastore is found.
+// +kubebuilder:validation:Enum=Auto;K3s;RKE2;Kubeadm;External
+type EtcdDistribution string
+
+const (
+	// EtcdAuto detects the distribution from the cluster's nodes.
+	EtcdAuto EtcdDistribution = "Auto"
+	// EtcdK3s: embedded etcd or the SQLite database of a k3s server.
+	EtcdK3s EtcdDistribution = "K3s"
+	// EtcdRKE2: the etcd of an RKE2 server.
+	EtcdRKE2 EtcdDistribution = "RKE2"
+	// EtcdKubeadm: the etcd static pod of a kubeadm control plane.
+	EtcdKubeadm EtcdDistribution = "Kubeadm"
+	// EtcdExternal: an etcd reached over the network with the endpoints
+	// and client certificate given in the spec.
+	EtcdExternal EtcdDistribution = "External"
+)
+
+// EtcdBackupSpec configures the snapshot of the cluster datastore.
+// +kubebuilder:validation:XValidation:rule="!has(self.distribution) || self.distribution != 'External' || (has(self.endpoints) && size(self.endpoints) > 0)",message="endpoints are required when distribution is External"
+// +kubebuilder:validation:XValidation:rule="!has(self.endpoints) || size(self.endpoints) == 0 || (has(self.distribution) && self.distribution == 'External')",message="endpoints are only used when distribution is External"
+type EtcdBackupSpec struct {
+	// Enabled includes the datastore snapshot in the backup.
+	// +optional
+	// +kubebuilder:default=true
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Distribution says where the datastore is found. Auto detects k3s,
+	// RKE2 and kubeadm control planes; on a cluster whose control plane is
+	// not reachable (a managed service) the snapshot is skipped with a
+	// warning. With any other value a datastore that cannot be reached
+	// fails the backup.
+	// +optional
+	// +kubebuilder:default=Auto
+	Distribution EtcdDistribution `json:"distribution,omitempty"`
+
+	// NodeSelector picks the control-plane nodes the snapshot pod may run
+	// on. Defaults to the control-plane label of the distribution.
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+
+	// Endpoints of the etcd members, for example
+	// ["https://10.0.0.10:2379"]. Only with distribution External.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	Endpoints []string `json:"endpoints,omitempty"`
+
+	// TLSSecretRef names a Secret in the operator namespace with the keys
+	// "ca.crt", "tls.crt" and "tls.key" used to reach the endpoints. Only
+	// with distribution External.
+	// +optional
+	TLSSecretRef *SecretReference `json:"tlsSecretRef,omitempty"`
+}
+
+// ManifestsBackupSpec configures the export of the cluster's objects.
+type ManifestsBackupSpec struct {
+	// Enabled includes the manifests in the backup.
+	// +optional
+	// +kubebuilder:default=true
+	Enabled *bool `json:"enabled,omitempty"`
+
+	NamespaceFilter `json:",inline"`
+	ResourceFilter  `json:",inline"`
+
+	// LabelSelector limits the export to objects with matching labels.
+	// +optional
+	LabelSelector *metav1.LabelSelector `json:"labelSelector,omitempty"`
+
+	// IncludeClusterResources exports cluster-scoped objects (namespaces,
+	// CustomResourceDefinitions, ClusterRoles, StorageClasses,
+	// PersistentVolumes and so on) as well.
+	// +optional
+	// +kubebuilder:default=true
+	IncludeClusterResources *bool `json:"includeClusterResources,omitempty"`
+
+	// Cleanup configures how exported objects are cleaned.
+	// +optional
+	// +kubebuilder:default={}
+	Cleanup ManifestCleanupSpec `json:"cleanup,omitempty"`
+}
+
+// ManifestCleanupSpec configures how exported objects are cleaned so that
+// they can be applied again, to this or another cluster.
+type ManifestCleanupSpec struct {
+	// Enabled removes the fields the API server and controllers fill in:
+	// metadata such as uid, resourceVersion, creationTimestamp and
+	// managedFields, owner references, the status, bookkeeping annotations,
+	// allocated addresses of Services, node assignments and the like. Set
+	// it to false to store objects exactly as the API returns them.
+	// +optional
+	// +kubebuilder:default=true
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// KeepStatus keeps the status of every object.
+	// +optional
+	KeepStatus bool `json:"keepStatus,omitempty"`
+
+	// RemoveAnnotations lists more annotation keys to remove. An entry that
+	// ends with "*" matches every key with that prefix, for example
+	// "example.com/*".
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=128
+	RemoveAnnotations []string `json:"removeAnnotations,omitempty"`
+
+	// RemoveLabels lists more label keys to remove, with the same notation.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=128
+	RemoveLabels []string `json:"removeLabels,omitempty"`
+}
+
+// VolumeRunAs selects the identity of the pods that read or write volume data.
+// +kubebuilder:validation:Enum=Auto;Root;Workload
+type VolumeRunAs string
+
+const (
+	// VolumeRunAsAuto uses Root, and Workload in namespaces that enforce
+	// the restricted Pod Security level.
+	VolumeRunAsAuto VolumeRunAs = "Auto"
+	// VolumeRunAsRoot runs as root with only the capabilities needed to
+	// read (or, for a restore, write and chown) every file.
+	VolumeRunAsRoot VolumeRunAs = "Root"
+	// VolumeRunAsWorkload runs with the user, groups and SELinux options of
+	// the pod that uses the volume; it reads what the workload can read.
+	VolumeRunAsWorkload VolumeRunAs = "Workload"
+)
+
+// VolumesBackupSpec configures the copy of PersistentVolumeClaim contents.
+type VolumesBackupSpec struct {
+	// Enabled includes volume data in the backup.
+	// +optional
+	// +kubebuilder:default=true
+	Enabled *bool `json:"enabled,omitempty"`
+
+	NamespaceFilter `json:",inline"`
+
+	// LabelSelector limits the copy to PersistentVolumeClaims with matching labels.
+	// +optional
+	LabelSelector *metav1.LabelSelector `json:"labelSelector,omitempty"`
+
+	// Parallelism is the number of volumes copied at the same time.
+	// +optional
+	// +kubebuilder:default=2
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=32
+	Parallelism *int32 `json:"parallelism,omitempty"`
+
+	// RunAs selects the identity of the pods that read the volumes.
+	// +optional
+	// +kubebuilder:default=Auto
+	RunAs VolumeRunAs `json:"runAs,omitempty"`
+
+	// Resources of the pods that read the volumes. Defaults to the
+	// operator's settings.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+}
+
+// BackupPhase is the state of a Backup.
+// +kubebuilder:validation:Enum=Pending;InProgress;Completed;PartiallyFailed;Failed;Deleting
+type BackupPhase string
+
+const (
+	// BackupPending: accepted, waiting for its storage or for its turn.
+	BackupPending BackupPhase = "Pending"
+	// BackupInProgress: its Jobs are running.
+	BackupInProgress BackupPhase = "InProgress"
+	// BackupCompleted: every enabled part succeeded; the backup can be restored.
+	BackupCompleted BackupPhase = "Completed"
+	// BackupPartiallyFailed: stored and restorable, but at least one part or volume failed.
+	BackupPartiallyFailed BackupPhase = "PartiallyFailed"
+	// BackupFailed: nothing usable was stored.
+	BackupFailed BackupPhase = "Failed"
+	// BackupDeleting: the stored data is being removed.
+	BackupDeleting BackupPhase = "Deleting"
+)
+
+// Finished reports whether the phase is final.
+func (p BackupPhase) Finished() bool {
+	switch p {
+	case BackupCompleted, BackupPartiallyFailed, BackupFailed:
+		return true
+	}
+	return false
+}
+
+// Restorable reports whether a backup in this phase has an index in the storage.
+func (p BackupPhase) Restorable() bool {
+	return p == BackupCompleted || p == BackupPartiallyFailed
+}
+
+// Datastore names the kind of cluster datastore a snapshot was taken from.
+// +kubebuilder:validation:Enum=Etcd;SQLite
+type Datastore string
+
+const (
+	// DatastoreEtcd is an etcd snapshot.
+	DatastoreEtcd Datastore = "Etcd"
+	// DatastoreSQLite is a copy of the SQLite database of a k3s server.
+	DatastoreSQLite Datastore = "SQLite"
+)
+
+// ClusterInfo describes the cluster a backup was taken from.
+type ClusterInfo struct {
+	// UID is the UID of the kube-system namespace, which identifies a cluster.
+	// +optional
+	UID string `json:"uid,omitempty"`
+
+	// KubernetesVersion is the version of the API server.
+	// +optional
+	KubernetesVersion string `json:"kubernetesVersion,omitempty"`
+
+	// Distribution is the detected Kubernetes distribution, when known.
+	// +optional
+	Distribution string `json:"distribution,omitempty"`
+}
+
+// EtcdBackupStatus is the result of the datastore snapshot.
+type EtcdBackupStatus struct {
+	// Phase of the snapshot.
+	// +optional
+	Phase ComponentPhase `json:"phase,omitempty"`
+
+	// Message explains a failed or skipped snapshot.
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// Datastore is the kind of datastore the snapshot was taken from.
+	// +optional
+	Datastore Datastore `json:"datastore,omitempty"`
+
+	// Version of the datastore, for example the etcd server version.
+	// +optional
+	Version string `json:"version,omitempty"`
+
+	// Node the snapshot was taken on.
+	// +optional
+	Node string `json:"node,omitempty"`
+
+	// SnapshotBytes is the size of the snapshot before compression.
+	// +optional
+	SnapshotBytes int64 `json:"snapshotBytes,omitempty"`
+
+	// StoredBytes is the size of the snapshot in the storage.
+	// +optional
+	StoredBytes int64 `json:"storedBytes,omitempty"`
+}
+
+// ManifestsBackupStatus is the result of the manifest export.
+type ManifestsBackupStatus struct {
+	// Phase of the export.
+	// +optional
+	Phase ComponentPhase `json:"phase,omitempty"`
+
+	// Message explains a failed or skipped export.
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// Objects is the number of exported objects.
+	// +optional
+	Objects int32 `json:"objects,omitempty"`
+
+	// Namespaces is the number of namespaces with exported objects.
+	// +optional
+	Namespaces int32 `json:"namespaces,omitempty"`
+
+	// ResourceTypes is the number of resource types with exported objects.
+	// +optional
+	ResourceTypes int32 `json:"resourceTypes,omitempty"`
+
+	// StoredBytes is the size of the archive in the storage.
+	// +optional
+	StoredBytes int64 `json:"storedBytes,omitempty"`
+}
+
+// VolumeBackupStatus is the result of copying one PersistentVolumeClaim.
+type VolumeBackupStatus struct {
+	// Namespace of the PersistentVolumeClaim.
+	Namespace string `json:"namespace"`
+
+	// Name of the PersistentVolumeClaim.
+	Name string `json:"name"`
+
+	// Phase of the copy.
+	// +optional
+	Phase ComponentPhase `json:"phase,omitempty"`
+
+	// Message explains a failed or skipped volume.
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// Node the volume was read on.
+	// +optional
+	Node string `json:"node,omitempty"`
+
+	// Files is the number of files, directories and links in the archive.
+	// +optional
+	Files int64 `json:"files,omitempty"`
+
+	// Bytes is the size of the file contents before compression.
+	// +optional
+	Bytes int64 `json:"bytes,omitempty"`
+
+	// StoredBytes is the size of the archive in the storage.
+	// +optional
+	StoredBytes int64 `json:"storedBytes,omitempty"`
+
+	// Warnings is the number of files that could not be read completely.
+	// +optional
+	Warnings int32 `json:"warnings,omitempty"`
+}
+
+// VolumesBackupStatus is the result of the volume copies.
+type VolumesBackupStatus struct {
+	// Phase of the volume copies as a whole.
+	// +optional
+	Phase ComponentPhase `json:"phase,omitempty"`
+
+	// Message explains a failed or skipped part.
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// Total is the number of selected PersistentVolumeClaims.
+	// +optional
+	Total int32 `json:"total,omitempty"`
+
+	// Completed is the number of volumes copied.
+	// +optional
+	Completed int32 `json:"completed,omitempty"`
+
+	// Failed is the number of volumes whose copy failed.
+	// +optional
+	Failed int32 `json:"failed,omitempty"`
+
+	// Skipped is the number of volumes that could not be copied (the
+	// message of each item says why).
+	// +optional
+	Skipped int32 `json:"skipped,omitempty"`
+
+	// StoredBytes is the size of all volume archives in the storage.
+	// +optional
+	StoredBytes int64 `json:"storedBytes,omitempty"`
+
+	// Items lists the selected PersistentVolumeClaims.
+	// +optional
+	// +listType=map
+	// +listMapKey=namespace
+	// +listMapKey=name
+	Items []VolumeBackupStatus `json:"items,omitempty"`
+}
+
+// BackupStatus is the observed state of a Backup.
+type BackupStatus struct {
+	// ObservedGeneration is the generation the status was computed for.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Phase of the backup.
+	// +optional
+	Phase BackupPhase `json:"phase,omitempty"`
+
+	// Message explains a failure or the reason the backup waits.
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// StartTime is when the run started.
+	// +optional
+	StartTime *metav1.Time `json:"startTime,omitempty"`
+
+	// CompletionTime is when the run finished.
+	// +optional
+	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
+
+	// ExpiresAt is when the backup is deleted because of its TTL.
+	// +optional
+	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
+
+	// Path is the location of the backup below the storage's prefix.
+	// +optional
+	Path string `json:"path,omitempty"`
+
+	// StoredBytes is the size of the backup in the storage.
+	// +optional
+	StoredBytes int64 `json:"storedBytes,omitempty"`
+
+	// Size is StoredBytes in a readable form, for example "1.4 GiB".
+	// +optional
+	Size string `json:"size,omitempty"`
+
+	// Warnings is the number of problems that did not fail the backup.
+	// +optional
+	Warnings int32 `json:"warnings,omitempty"`
+
+	// FormatVersion is the version of the storage layout the backup uses.
+	// +optional
+	FormatVersion int32 `json:"formatVersion,omitempty"`
+
+	// Version is the kbo version that took the backup.
+	// +optional
+	Version string `json:"version,omitempty"`
+
+	// Cluster describes the cluster the backup was taken from.
+	// +optional
+	Cluster *ClusterInfo `json:"cluster,omitempty"`
+
+	// Etcd is the result of the datastore snapshot.
+	// +optional
+	Etcd *EtcdBackupStatus `json:"etcd,omitempty"`
+
+	// Manifests is the result of the manifest export.
+	// +optional
+	Manifests *ManifestsBackupStatus `json:"manifests,omitempty"`
+
+	// Volumes is the result of the volume copies.
+	// +optional
+	Volumes *VolumesBackupStatus `json:"volumes,omitempty"`
+
+	// Conditions: Complete and Failed.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	// +patchStrategy=merge
+	// +patchMergeKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
+}
+
+// Backup is one backup run: a snapshot of the cluster datastore, the
+// cluster's objects as cleaned YAML manifests and the contents of
+// PersistentVolumeClaims, stored in a BackupStorage.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63",message="the name must have at most 63 characters"
+// +kubebuilder:resource:scope=Cluster,shortName=kbb,categories=kbo
+// +kubebuilder:printcolumn:name="Storage",type=string,JSONPath=`.spec.storageRef.name`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Size",type=string,JSONPath=`.status.size`
+// +kubebuilder:printcolumn:name="Started",type=date,JSONPath=`.status.startTime`
+// +kubebuilder:printcolumn:name="Expires",type=date,JSONPath=`.status.expiresAt`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:printcolumn:name="Etcd",type=string,JSONPath=`.status.etcd.phase`,priority=1
+// +kubebuilder:printcolumn:name="Manifests",type=string,JSONPath=`.status.manifests.phase`,priority=1
+// +kubebuilder:printcolumn:name="Volumes",type=string,JSONPath=`.status.volumes.phase`,priority=1
+// +kubebuilder:printcolumn:name="Message",type=string,JSONPath=`.status.message`,priority=1
+type Backup struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec cannot be changed after the Backup was created"
+	Spec   BackupSpec   `json:"spec"`
+	Status BackupStatus `json:"status,omitempty"`
+}
+
+// BackupList is a list of Backup objects.
+// +kubebuilder:object:root=true
+type BackupList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Backup `json:"items"`
+}
+
+// EtcdEnabled reports whether the datastore snapshot is part of the backup.
+func (s *BackupSpec) EtcdEnabled() bool { return boolOr(s.Etcd.Enabled, true) }
+
+// ManifestsEnabled reports whether the manifest export is part of the backup.
+func (s *BackupSpec) ManifestsEnabled() bool { return boolOr(s.Manifests.Enabled, true) }
+
+// VolumesEnabled reports whether volume data is part of the backup.
+func (s *BackupSpec) VolumesEnabled() bool { return boolOr(s.Volumes.Enabled, true) }
+
+// TimeoutOrDefault returns the bound of the whole run.
+func (s *BackupSpec) TimeoutOrDefault() time.Duration {
+	return durationOr(s.Timeout, metav1.Duration{Duration: DefaultBackupTimeout}).Duration
+}
+
+// DistributionOrDefault returns the configured distribution, Auto when unset.
+func (s *EtcdBackupSpec) DistributionOrDefault() EtcdDistribution {
+	if s.Distribution == "" {
+		return EtcdAuto
+	}
+	return s.Distribution
+}
+
+// IncludesClusterResources reports whether cluster-scoped objects are exported.
+func (s *ManifestsBackupSpec) IncludesClusterResources() bool {
+	return boolOr(s.IncludeClusterResources, true)
+}
+
+// Clean reports whether exported objects are cleaned.
+func (s *ManifestCleanupSpec) Clean() bool { return boolOr(s.Enabled, true) }
+
+// ParallelismOrDefault returns the number of volumes copied at once.
+func (s *VolumesBackupSpec) ParallelismOrDefault() int {
+	if s.Parallelism == nil || *s.Parallelism < 1 {
+		return DefaultVolumeParallelism
+	}
+	return int(*s.Parallelism)
+}
+
+// RunAsOrDefault returns the configured identity selection, Auto when unset.
+func (s *VolumesBackupSpec) RunAsOrDefault() VolumeRunAs {
+	if s.RunAs == "" {
+		return VolumeRunAsAuto
+	}
+	return s.RunAs
+}
