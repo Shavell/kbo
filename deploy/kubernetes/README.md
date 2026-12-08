@@ -23,7 +23,7 @@ rights.
 ## Install
 
 ```bash
-kubectl apply -f https://github.com/Shavell/kbo/releases/download/v0.1.1/kbo.yaml
+kubectl apply -f https://github.com/Shavell/kbo/releases/download/v0.2.0/kbo.yaml
 # or from a checkout:
 kubectl apply -f deploy/kubernetes/kbo.yaml
 kubectl -n kbo-system rollout status deploy/kbo
