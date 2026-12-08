@@ -44,8 +44,8 @@ cleanup() {
     docker rm -f "$prefix-s3" >/dev/null 2>&1 || true
     docker network rm "$network" >/dev/null 2>&1 || true
     # The clusters' data directories belong to root inside the nodes.
-    docker run --rm -v "$work:/work" "$k3s_image" sh -c 'rm -rf /work/*' >/dev/null 2>&1 || true
-    rm -rf "$work"
+    docker run --rm --entrypoint find -v "$work:/work" "$k3s_image" /work -mindepth 1 -delete >/dev/null 2>&1 || true
+    rm -rf "$work" 2>/dev/null || true
   fi
   exit "$status"
 }
