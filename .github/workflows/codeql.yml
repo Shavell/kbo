@@ -1,6 +1,6 @@
 name: CodeQL
 
-# Static analysis of the Go server and the TypeScript frontend on pushes to
+# Static analysis of the Go code and the KubeBench plugin on pushes to
 # main, on pull requests (documentation-only changes excepted) and once a
 # week, so new queries also look at code that did not change.
 on:
@@ -35,8 +35,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Go has no build-mode none: the module is compiled (in about a
-          # minute; the embed directory's .gitkeep is enough).
+          # Go has no build-mode none: the module is compiled.
           - language: go
             build-mode: manual
           - language: javascript-typescript
@@ -59,8 +58,6 @@ jobs:
           queries: security-extended
       - if: matrix.build-mode == 'manual'
         name: Build
-        # Run inside the module: CodeQL's Go tracer resolves packages from
-        # the working directory, so "go build -C backend" extracts nothing.
         run: go build ./...
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:

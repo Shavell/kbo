@@ -1,0 +1,203 @@
+# Security model and hardening
+
+This page is for administrators who run kbo. It describes what kbo
+protects, what it trusts, and how to deploy it tightly. To report a
+vulnerability, see [SECURITY.md](../SECURITY.md).
+
+## What kbo holds
+
+A backup is a copy of the cluster. The manifests hold every Secret the
+manifests agent can read, which by default is every Secret of the
+cluster; the datastore snapshot holds the whole cluster state, Secrets
+included; volume archives hold whatever the applications stored. kbo does
+not encrypt backups itself in v0.1. **Whoever can read the storage can
+read the cluster's Secrets and data**, and whoever can write to it can
+change what a restore brings back.
+
+- The storage credentials live in a Secret of the operator namespace and
+  in the environment of one gateway pod.
+- The gateway's signing key and TLS key live in the Secret
+  `kbo-gateway-<storage>` of the operator namespace. Whoever reads it can
+  mint tokens for that storage.
+- Agents and the operator never log credentials, tokens or stored data.
+
+## Threat model
+
+| Threat | What kbo does | What remains |
+|---|---|---|
+| A user with namespace rights reads backups of other namespaces | All kinds are cluster-scoped; only who may create them can start a backup or a restore | Grant the kinds like `cluster-admin` |
+| A compromised workload pod reaches the storage | No workload pod holds storage credentials; agents in workload namespaces hold a token for one directory of one backup | That token is readable by whoever may read pods in the namespace, until it expires |
+| A stolen agent token is used against other backups | A token is signed for one prefix, one access level and an expiry; the gateway refuses everything outside | Within its prefix and lifetime it works |
+| Data is altered in the storage or in transit | Every chunk and every part carries a SHA-256 that every read checks; uploads are committed only when their SHA-256 matches | Someone with write access to the storage can replace a whole backup consistently, descriptors included |
+| A malicious archive escapes its volume on restore | Extraction is confined to the target with `os.Root`; absolute paths, `..` and links that lead outside are refused | — |
+| A restore overwrites live objects or data | Existing objects are skipped and non-empty volumes are left alone unless the Restore says otherwise | `existingResourcePolicy: Update` and `volumes.overwrite` do what they say |
+| A partial backup looks complete | The index is written last; parts that failed or were skipped are reported in the status and the index | — |
+| The storage is unreachable or full | The gateway's probe fails, the BackupStorage turns `Unavailable` with the error, and Backups wait in `Pending` | — |
+
+## Who can do what
+
+Whoever may create a **Backup** can copy every Secret and volume of the
+cluster to a storage; whoever may create a **BackupStorage** chooses
+where that storage is and can import backups from it; whoever may create
+a **Restore** can apply any object of a backup with the restore agent's
+`cluster-admin` rights. All four kinds are cluster-scoped: grant
+`create` on them only to cluster administrators, and only read access
+(`get`, `list`, `watch`) to others who need to see backup status.
+
+## What each pod may do
+
+| Pod | Namespace | Kubernetes API | Storage | Privileges |
+|---|---|---|---|---|
+| manager | operator | its kinds; Jobs everywhere; Deployments, Services, Secrets and claims of the operator namespace; create and delete PersistentVolumes (NFS); read pods, claims, namespaces, nodes and events | through the gateway, admin tokens valid 10 minutes | non-root `65532`, `restricted` |
+| gateway | operator | none (`automountServiceAccountToken: false`) | the credentials or the mount | non-root (`spec.gateway.runAsUser`), `restricted` |
+| etcd agent | operator | none | a token for its directory | user 0, every capability dropped, read-only `hostPath` on a control-plane node, host network for a local etcd; `privileged` level |
+| manifests agent | operator | `get` and `list` on every resource, Secrets included | a token for its directory | non-root, `restricted` |
+| manifests-restore agent | operator | `cluster-admin` (chart value `rbac.restore`) | a read token for the manifests, a write-only token for its report | non-root, `restricted` |
+| volume agents | the claim's | none | a token for one volume's directory | see below |
+
+Every pod kbo creates has `allowPrivilegeEscalation: false`, every
+capability dropped (only the volume agents add a few back), a read-only
+root file system and the `RuntimeDefault` seccomp profile. The datastore
+agent runs as user 0 because the etcd key files and the SQLite database
+are readable by root only; it needs no capability for that.
+
+### Volume agents
+
+| `runAs` | User | Capabilities added | Admitted by Pod Security level |
+|---|---|---|---|
+| `Root`, backup | 0 | `DAC_OVERRIDE` | `privileged`, `baseline` |
+| `Root`, restore | 0 | `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID` | `privileged`, `baseline` |
+| `Workload` | the user, group, supplemental groups (plus the workload's `fsGroup`) and SELinux options of the pod that uses the claim; `65532` when no pod does | none | all levels |
+
+`Auto` (the default) uses `Workload` in a namespace whose
+`pod-security.kubernetes.io/enforce` label is `restricted`, else `Root`.
+As root the agent reads every file and restores every owner; with the
+workload's identity it reads what the workload can read, and files it
+cannot read or owners it cannot set are warnings. `fsGroup` is never set
+on these pods, so the kubelet never changes ownership in a volume. A
+volume agent pod has no ServiceAccount token.
+
+### Pod Security levels
+
+| Namespace | Needs |
+|---|---|
+| operator namespace | `privileged` for the datastore agent; with `spec.etcd.enabled: false` in every Backup, or `distribution: External`, `restricted` is enough |
+| namespaces with claims to back up or restore | `baseline` for `runAs: Root`; `restricted` works with `runAs: Workload` (what `Auto` picks there) |
+
+The plain manifests label the operator namespace `enforce: privileged`,
+`warn: restricted`, `audit: restricted`, so anything beyond the datastore
+agent that would not meet `restricted` shows up as a warning.
+
+## The gateway and its tokens
+
+The manager keeps a Secret `kbo-gateway-<storage>` with a 32-byte
+signing key and a self-signed certificate for the gateway Service's DNS
+names, valid for two years and re-issued 30 days before it expires or
+when its names change. Clients trust exactly that certificate; the
+gateway accepts TLS 1.3 only.
+
+A token is `base64url(claims) "." base64url(HMAC-SHA256(claims))` with
+these claims:
+
+| Claim | Meaning |
+|---|---|
+| `a` | Access: `r` read, list and stat; `w` write only (no reading back); `a` everything, delete included |
+| `p` | Prefix: the token is valid only for keys below it, and cannot list or touch anything outside |
+| `e` | Expiry, Unix seconds |
+| `s` | Subject, for the gateway's log (`backup/<backup>/etcd`, …) |
+
+The manager signs; the gateway only verifies. Tokens are issued as
+follows:
+
+- a backup agent: `a` for its own artifact directory, for the run's
+  `timeout` plus one hour;
+- a restore agent: `r` for the artifact it reads; the manifests-restore
+  agent also `w` for `restores/<restore>`;
+- the manager itself: `a` without a prefix, for 10 minutes.
+
+Tokens are passed to agents as environment variables of their Jobs, so
+whoever may read Pods or Jobs in the agent's namespace can see them
+while they are valid. Volume agents run in the workload's namespace:
+give `get` on Pods and Jobs there only to people you would trust with
+that backup's data.
+
+## Storage credentials and transport
+
+- **S3**: the credentials Secret is mounted as environment of the
+  gateway only. Use an `https://` endpoint; for a private certificate
+  authority use `caBundleSecretRef`, not `insecureSkipTLSVerify`. Give the
+  credentials access to the bucket and prefix of this cluster only, and
+  enable the object store's own encryption at rest and versioning or
+  object lock if it offers them.
+- **NFS**: the export is mounted by the kubelet on the gateway's node,
+  through a PersistentVolume kbo creates. NFS as configured here has no
+  encryption or user authentication: anyone on the network path can read
+  the traffic, and the export's access rules (hosts, squashing) are the
+  only protection. Restrict the export to the cluster's nodes.
+- **In the cluster**: agents and the manager talk to the gateway over TLS
+  1.3 with the gateway's own certificate; a NetworkPolicy can limit port
+  8443 of the gateway pods (label `app.kubernetes.io/component: gateway`)
+  to pods of kbo.
+
+## Secrets in backups
+
+- The manifests contain Secrets as the API returns them (base64, not
+  encrypted). Only the `data` of service-account token Secrets is
+  removed, because the cluster recreates it.
+- Leave Secrets out with `excludedResources: [secrets]` when another
+  system already holds them; a restore then needs them from there.
+- The datastore snapshot contains Secrets as etcd stores them: encrypted
+  only when the API server's encryption at rest is configured, and then
+  readable only with that encryption key, which is not in the backup
+  ([backup-contents.md](backup-contents.md#what-else-could-be-backed-up)).
+
+## Outbound connections (no tracking)
+
+kbo has no telemetry, analytics, crash reporting or update check.
+Nothing about your cluster is sent anywhere you did not configure.
+
+| Destination | When | How to avoid it |
+|---|---|---|
+| the S3 endpoint or NFS server of a BackupStorage | from the gateway, for every probe, backup, restore and import scan | — (that is the product) |
+| an external etcd | from the datastore agent, with `distribution: External` | do not use it |
+| the container registry of the image | when a node pulls `ghcr.io/shavell/kbo` | mirror the image and set `image.repository` |
+
+## Hardening checklist
+
+**Access**
+
+- [ ] Grant `create`, `update` and `delete` on the four kbo kinds only to
+      cluster administrators.
+- [ ] Limit who may read Secrets in the operator namespace, and Pods and
+      Jobs where agents run.
+- [ ] Set `rbac.restore: false` when restores are rare, and bind the
+      restore agent's ServiceAccount to `cluster-admin` only for a
+      restore.
+
+**Storage**
+
+- [ ] Use a dedicated bucket or export per environment and a `prefix` per
+      cluster; credentials scoped to it.
+- [ ] Use `https://` endpoints and `caBundleSecretRef` for private CAs;
+      never `insecureSkipTLSVerify` outside tests.
+- [ ] Turn on the storage's encryption at rest, versioning or object
+      lock, and access logging where available.
+- [ ] Restrict NFS exports to the cluster's nodes and squash to the
+      gateway's user.
+- [ ] Use `readOnly: true` on clusters that only restore.
+- [ ] Run `kbo storage verify` on a schedule outside the cluster, and
+      test a restore regularly.
+
+**Cluster**
+
+- [ ] Keep the operator namespace for kbo alone: it must allow
+      `privileged` for the datastore agent.
+- [ ] Turn off the datastore snapshot (`etcd.enabled: false`) where you
+      do not need it; the namespace can then enforce `restricted`.
+- [ ] Enforce `restricted` in application namespaces where possible; the
+      volume agents then run with the workload's identity.
+- [ ] Pin the image by digest (`image.digest`) and verify its signature
+      ([releasing.md](releasing.md#verifying-a-release)).
+
+See [deployment.md](deployment.md) for the install-specific details and
+[configuration.md](configuration.md) for every setting.

@@ -1,0 +1,317 @@
+# Configuration
+
+Everything about a backup is configured through custom resources of
+`kbo.kubebench.io/v1alpha1`. The operator itself is configured through
+the flags of `kbo manager`, which the Helm chart sets from its values.
+Invalid fields are refused by the API server (CRD schema and CEL rules);
+there are no admission webhooks.
+
+All four kinds are cluster-scoped, in the category `kbo`:
+
+| Kind | Short name | Name limit |
+|---|---|---|
+| `BackupStorage` | `kbst` | a DNS label of at most 40 characters (it names the gateway's Service) |
+| `Backup` | `kbb` | 63 characters (it is a label value) |
+| `BackupSchedule` | `kbs` | 48 characters (its Backups are `<schedule>-<yyyymmddhhmmss>`) |
+| `Restore` | `kbr` | 63 characters |
+
+`kubectl get kbo` lists all of them; `-o wide` adds the phase of each
+part and the message.
+
+## Custom resources
+
+Durations are Go durations as Kubernetes writes them (`30m`, `6h`,
+`168h`). A Secret or claim that a resource names is read from the
+operator namespace (`kbo-system` in the chart and the manifests).
+
+### BackupStorage
+
+Exactly one of `s3`, `nfs` and `pvc` is set.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `spec.s3.endpoint` | required | URL of the S3 API, `http://` or `https://` plus host and optional port, no path (`https://s3.example.com`, `http://objects.storage.svc:9000`); the scheme decides whether TLS is used |
+| `spec.s3.bucket` | required | Bucket name, 3 to 63 characters; the bucket must exist |
+| `spec.s3.region` | `us-east-1` | Region of the bucket; most S3-compatible servers accept any value |
+| `spec.s3.addressingStyle` | `Auto` | `Auto` (virtual-hosted for known public endpoints, path otherwise), `Path` (`https://endpoint/bucket`) or `VirtualHosted` (`https://bucket.endpoint`) |
+| `spec.s3.credentialsSecretRef.name` | required | Secret with the keys `accessKeyId` and `secretAccessKey`, and optionally `sessionToken` |
+| `spec.s3.caBundleSecretRef` | unset | `name` and `key` of a Secret key with PEM certificates to trust for the endpoint, in addition to the system ones |
+| `spec.s3.insecureSkipTLSVerify` | `false` | Do not verify the endpoint's certificate; for tests only |
+| `spec.nfs.server` | required | Host name or IP address of the NFS server |
+| `spec.nfs.path` | required | Exported directory, starting with `/` |
+| `spec.nfs.mountOptions` | `[]` | Mount options, at most 32 (`nfsvers=4.1`; `nfsvers=3,nolock`) |
+| `spec.pvc.claimName` | required | A PersistentVolumeClaim of the operator namespace |
+| `spec.prefix` | `""` | Path below the bucket, export or volume (`clusters/production`): segments of letters, digits, `.`, `_` and `-`, separated by `/`, at most 512 characters. Use one prefix per cluster when clusters share a destination |
+| `spec.readOnly` | `false` | Only read: backups found are imported and can be restored; nothing is written or deleted |
+| `spec.syncPeriod` | `10m` | How often the storage is scanned for backups to import; `0s` turns the scan off |
+| `spec.gateway.resources` | the chart's `gateway.resources` | Resources of the gateway container |
+| `spec.gateway.nodeSelector` | unset | Node selector of the gateway pod |
+| `spec.gateway.tolerations` | unset | Tolerations of the gateway pod |
+| `spec.gateway.runAsUser` | `65532` | User the gateway runs as; it must be allowed to write to an NFS export or volume |
+| `spec.gateway.runAsGroup` | `65532` | Group the gateway runs as |
+| `spec.gateway.fsGroup` | `runAsGroup` | `fsGroup` of the gateway pod, for volumes that support it |
+
+Status: `phase` (`Pending`, `Ready`, `Unavailable`), `type` (`S3`, `NFS`,
+`PVC`), `target` (`s3://bucket/prefix`, `nfs://server/path`), `message`,
+`gatewayURL`, `lastProbeTime`, `lastSyncTime`, `backups` (complete
+backups found at the last scan) and the condition `Ready`.
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata:
+  name: s3
+spec:
+  prefix: clusters/production
+  syncPeriod: 30m
+  s3:
+    endpoint: https://s3.example.com
+    bucket: backups
+    region: eu-central-1
+    addressingStyle: Path
+    credentialsSecretRef:
+      name: s3-credentials
+    caBundleSecretRef:
+      name: s3-ca
+      key: ca.crt
+```
+
+### Backup
+
+The spec cannot be changed after the Backup was created.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `spec.storageRef.name` | required | The BackupStorage that receives the backup |
+| `spec.ttl` | unset (no expiry) | How long the backup is kept, counted from its start; then the Backup object is deleted, and with it the data (see `deletionPolicy`) |
+| `spec.timeout` | `6h` | Bound of the whole run; Jobs still running then are stopped and their parts fail |
+| `spec.deletionPolicy` | `Delete` | `Delete` removes the stored data with the object; `Retain` keeps it (it is imported again at the next scan, with `Retain`, unless its expiry has passed) |
+| `spec.etcd.enabled` | `true` | Include the datastore snapshot |
+| `spec.etcd.distribution` | `Auto` | `Auto`, `K3s`, `RKE2`, `Kubeadm` or `External`. `Auto` detects k3s and RKE2 by the kubelet version and kubeadm by the etcd static Pod, and skips the snapshot with a warning when none matches (a managed control plane); with any other value a datastore that cannot be reached fails the part |
+| `spec.etcd.nodeSelector` | the distribution's control-plane label | Nodes the snapshot pod may run on |
+| `spec.etcd.endpoints` | unset | etcd members, at most 16 (`https://10.0.0.10:2379`); required with `External` and refused otherwise |
+| `spec.etcd.tlsSecretRef.name` | unset | Secret with `ca.crt`, `tls.crt` and `tls.key` for the endpoints; only with `External` |
+| `spec.manifests.enabled` | `true` | Include the manifests |
+| `spec.manifests.includedNamespaces` | all | Names or `*` patterns (`team-*`), at most 256 |
+| `spec.manifests.excludedNamespaces` | none | Names or patterns; an exclusion wins |
+| `spec.manifests.includedResources` | all | `<resource>.<group>` (`deployments.apps`), `<resource>` (`secrets`, in any group), `*.<group>` or `*`, at most 256 |
+| `spec.manifests.excludedResources` | none | Same notation; an exclusion wins |
+| `spec.manifests.labelSelector` | unset | Only objects with matching labels |
+| `spec.manifests.includeClusterResources` | `true` | Also export cluster-scoped objects (namespaces, CRDs, ClusterRoles, StorageClasses, PersistentVolumes, …) |
+| `spec.manifests.cleanup.enabled` | `true` | Remove the fields the API server and controllers fill in ([backup-contents.md](backup-contents.md#cleaning)) |
+| `spec.manifests.cleanup.keepStatus` | `false` | Keep the `status` of every object |
+| `spec.manifests.cleanup.removeAnnotations` | `[]` | More annotation keys to remove; an entry ending in `*` is a prefix (`example.com/*`); at most 128 |
+| `spec.manifests.cleanup.removeLabels` | `[]` | More label keys to remove, same notation |
+| `spec.volumes.enabled` | `true` | Include volume data |
+| `spec.volumes.includedNamespaces` | all | Namespaces whose claims are copied |
+| `spec.volumes.excludedNamespaces` | none | Namespaces whose claims are not copied |
+| `spec.volumes.labelSelector` | unset | Only claims with matching labels |
+| `spec.volumes.parallelism` | `2` | Volumes copied at the same time, 1 to 32 |
+| `spec.volumes.runAs` | `Auto` | `Root`, `Workload`, or `Auto` (`Workload` in namespaces that enforce `restricted`, else `Root`); see [security.md](security.md#volume-agents) |
+| `spec.volumes.resources` | the chart's `agents.resources` | Resources of the volume agents |
+
+A resource type that is never exported by default (events, nodes, leases
+and the others in [backup-contents.md](backup-contents.md#never-exported))
+is exported only when `includedResources` names it explicitly; `*` does
+not count.
+
+Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
+`Failed`, `Deleting`), `message`, `startTime`, `completionTime`,
+`expiresAt`, `path`, `storedBytes`, `size`, `warnings`, `formatVersion`,
+`version` (of kbo), `cluster` (`uid` of `kube-system`,
+`kubernetesVersion`, `distribution`), `etcd`, `manifests` and `volumes`
+with the phase (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
+`Failed`, `Skipped`), counters and sizes of each part and each claim, and
+the conditions `Complete` and `Failed`.
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Backup
+metadata:
+  name: shop-before-upgrade
+spec:
+  storageRef:
+    name: s3
+  ttl: 720h
+  etcd:
+    enabled: false
+  manifests:
+    includedNamespaces: [shop]
+    includeClusterResources: false
+  volumes:
+    includedNamespaces: [shop]
+    runAs: Workload
+```
+
+### BackupSchedule
+
+| Field | Default | Meaning |
+|---|---|---|
+| `spec.schedule` | required | Cron with five fields (minute, hour, day of month, month, day of week) or a descriptor (`@daily`, `@hourly`, `@every 6h`) |
+| `spec.timeZone` | UTC | IANA time zone the schedule and the retention's days, weeks and months are read in (`Europe/Istanbul`) |
+| `spec.suspend` | `false` | Stop new runs; running backups continue |
+| `spec.concurrencyPolicy` | `Forbid` | `Forbid` skips a run while a backup of the schedule is in progress; `Allow` starts it regardless |
+| `spec.startingDeadlineSeconds` | unset | How late a missed run may still start; unset means a missed run always starts once |
+| `spec.template.labels`, `spec.template.annotations` | unset | Added to every Backup of the schedule |
+| `spec.template.spec` | required | A Backup spec |
+| `spec.retention.keepLast` | unset | Keep the newest N completed backups |
+| `spec.retention.keepDaily` | unset | Keep the newest backup of each of the last N days that have one |
+| `spec.retention.keepWeekly` | unset | The same per ISO week |
+| `spec.retention.keepMonthly` | unset | The same per month |
+| `spec.retention.keepFailed` | `3` | Keep the newest N failed or partially failed backups; `0` keeps none |
+
+A completed backup is kept when any keep rule keeps it. With no keep rule
+set, every completed backup is kept. Failed and partially failed backups
+never count for the keep rules. Pruning deletes the Backup objects, and
+with `deletionPolicy: Delete` their data.
+
+Status: `lastScheduleTime`, `nextScheduleTime`, `lastBackup`,
+`lastBackupPhase`, `lastSuccessfulTime`, `active`, `backups` and the
+condition `Ready` (reasons `Scheduled`, `Suspended`, `InvalidSchedule`).
+
+### Restore
+
+The spec cannot be changed after the Restore was created. The datastore
+snapshot is never restored by the operator
+([deployment.md](deployment.md#restoring-the-datastore)).
+
+| Field | Default | Meaning |
+|---|---|---|
+| `spec.backupRef.name` | required | A Backup in phase `Completed` or `PartiallyFailed` |
+| `spec.includedNamespaces` | all | Namespaces to restore, by their names in the backup, with `*` patterns. `kube-system`, `kube-public`, `kube-node-lease` and the operator namespace are restored only when named here |
+| `spec.excludedNamespaces` | none | Namespaces to leave out |
+| `spec.namespaceMapping` | unset | Backup namespace → cluster namespace (`{shop: shop-copy}`), at most 256 |
+| `spec.timeout` | `6h` | Bound of the whole run |
+| `spec.manifests.enabled` | `true` | Restore objects |
+| `spec.manifests.includedResources`, `excludedResources` | all, none | Resource filter, as in a Backup |
+| `spec.manifests.labelSelector` | unset | Only objects with matching labels |
+| `spec.manifests.clusterResources` | `Auto` | `Auto`: Namespaces, the CRDs of restored custom resources and statically provisioned PersistentVolumes bound to restored claims; `All`: every cluster-scoped object that passes the resource filter; `None`: only Namespaces |
+| `spec.manifests.existingResourcePolicy` | `Skip` | `Skip` leaves an existing object alone; `Update` applies the backed-up object over it with server-side apply (field manager `kbo`, forced) |
+| `spec.volumes.enabled` | `true` | Restore volume data into the claims (created from the manifests first, or existing) |
+| `spec.volumes.overwrite` | `false` | Restore into a volume that already holds files: files of the backup replace files with the same path, others stay. Without it such a volume is skipped |
+| `spec.volumes.parallelism` | `2` | Volumes restored at the same time, 1 to 32 |
+| `spec.volumes.runAs` | `Auto` | As for a Backup |
+| `spec.volumes.resources` | the chart's `agents.resources` | Resources of the volume agents |
+
+Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
+`Failed`), `message`, `startTime`, `completionTime`, `warnings`,
+`manifests` (`stage`: `pre-volumes`, `volumes`, `post-volumes` or `all`;
+`created`, `updated`, `skipped`, `failed`), `volumes` (per claim, with
+`sourceNamespace` when mapped) and the conditions `Complete` and
+`Failed`.
+
+## Annotations and labels
+
+| Key | On | Meaning |
+|---|---|---|
+| `kbo.kubebench.io/exclude: "true"` | PersistentVolumeClaim or Namespace | Leave the claim's (or every claim's of the namespace) volume data out of every backup; the manifests are still exported |
+| `kbo.kubebench.io/skip-data-deletion: "true"` | Backup | Delete the object without deleting its data, for example when its storage is gone for good |
+| `kbo.kubebench.io/schedule` | Backup | Set by kbo: the BackupSchedule that created it; retention works on these |
+| `kbo.kubebench.io/imported: "true"` | Backup | Set by kbo: found in a storage, not taken by this cluster |
+| `kbo.kubebench.io/restore` | any restored object, restore Jobs | Set by kbo: the Restore that created or updated it |
+| `kbo.kubebench.io/backup` | backup Jobs | Set by kbo: the Backup the Job works for |
+| `kbo.kubebench.io/storage` | gateway objects, agent Jobs | Set by kbo: the BackupStorage they serve or use |
+| `app.kubernetes.io/managed-by: kbo` | every object kbo creates | The manager watches Jobs with this label |
+| `app.kubernetes.io/component` | pods kbo creates | `gateway`, `etcd`, `manifests`, `volume-backup`, `volume-restore` or `manifests-restore` |
+
+To find what a restore created:
+`kubectl get all -A -l kbo.kubebench.io/restore=<restore>`.
+
+## Helm chart values
+
+The chart README ([charts/kbo/README.md](../charts/kbo/README.md))
+documents the same values; `values.schema.json` refuses unknown keys.
+
+| Value | Default | Meaning |
+|---|---|---|
+| `nameOverride`, `fullnameOverride` | `""` | Names of the chart's objects |
+| `image.repository` | `ghcr.io/shavell/kbo` | Image of the manager, the gateways and the agents |
+| `image.tag` | the chart's `appVersion` | Image tag |
+| `image.digest` | `""` | `sha256:…`; pins the image and wins over the tag |
+| `image.pullPolicy` | `IfNotPresent` | Pull policy of every pod kbo runs |
+| `imagePullSecrets` | `[]` | Pull secrets of every pod kbo runs; a volume agent runs in the claim's namespace, where a Secret of the same name must exist |
+| `crds.create` | `true` | Render the CRDs; with `false`, apply `kbo-crds.yaml` of the release before every install and upgrade |
+| `crds.keep` | `true` | Keep the CRDs on `helm uninstall` |
+| `replicaCount` | `1` | Manager replicas; one holds the lease, the others wait |
+| `config.logLevel` | `info` | `debug`, `info` or `error` |
+| `config.logFormat` | `json` | `json` or `console` |
+| `config.chunkSize` | `0` | Chunk size in bytes; `0` means 1 GiB; at least 64 KiB |
+| `gateway.resources` | requests `20m`/`64Mi`, limit `1Gi` | Default resources of gateway pods |
+| `agents.resources` | requests `50m`/`64Mi`, limit `1Gi` | Default resources of agent pods |
+| `extraEnv` | `[]` | More environment of the manager container, for example `HTTPS_PROXY` |
+| `serviceAccount.create` | `true` | Create the manager's ServiceAccount |
+| `serviceAccount.name` | the release fullname | Its name |
+| `serviceAccount.annotations` | `{}` | Its annotations |
+| `rbac.create` | `true` | Create the roles of the manager and the agents |
+| `rbac.restore` | `true` | Bind the restore agent's ServiceAccount `<fullname>-agent-restore` to `cluster-admin`; without it a restore of manifests fails until you grant what it needs |
+| `metrics.enabled` | `true` | Serve metrics on port 8080 with the Service `<fullname>-metrics` |
+| `metrics.service.port` | `8080` | Port of that Service |
+| `metrics.service.annotations` | `{}` | Its annotations |
+| `serviceMonitor.enabled` | `false` | Create a ServiceMonitor (`monitoring.coreos.com/v1`; needs its CRD and `metrics.enabled`) |
+| `serviceMonitor.labels`, `annotations` | `{}` | Its metadata |
+| `serviceMonitor.interval`, `scrapeTimeout` | `""` | Empty keeps the scraper's defaults |
+| `serviceMonitor.relabelings`, `metricRelabelings` | `[]` | Relabeling rules |
+| `podAnnotations`, `podLabels` | `{}` | Metadata of the manager pod |
+| `podSecurityContext` | non-root `65532`, `RuntimeDefault` seccomp | Pod security context of the manager |
+| `securityContext` | no privilege escalation, read-only root, all capabilities dropped | Container security context of the manager |
+| `resources` | requests `50m`/`128Mi`, limit `512Mi` | Resources of the manager |
+| `readinessProbe`, `livenessProbe` | enabled; period 10 s and 20 s, timeout 3 s, 3 failures | `GET /readyz` and `/healthz` on port 8081; `enabled: false` turns one off |
+| `priorityClassName`, `nodeSelector`, `tolerations`, `affinity` | empty | Scheduling of the manager pod |
+| `terminationGracePeriodSeconds` | `30` | Grace period of the manager pod |
+
+The metrics are the controller runtime's own (reconciles, work queues,
+client requests, Go runtime); kbo adds no backup metrics of its own in
+v0.1.
+
+## Manager flags
+
+The chart sets them; with plain manifests edit the Deployment's `args`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--namespace` | `$POD_NAMESPACE` | Operator namespace; required |
+| `--image` | `$KBO_IMAGE` | Image of the gateway and agent pods; required (the chart passes its own image) |
+| `--image-pull-policy` | `IfNotPresent` | Pull policy of those pods |
+| `--image-pull-secrets` | `""` | Comma-separated pull secret names of those pods |
+| `--manifests-service-account` | `kbo-agent-manifests` | ServiceAccount of the manifests agent |
+| `--restore-service-account` | `kbo-agent-restore` | ServiceAccount of the manifests-restore agent |
+| `--agent-resources` | requests `50m`/`64Mi`, limit `1Gi` | Resources of agent containers, as JSON |
+| `--gateway-resources` | requests `20m`/`64Mi`, limit `1Gi` | Resources of gateway containers, as JSON |
+| `--chunk-size` | `0` (1 GiB) | Chunk size in bytes |
+| `--metrics-bind-address` | `:8080` | Metrics endpoint; `0` turns it off |
+| `--health-probe-bind-address` | `:8081` | `/healthz` and `/readyz` |
+| `--leader-elect` | `true` | Leader election with the lease `kbo-manager` |
+| `--kubeconfig` | in-cluster | Kubeconfig file, for running outside the cluster |
+| `--zap-log-level` | `info` | `debug`, `info`, `error` or a number |
+| `--zap-encoder` | `json` in the chart | `json` or `console` |
+| `--zap-devel`, `--zap-stacktrace-level`, `--zap-time-encoding` | | Further logging options of the controller runtime |
+
+The gateway and the agents are configured by the manager through their
+environment (design §5.1); they log JSON lines to stderr.
+
+## kbo storage
+
+`kbo storage list|show|verify|download` reads a storage without a
+cluster.
+
+| Flag | Meaning |
+|---|---|
+| `--dir <path>` | The storage is a directory (a mounted NFS export or volume) |
+| `--s3-endpoint <url>`, `--s3-bucket <name>`, `--s3-region <name>` | The storage is a bucket; credentials from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` |
+| `--s3-addressing-style <s>` | `Auto`, `Path` or `VirtualHosted` |
+| `--s3-ca-file <file>` | PEM certificates to trust for the endpoint |
+| `--prefix <path>` | The `prefix` of the BackupStorage |
+| `-o <file>` | `download` only: the output file, `-` for standard output |
+
+`download <backup> <part>` takes `etcd`, `manifests` or
+`volume/<namespace>/<claim>` and writes the verified, decompressed data:
+the snapshot file or a tar archive. The file appears under its name only
+after every checksum held.
+
+```bash
+export AWS_ACCESS_KEY_ID='your-access-key-id' AWS_SECRET_ACCESS_KEY='your-secret-access-key'
+kbo storage list --s3-endpoint https://s3.example.com --s3-bucket backups --prefix clusters/production
+kbo storage verify nightly-20261208020000 --s3-endpoint https://s3.example.com --s3-bucket backups --prefix clusters/production
+kbo storage download nightly-20261208020000 manifests -o manifests.tar \
+  --s3-endpoint https://s3.example.com --s3-bucket backups --prefix clusters/production
+```

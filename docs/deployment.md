@@ -1,0 +1,532 @@
+# Deploying kbo
+
+kbo installs as an operator Deployment in its own namespace with four
+CustomResourceDefinitions and the RBAC of the operator and its agents.
+It then starts a storage gateway for every BackupStorage and the agents
+of every backup and restore as Jobs. This page covers installing it,
+describing storages, taking and scheduling backups, restoring, recovering
+a cluster, upgrading and uninstalling.
+
+| Where | How | Section |
+|---|---|---|
+| Any Kubernetes cluster | Helm chart (OCI or `.tgz`) or plain manifests | [Install](#install) |
+| k3s and k3d | the same, with notes on the datastore and `local-path` volumes | [k3s and k3d](#k3s-and-k3d) |
+| kubeadm | the same, with notes on etcd | [kubeadm](#kubeadm) |
+| A rebuilt cluster | install, import, restore | [Disaster recovery](#disaster-recovery) |
+
+Every release on [GitHub](https://github.com/Shavell/kbo/releases)
+carries the chart, `kbo.yaml`, `kbo-crds.yaml`, the `kbo` binaries and
+the KubeBench plugin; the image is `ghcr.io/shavell/kbo`
+([what a release contains](releasing.md#what-a-release-contains)).
+
+## Requirements
+
+Requires Kubernetes 1.29+ and, for the chart, Helm 3.8+ (OCI support).
+The image runs on linux/amd64 and linux/arm64.
+
+- **Pod Security.** The datastore agent runs in the operator namespace
+  as user 0 with a read-only `hostPath` on a control-plane node and, for
+  etcd, host network. That namespace must therefore allow the
+  `privileged` Pod Security level. Every other pod there meets
+  `restricted`. Volume agents run in the namespace of each claim and are
+  admitted by `baseline` (as root) or `restricted` (with the workload's
+  identity); see [volume agents](security.md#volume-agents).
+- **Control-plane access.** A datastore snapshot needs a control plane
+  that runs in the cluster (k3s, RKE2, kubeadm) or an etcd reachable over
+  the network. On a managed control plane the snapshot is skipped with
+  the reason, and manifests and volumes are still backed up.
+- **NFS.** Nodes that run an NFS storage gateway need an NFS client, as
+  for every NFS volume.
+
+## Install
+
+### Helm
+
+```bash
+kubectl create namespace kbo-system
+kubectl label namespace kbo-system pod-security.kubernetes.io/enforce=privileged
+helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.1.0 --namespace kbo-system
+# or the chart attached to the release / in this repository:
+helm install kbo ./kbo-0.1.0.tgz --namespace kbo-system
+helm install kbo charts/kbo --namespace kbo-system
+
+kubectl -n kbo-system rollout status deploy/kbo
+```
+
+A cluster that enforces no Pod Security level by default (the usual case)
+also accepts `--create-namespace` without the label; the label makes the
+requirement explicit and survives a later default. Every value is
+described in [configuration.md](configuration.md#helm-chart-values) and
+in [charts/kbo/README.md](../charts/kbo/README.md).
+
+### Plain manifests
+
+```bash
+kubectl apply -f https://github.com/Shavell/kbo/releases/download/v0.1.0/kbo.yaml
+kubectl -n kbo-system rollout status deploy/kbo
+```
+
+`kbo.yaml` is the chart rendered with its defaults, plus the namespace
+`kbo-system` with the Pod Security labels (`enforce: privileged`,
+`warn` and `audit: restricted`). [deploy/kubernetes/README.md](../deploy/kubernetes/README.md)
+lists its objects.
+
+### Check the installation
+
+```bash
+kubectl get crd | grep kbo.kubebench.io      # four CRDs
+kubectl -n kbo-system logs deploy/kbo | head  # "starting manager" with version and image
+kubectl get kbo                               # nothing yet
+```
+
+## k3s and k3d
+
+- **Datastore.** With `distribution: Auto` (the default) kbo recognises
+  k3s by the kubelet version (`+k3s`). A server started with
+  `--cluster-init` uses embedded etcd: the agent runs on a node labelled
+  `node-role.kubernetes.io/etcd=true` with host network and reads the
+  client certificate from `/var/lib/rancher/k3s/server/tls/etcd`. A
+  single server without etcd keeps its state in SQLite
+  (`/var/lib/rancher/k3s/server/db/state.db`): the agent mounts that
+  directory read-only on the control-plane node, copies the database
+  with `VACUUM INTO` and checks the copy with `PRAGMA integrity_check`. A
+  k3s server with an external database (MySQL or PostgreSQL) has no file
+  to copy: the part is skipped with the reason, and that database is
+  backed up with its own tools.
+- **Volumes.** Volumes of the `local-path` provisioner
+  (`rancher.io/local-path`, the default StorageClass of k3s) are
+  directories on one node. The volume agent runs on the node of the pod
+  that uses the claim, and an unused claim is placed by the volume's node
+  affinity.
+- **NFS on k3d.** A stock k3d node has no `mount.nfs` helper, so it can
+  mount an NFS export only with an explicit version option:
+  `nfsvers=4.1`, or `nfsvers=3,nolock` for NFSv3. The same holds for any
+  node without the helper.
+- **Images on k3d.** A locally built image is imported with
+  `k3d image import <image> -c <cluster>` and installed with
+  `--set image.pullPolicy=Never`, as `make e2e` does.
+
+RKE2 servers are handled like k3s with embedded etcd, with the paths
+below `/var/lib/rancher/rke2/server`.
+
+## kubeadm
+
+On clusters set up with kubeadm, etcd runs as a static Pod
+(`component=etcd` in `kube-system`) on each control-plane node. kbo runs
+the agent on the node of such a Pod, with host network, reaches etcd at
+`https://127.0.0.1:2379` and reads `ca.crt`, `healthcheck-client.crt` and
+`healthcheck-client.key` from `/etc/kubernetes/pki/etcd` (read-only). The
+agent tolerates every taint, including the control-plane taint.
+
+For an etcd outside the cluster, set `distribution: External`, the
+`endpoints` and a Secret with `ca.crt`, `tls.crt` and `tls.key`
+([configuration.md](configuration.md#backup)).
+
+## Storage
+
+A BackupStorage is a destination. kbo starts a gateway for it
+(`kbo-gateway-<name>` in the operator namespace) and the storage becomes
+`Ready` when the gateway's probe can write, read back and delete a small
+object:
+
+```bash
+kubectl get backupstorage                 # TYPE, TARGET, PHASE, BACKUPS
+kubectl describe backupstorage s3         # the probe's error when not ready
+```
+
+Several clusters can share one destination with a `prefix` each. Every
+field is listed in [configuration.md](configuration.md#backupstorage).
+
+### S3-compatible object storage
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: s3-credentials
+  namespace: kbo-system
+stringData:
+  accessKeyId: 'your-access-key-id'
+  secretAccessKey: 'your-secret-access-key'
+---
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata:
+  name: s3
+spec:
+  prefix: clusters/production
+  s3:
+    endpoint: https://s3.example.com
+    bucket: backups
+    region: eu-central-1
+    addressingStyle: Path
+    credentialsSecretRef:
+      name: s3-credentials
+```
+
+- The bucket must exist. kbo has been tested against several S3-compatible
+  servers. Self-hosted servers usually need `addressingStyle: Path`.
+- The credentials need, on the bucket and the prefix: list
+  (`s3:ListBucket`), read (`s3:GetObject`), write (`s3:PutObject`),
+  delete (`s3:DeleteObject`) and abort multipart uploads
+  (`s3:AbortMultipartUpload`). A `readOnly` storage needs list and read
+  only.
+- A private certificate authority goes into a Secret key named by
+  `caBundleSecretRef`; `insecureSkipTLSVerify` is for tests.
+- Uploads are multipart with 16 MiB parts. Every upload in progress
+  buffers parts in the gateway's memory, which is why the gateway has a
+  `1Gi` memory limit by default (`gateway.resources`,
+  `spec.gateway.resources`).
+
+### NFS
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata:
+  name: nfs
+spec:
+  nfs:
+    server: nfs.example.com
+    path: /exports/backups
+    mountOptions: ["nfsvers=4.1"]
+```
+
+- kbo creates a PersistentVolume `kbo-gateway-<storage>-<hash>` with the
+  `nfs` source, the mount options and reclaim policy `Retain`, and a claim
+  bound to it in the operator namespace. Changing server, path or options
+  creates a new pair and removes the old one.
+- The gateway runs as user and group `65532`. The export must let that
+  user create directories and files: own the directory by `65532`, or
+  squash all users to it (`all_squash,anonuid=65532,anongid=65532`), or
+  set `spec.gateway.runAsUser` and `runAsGroup` to an owner the export
+  accepts. With `root_squash` and a directory owned by root, writes fail
+  and the storage stays `Unavailable` with the probe's error.
+- Without the `mount.nfs` helper on the node (a stock k3d node, for
+  example) give an explicit version: `nfsvers=4.1`, or
+  `nfsvers=3,nolock`. A failed mount shows as the gateway pod's waiting
+  reason in the BackupStorage message.
+- NFS has no transport encryption or authentication of its own in this
+  configuration; keep the export on a trusted network
+  ([security.md](security.md#storage-credentials-and-transport)).
+
+### PersistentVolumeClaim
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata:
+  name: shared
+spec:
+  pvc:
+    claimName: backups
+```
+
+The claim must exist in the operator namespace; a volume of a shared
+file system (`ReadWriteMany`) lets the gateway move between nodes. The
+gateway sets `fsGroup` to its group so that it can write to volumes that
+support it. A claim that a BackupStorage uses is never itself backed up.
+
+## First backup
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Backup
+metadata:
+  name: first
+spec:
+  storageRef:
+    name: s3
+```
+
+```bash
+kubectl apply -f backup.yaml
+kubectl get backup first -o wide -w        # phase of etcd, manifests and volumes
+kubectl wait backup/first --for=condition=Complete --timeout=1h
+kubectl describe backup first              # messages per part and per claim
+```
+
+Without filters a Backup takes the datastore snapshot, every object of
+every namespace and the data of every bound filesystem claim.
+`Completed` means every enabled part succeeded or was skipped by design;
+`PartiallyFailed` means the backup is stored and restorable but a part or
+a claim failed (the status says which and why); `Failed` means nothing
+usable was stored.
+
+- A claim that cannot be copied (a block volume, a `ReadWriteOncePod`
+  claim in use) makes the backup `PartiallyFailed`. To leave it out on
+  purpose, annotate it (or its namespace):
+  `kubectl annotate pvc <claim> -n <namespace> kbo.kubebench.io/exclude=true`.
+- A backup copies files from the live file system. For a database,
+  prefer a consistent dump of its own in the volume, or stop writes while
+  the volume is copied.
+- The agents' Jobs stay for a day when they fail; their logs explain
+  more: `kubectl -n kbo-system logs job/<job>` (the volume Jobs run in the
+  claim's namespace).
+
+## Schedules and retention
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupSchedule
+metadata:
+  name: nightly
+spec:
+  schedule: "0 2 * * *"
+  timeZone: Europe/Istanbul
+  retention:
+    keepLast: 3
+    keepDaily: 7
+    keepWeekly: 4
+    keepMonthly: 6
+  template:
+    spec:
+      storageRef:
+        name: s3
+```
+
+- Backups are named `nightly-<yyyymmddhhmmss>` (the scheduled time in
+  UTC) and labelled `kbo.kubebench.io/schedule=nightly`:
+  `kubectl get backups -l kbo.kubebench.io/schedule=nightly`.
+- After every finished backup the retention deletes the backups that no
+  keep rule keeps, data included. Failed and partially failed backups
+  never count for the keep rules; the newest `keepFailed` (default 3) of
+  them stay for inspection. Without any keep rule nothing is pruned.
+- `suspend: true` stops new runs. A run missed while the operator was
+  down starts once, unless `startingDeadlineSeconds` has passed.
+- Deleting a schedule keeps its backups.
+- A single Backup can expire on its own with `ttl`.
+
+## Restore
+
+A Restore restores objects and volume data from a Backup that is
+`Completed` or `PartiallyFailed`:
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Restore
+metadata:
+  name: shop
+spec:
+  backupRef:
+    name: nightly-20261208020000
+  includedNamespaces: [shop]
+```
+
+```bash
+kubectl get restore shop -o wide -w
+kubectl describe restore shop
+```
+
+It runs in three steps: Namespaces, CustomResourceDefinitions,
+StorageClasses, PersistentVolumes and claims first; then the data of each
+selected claim; then everything else, workloads last, so that they start
+on restored data.
+
+- **Existing objects** are left as they are (`existingResourcePolicy:
+  Skip`). `Update` applies the backed-up object over the existing one.
+- **Volumes** are filled only when the claim exists, is not in use by a
+  pod, and is empty. Stop the workload first when you restore into an
+  existing claim, and set `volumes.overwrite: true` to restore into a
+  volume that holds files (files of the backup replace files with the
+  same path; others stay).
+- **System namespaces** (`kube-system`, `kube-public`,
+  `kube-node-lease`) and the operator namespace are restored only when
+  `includedNamespaces` names them.
+- **Cluster-scoped objects**: `clusterResources: Auto` restores only what
+  the selected namespaces need; `All` restores every cluster-scoped
+  object of the backup that passes the filter. Dynamically provisioned
+  PersistentVolumes are never restored: the claim gets a new volume.
+- **Reports**: each stage writes `restores/<restore>/report-<stage>.json`
+  to the storage with the outcome of every object, failures first. On a
+  `readOnly` storage the report cannot be written and the restore counts
+  a warning.
+- Restored objects carry `kbo.kubebench.io/restore=<restore>`.
+
+### Into another namespace
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Restore
+metadata:
+  name: shop-copy
+spec:
+  backupRef:
+    name: nightly-20261208020000
+  includedNamespaces: [shop]
+  namespaceMapping:
+    shop: shop-copy
+```
+
+The objects' namespace, the namespace of RoleBinding and
+ClusterRoleBinding subjects and the `claimRef` of a PersistentVolume are
+rewritten.
+
+### Into another cluster
+
+Install kbo in the other cluster and create a BackupStorage that points
+at the same destination and prefix. Every `syncPeriod` (default `10m`)
+the operator creates a Backup object, labelled
+`kbo.kubebench.io/imported=true`, for each complete backup it finds:
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata:
+  name: production
+spec:
+  prefix: clusters/production
+  readOnly: true
+  syncPeriod: 5m
+  s3:
+    endpoint: https://s3.example.com
+    bucket: backups
+    credentialsSecretRef:
+      name: s3-credentials
+```
+
+```bash
+kubectl get backups -l kbo.kubebench.io/imported=true
+```
+
+Then create a Restore as above, with `namespaceMapping` if needed.
+An imported Backup gets `deletionPolicy: Retain` and no `ttl`, and does
+not belong to a schedule: the data may belong to another cluster, so
+deleting the object here never deletes it. A backup whose expiry has
+passed is not imported. `readOnly: true` is still recommended for a
+cluster that only restores.
+
+## Disaster recovery
+
+For a cluster that was rebuilt or replaced:
+
+1. Install kbo ([Install](#install)).
+2. Create the credentials Secret and a BackupStorage with the same
+   destination and prefix as before (`readOnly: true` until the cluster
+   takes its own backups again).
+3. Wait until the backups are imported: `kubectl get backups`.
+4. Create a Restore of the backup you need, for every namespace or for
+   selected ones (`clusterResources: All` to bring back every
+   cluster-scoped object as well).
+
+If the control plane itself has to go back in time, restore the
+datastore snapshot instead, as below. Volume data is not part of the
+snapshot: restore it with a Restore afterwards if needed.
+
+### Restoring the datastore
+
+The operator never restores etcd or the SQLite datastore: that replaces
+the whole cluster state and is done on the control-plane nodes, with the
+API server stopped. These are procedures for administrators. Read them to
+the end before you start, try them on a disposable cluster first, and
+keep a copy of the current datastore.
+
+First get the snapshot of a backup, on any machine that reaches the
+storage (for NFS, mount the export and use `--dir`):
+
+```bash
+export AWS_ACCESS_KEY_ID='your-access-key-id' AWS_SECRET_ACCESS_KEY='your-secret-access-key'
+kbo storage show nightly-20261208020000 \
+  --s3-endpoint https://s3.example.com --s3-bucket backups --prefix clusters/production
+kbo storage download nightly-20261208020000 etcd -o snapshot.db \
+  --s3-endpoint https://s3.example.com --s3-bucket backups --prefix clusters/production
+```
+
+`download` checks every checksum and writes the file only when all of
+them hold. `show` says whether the part is an etcd snapshot (`Etcd`) or a
+SQLite database (`SQLite`). Copy the file to the control-plane node.
+
+**k3s with embedded etcd.** Stop k3s on every server
+(`sudo systemctl stop k3s`). On one server, reset the cluster from the
+snapshot:
+
+```bash
+sudo k3s server --cluster-reset --cluster-reset-restore-path=/root/snapshot.db
+sudo systemctl start k3s
+```
+
+The server must use the token of the cluster that took the snapshot
+(`--token` or `token:` in `/etc/rancher/k3s/config.yaml` when it is not
+the same server). On each other server, remove
+`/var/lib/rancher/k3s/server/db` and start k3s so that it joins again.
+RKE2 offers the same options on `rke2 server`.
+
+**kubeadm.** On a single control-plane node, stop the API server and etcd
+by moving their static Pod manifests away, restore the snapshot into a
+new data directory, point etcd at it and bring both back:
+
+```bash
+sudo mkdir -p /root/manifests-stopped
+sudo mv /etc/kubernetes/manifests/kube-apiserver.yaml /etc/kubernetes/manifests/etcd.yaml /root/manifests-stopped/
+sudo etcdutl snapshot restore /root/snapshot.db --data-dir /var/lib/etcd-restored
+# in /root/manifests-stopped/etcd.yaml set the hostPath of the volume
+# "etcd-data" to /var/lib/etcd-restored, then:
+sudo mv /root/manifests-stopped/etcd.yaml /root/manifests-stopped/kube-apiserver.yaml /etc/kubernetes/manifests/
+```
+
+With several etcd members, every member is restored from the same
+snapshot with its own `--name`, `--initial-cluster`,
+`--initial-cluster-token` and `--initial-advertise-peer-urls`, as the
+etcd documentation for disaster recovery describes. The certificates in
+`/etc/kubernetes/pki` are not in the snapshot; they must be those of the
+cluster that took it.
+
+**k3s with SQLite.** On the server:
+
+```bash
+sudo systemctl stop k3s
+sudo cp -a /var/lib/rancher/k3s/server/db /root/db-before-restore
+sudo rm -f /var/lib/rancher/k3s/server/db/state.db-wal /var/lib/rancher/k3s/server/db/state.db-shm
+sudo install -m 0600 /root/snapshot.db /var/lib/rancher/k3s/server/db/state.db
+sudo systemctl start k3s
+```
+
+Keep the server token of the cluster that took the backup
+(`/var/lib/rancher/k3s/server/token`): k3s needs it to use the data in
+the datastore.
+
+**After the restore.** The snapshot holds kbo's objects as they were when
+it was taken, including the Backup that took it, still in progress. When
+the operator starts again it finds that run's index in the storage and
+takes the finished status from it instead of resuming the run, so the
+stored data stays as it is. Keep the downloaded file until the cluster is
+healthy all the same, then check `kubectl get kbo` and take a new backup.
+
+## Upgrades
+
+Read the [CHANGELOG](../CHANGELOG.md) of every version in between, and let
+running backups and restores finish first (`kubectl get kbo`).
+
+| Install | Upgrade |
+|---|---|
+| Helm | `helm upgrade kbo oci://ghcr.io/shavell/charts/kbo --version <new> -n kbo-system --reset-then-reuse-values` |
+| Manifests | `kubectl apply -f https://github.com/Shavell/kbo/releases/download/v<new>/kbo.yaml` |
+
+The CRDs are templates of the chart, so `helm upgrade` updates them with
+the operator. With `crds.create=false`, apply the release's
+`kbo-crds.yaml` first. Gateways restart with the new image; backups in
+the storage keep their format, and a reader refuses only a format version
+newer than its own.
+
+## Uninstall
+
+Deleting a BackupStorage deletes the Backup objects that use it **without
+touching their data**; deleting a Backup deletes its data unless its
+`deletionPolicy` is `Retain`. To remove kbo and keep every backup in the
+storage, remove the objects in this order while the operator still runs:
+
+```bash
+kubectl delete backupschedules --all
+kubectl delete restores --all
+kubectl delete backupstorages --all      # Backup objects go, data stays
+```
+
+| Install | Remove | Also remove the CRDs and the namespace |
+|---|---|---|
+| Helm | `helm uninstall kbo -n kbo-system` (the CRDs stay, `crds.keep`) | `kubectl delete crd backupstorages.kbo.kubebench.io backups.kbo.kubebench.io backupschedules.kbo.kubebench.io restores.kbo.kubebench.io && kubectl delete namespace kbo-system` |
+| Manifests | `kubectl delete -f kbo.yaml` (CRDs and namespace included) | — |
+
+The data in the storage is never touched by an uninstall: delete it in
+the storage itself when you no longer need it. A Backup or BackupStorage
+that still exists after the operator is gone keeps its finalizer; remove
+the objects before the operator, as above.

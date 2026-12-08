@@ -9,7 +9,7 @@ const (
 	// LabelManagedBy marks every object kbo creates (value "kbo").
 	LabelManagedBy = "app.kubernetes.io/managed-by"
 	// LabelComponent names the role of a pod kbo creates: gateway, etcd,
-	// manifests, volume, restore-manifests or restore-volume.
+	// manifests, volume-backup, volume-restore or manifests-restore.
 	LabelComponent = "app.kubernetes.io/component"
 	// LabelBackup carries the name of the Backup a Job works for.
 	LabelBackup = GroupName + "/backup"

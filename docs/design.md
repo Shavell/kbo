@@ -162,10 +162,12 @@ Package `internal/gateway`; the package comment lists the protocol.
   not used: it cannot carry mount options, and nodes without the
   `mount.nfs` helper (a stock k3d node, for example) can only mount with
   an explicit version such as `nfsvers=4.1`.
-- **S3** (`internal/store/s3`): path-style addressing unless
-  `addressingStyle` says otherwise; multipart uploads with 16 MiB parts; an
-  aborted upload leaves no object and no pending multipart upload; an
-  object that fits in one part is sent as a single request.
+- **S3** (`internal/store/s3`): `addressingStyle` `Auto` (the default)
+  uses virtual-hosted addressing for known public endpoints and
+  path-style otherwise; `Path` and `VirtualHosted` force one; multipart
+  uploads with 16 MiB parts; an aborted upload leaves no object and no
+  pending multipart upload; an object that fits in one part is sent as a
+  single request.
 - **Files** (`internal/store/fs`): all operations are confined to the root
   directory (`os.Root`); an object is written to a temporary file, synced
   and renamed; directories `0750`, files `0640`.
@@ -488,8 +490,8 @@ cluster is gone.
 - The operator namespace needs the `privileged` Pod Security level for the
   etcd agent; every other pod there meets `restricted`.
 - A token is visible to whoever may read pods in the agent's namespace. It
-  is limited to one artifact directory of one backup and expires with the
-  run's timeout.
+  is limited to one artifact directory of one backup and expires one hour
+  after the run's timeout.
 - Whoever may create a Backup can copy every Secret and volume of the
   cluster to a storage; whoever may create a BackupStorage chooses where.
   Both are cluster-scoped kinds: grant them like `cluster-admin`.

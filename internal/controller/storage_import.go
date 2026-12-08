@@ -60,6 +60,9 @@ func (r *StorageReconciler) importBackups(ctx context.Context, storage *kbov1.Ba
 			r.Recorder.Eventf(storage, nil, corev1.EventTypeWarning, "ImportFailed", "Import", "Backup %s cannot be imported: %v", name, err)
 			continue
 		}
+		if exp := index.Backup.Status.ExpiresAt; exp != nil && exp.Time.Before(r.Config.now()) {
+			continue // expired; its data was retained on purpose
+		}
 		if err := r.createImported(ctx, storage, index); err != nil {
 			return err
 		}
@@ -98,6 +101,11 @@ func (r *StorageReconciler) createImported(ctx context.Context, storage *kbov1.B
 		Spec: index.Backup.Spec,
 	}
 	backup.Spec.StorageRef.Name = storage.Name
+	// The data may belong to another cluster: deleting the imported object
+	// never deletes it, and it does not expire here.
+	backup.Spec.DeletionPolicy = kbov1.DeletionPolicyRetain
+	backup.Spec.TTL = nil
+	delete(backup.Labels, kbov1.LabelSchedule)
 	if err := r.Create(ctx, backup); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			return nil

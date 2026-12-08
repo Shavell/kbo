@@ -77,7 +77,7 @@ spec:
                   fsGroup:
                     description: |-
                       FSGroup is set as the pod's fsGroup, for volumes that support it.
-                      Defaults to the group the gateway runs as for PVC storages.
+                      Defaults to the group the gateway runs as.
                     format: int64
                     minimum: 1
                     type: integer

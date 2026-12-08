@@ -1,0 +1,125 @@
+# Changelog
+
+All notable changes to kbo are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-08
+
+First public release.
+
+### Added
+
+- **Custom resources** of `kbo.kubebench.io/v1alpha1`, all
+  cluster-scoped and in the category `kbo` (`kubectl get kbo`):
+  BackupStorage (`kbst`), Backup (`kbb`), BackupSchedule (`kbs`) and
+  Restore (`kbr`). Validation is the CRD schema with CEL rules; the spec
+  of a Backup or a Restore cannot be changed after it was created.
+  Backups and Restores have `Complete` and `Failed` conditions, so
+  `kubectl wait --for=condition=Complete` works.
+- **Datastore snapshots**: etcd of k3s and RKE2 servers with embedded
+  etcd, of kubeadm control planes (the etcd static Pod) and of an external
+  etcd (`distribution: External` with endpoints and a client certificate
+  Secret), streamed into the storage while the SHA-256 at the end of the
+  snapshot stream is checked; the stored file is what
+  `etcdutl snapshot restore` reads. The SQLite database of a single-server
+  k3s cluster is copied with `VACUUM INTO` and checked with
+  `PRAGMA integrity_check`. `distribution: Auto` detects the cluster; on a
+  cluster whose control plane is not reachable (a managed service) the
+  snapshot is skipped with the reason.
+- **Manifests**: every resource type that can be listed, in its preferred
+  version, exported page by page as one YAML file per object in a
+  tar+zstd archive with an index. Filters by namespace (names and `*`
+  patterns), resource type, label selector and
+  `includeClusterResources`. Resource types that describe the running
+  cluster (events, nodes, leases, endpoints, metrics and others) and
+  objects that a controller recreates are left out. A resource type that
+  cannot be listed is a warning, not a failure.
+- **Cleaning** of exported objects, on by default: server-maintained
+  metadata, owner references, status, bookkeeping annotations, allocated
+  Service addresses, node assignments, legacy token references and the
+  data of service-account token Secrets are removed, with kind-specific
+  rules; `cleanup.keepStatus`, `cleanup.removeAnnotations` and
+  `cleanup.removeLabels` adjust it.
+- **Volume data**: a file-level PAX tar archive of every selected,
+  bound PersistentVolumeClaim with `volumeMode: Filesystem`, of any
+  provisioner, with numeric owners, modes including setuid, setgid and
+  sticky bits, times in nanoseconds, hard links, symbolic links, FIFOs
+  and extended attributes. Files that cannot be read are warnings. The
+  agent runs on the node of the pod that uses the claim and, by
+  `runAs`, either as root with only the capabilities it needs or with the
+  identity of the workload (the default in namespaces that enforce the
+  `restricted` Pod Security level). `parallelism` copies several volumes
+  at once.
+- The annotation `kbo.kubebench.io/exclude: "true"` on a claim or a
+  namespace leaves its volume data out of every backup.
+- **Restore** of objects and volume data from a Backup: namespaces,
+  CustomResourceDefinitions, StorageClasses and claims first, then the
+  volume contents, then everything else in dependency order, so that
+  workloads start on restored data. Namespace filter and
+  `namespaceMapping`, resource filter, label selector,
+  `clusterResources` (`Auto`, `All`, `None`) and
+  `existingResourcePolicy` (`Skip` or `Update` with server-side apply). A
+  volume that already holds files is skipped unless `volumes.overwrite`.
+  A report per stage lists the outcome of every object.
+- **Schedules**: cron expressions with five fields or descriptors such
+  as `@daily` and `@every 6h`, in an IANA time zone, with `suspend`,
+  `concurrencyPolicy` and `startingDeadlineSeconds`; a missed run starts
+  once. Backups are named `<schedule>-<yyyymmddhhmmss>` and survive the
+  deletion of their schedule.
+- **Retention**: `keepLast`, `keepDaily`, `keepWeekly` and
+  `keepMonthly`, in the schedule's time zone; failed and partially failed
+  backups never count for these rules and the newest `keepFailed`
+  (default 3) of them are kept. A Backup also expires after its `ttl`.
+- **Storages**: S3-compatible object storage (path or virtual-hosted
+  addressing, a private CA bundle, multipart uploads of 16 MiB parts),
+  NFS exports with mount options, and PersistentVolumeClaims of the
+  operator namespace; a `prefix` per cluster; `readOnly` for a cluster
+  that only restores.
+- **Storage gateway**: one pod per BackupStorage, the only one with the
+  storage's credentials or mount, serving TLS 1.3 with a certificate the
+  operator issues. Agents get HMAC-signed tokens limited to one
+  directory, one access level and the run's time. Every upload carries
+  its SHA-256 and is committed only when the received bytes match. The
+  gateway probes the storage every minute and reports the error in the
+  BackupStorage status.
+- **Storage format** version 1: zstd-compressed artifacts cut into chunks
+  of at most 1 GiB, each chunk and each artifact with a SHA-256, and an
+  index written last as the commit marker. A backup can be read with
+  `cat`, `zstd` and `tar` alone.
+- **Import**: every `syncPeriod` (default 10m) the operator creates
+  Backup objects for complete backups it finds in a storage, labelled
+  `kbo.kubebench.io/imported`, so another cluster can restore them.
+- **Deletion**: deleting a Backup deletes its data unless
+  `deletionPolicy: Retain` or the annotation
+  `kbo.kubebench.io/skip-data-deletion: "true"`. Deleting a BackupStorage
+  never deletes data.
+- **Command line**: `kbo storage list`, `show`, `verify` and `download`
+  read an S3 bucket (`--s3-endpoint`, `--s3-bucket`) or a directory
+  (`--dir`) directly, without a cluster; `download <backup> etcd` writes
+  the verified snapshot file.
+- Events for started, completed, failed, expired, imported and pruned
+  backups, missed and skipped schedule runs, and storage readiness.
+- **Distribution**: one static binary for the manager, the gateway and
+  the agents in one image `ghcr.io/shavell/kbo` (linux/amd64,
+  linux/arm64, distroless, non-root by default); the Helm chart
+  `oci://ghcr.io/shavell/charts/kbo` with a values schema, CRDs that
+  upgrade with the release and are kept on uninstall, optional metrics
+  Service and ServiceMonitor; plain manifests `kbo.yaml` rendered from the
+  chart; the CRDs alone as `kbo-crds.yaml`; `kbo` binaries for Linux and
+  macOS.
+- **KubeBench plugin**: storages, backups, schedules and restores of the
+  active cluster in KubeBench, with back up now, restore, delete, suspend
+  and resume within the user's role; English, Turkish and German.
+- **Verifiable releases**: the image and the chart are signed keylessly
+  with cosign, the image has build provenance and an SBOM, and the
+  checksums of the release files are signed.
+- Development: unit tests with fake clients, fuzz tests for everything
+  that parses data from a storage or the network, and an end-to-end test
+  on k3d with an S3-compatible server and a kernel NFS server (`make e2e`).
+
+[Unreleased]: https://github.com/Shavell/kbo/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Shavell/kbo/releases/tag/v0.1.0

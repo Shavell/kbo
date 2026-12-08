@@ -178,7 +178,7 @@ type GatewaySpec struct {
 	RunAsGroup *int64 `json:"runAsGroup,omitempty"`
 
 	// FSGroup is set as the pod's fsGroup, for volumes that support it.
-	// Defaults to the group the gateway runs as for PVC storages.
+	// Defaults to the group the gateway runs as.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	FSGroup *int64 `json:"fsGroup,omitempty"`

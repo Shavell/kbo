@@ -143,6 +143,9 @@ func (r *BackupReconciler) run(ctx context.Context, backup *kbov1.Backup) (ctrl.
 		}
 	}
 
+	if adopted, err := r.adoptIndex(ctx, backup); err != nil || adopted {
+		return ctrl.Result{}, err
+	}
 	access, err := r.Config.loadAccess(ctx, r.Client, backup.Spec.StorageRef.Name)
 	if err != nil {
 		if now.After(status.StartTime.Add(timeout)) {
@@ -499,4 +502,24 @@ func (r *BackupReconciler) waitingBackups(ctx context.Context, obj client.Object
 		}
 	}
 	return requests
+}
+
+// adoptIndex takes the status of a run from its index when the index is in
+// the storage although the object says the run is in progress. That
+// happens after the cluster's datastore was restored from a snapshot taken
+// during this very run: the run finished long ago, and resuming it would
+// overwrite, or delete, what it stored.
+func (r *BackupReconciler) adoptIndex(ctx context.Context, backup *kbov1.Backup) (bool, error) {
+	gw, err := r.open(ctx, backup.Spec.StorageRef.Name)
+	if err != nil {
+		return false, nil // the storage may be down; the run's own steps report it
+	}
+	defer gw.Close()
+	index, err := layout.ReadIndex(ctx, gw, backup.Name)
+	if err != nil || index.Backup.UID != backup.UID || !index.Backup.Status.Phase.Finished() {
+		return false, nil // no finished index of this run: carry on
+	}
+	backup.Status = index.Backup.Status
+	backup.Status.ObservedGeneration = backup.Generation
+	return true, nil
 }

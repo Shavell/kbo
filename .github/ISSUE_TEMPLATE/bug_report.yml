@@ -1,0 +1,85 @@
+name: Bug report
+description: Something in kbo does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem. Please leave out secrets
+        (storage credentials, gateway tokens, kubeconfigs, Secret values) and
+        report security issues privately through the link on the "New issue"
+        page instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you saw, and what you expected to see instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The BackupStorage, Backup, BackupSchedule or Restore you applied, without credentials.
+      placeholder: |
+        1. Create a BackupStorage for an NFS export with mountOptions ["nfsvers=4.1"]
+        2. Create a Backup with volumes.includedNamespaces [shop]
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: kbo version
+      description: |
+        The image tag of the operator
+        (`kubectl -n kbo-system get deploy kbo -o jsonpath='{.spec.template.spec.containers[0].image}'`),
+        or the output of `kbo version`.
+      placeholder: ghcr.io/shavell/kbo:0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation method
+      options:
+        - Helm chart
+        - Plain manifests (kubectl apply)
+        - From source
+    validations:
+      required: true
+  - type: input
+    id: kubernetes
+    attributes:
+      label: Kubernetes version and distribution
+      description: Also the datastore (embedded etcd, SQLite, external etcd) when the datastore snapshot is affected.
+      placeholder: k3s v1.35.5 with embedded etcd, kubeadm 1.34, ...
+    validations:
+      required: true
+  - type: dropdown
+    id: storage
+    attributes:
+      label: Backup storage
+      options:
+        - S3-compatible object storage
+        - NFS
+        - PersistentVolumeClaim
+        - Not related to a storage
+    validations:
+      required: true
+  - type: input
+    id: volumes
+    attributes:
+      label: StorageClass and provisioner of the affected volumes
+      placeholder: local-path (rancher.io/local-path), ...
+  - type: textarea
+    id: status
+    attributes:
+      label: Status and logs
+      description: |
+        The object's status (`kubectl get backup <name> -o yaml`), the
+        operator log (`kubectl -n kbo-system logs deploy/kbo`), and the log
+        of the failed agent pod or gateway
+        (`kubectl -n <namespace> logs job/<job>`,
+        `kubectl -n kbo-system logs deploy/kbo-gateway-<storage>`).
+      render: text
