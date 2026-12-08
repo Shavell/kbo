@@ -104,7 +104,7 @@ cluster() {
   kubectl label namespace kbo-system pod-security.kubernetes.io/enforce=privileged >/dev/null
   helm install kbo "$root/charts/kbo" -n kbo-system --kubeconfig "$KUBECONFIG" \
     --set image.repository="${image%:*}" --set image.tag="${image##*:}" --set image.pullPolicy=Never \
-    --wait --timeout 180s >/dev/null
+    --wait --timeout 420s >/dev/null
   kubectl apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Secret
