@@ -1,0 +1,94 @@
+{
+  "manifest": {
+    "name": "Backups",
+    "description": "Backups of the cluster with kbo: storages, backups, schedules and restores.",
+    "tooltip": "Backups (kbo)"
+  },
+  "commands": {
+    "showBackupStorage": "kbo: Show Storages",
+    "showBackup": "kbo: Show Backups",
+    "showBackupSchedule": "kbo: Show Schedules",
+    "showRestore": "kbo: Show Restores"
+  },
+  "sidebar": {
+    "intro": "Datastore snapshots, cleaned manifests and volume data of this cluster, stored by kbo."
+  },
+  "kinds": {
+    "BackupStorage": "Storages",
+    "Backup": "Backups",
+    "BackupSchedule": "Schedules",
+    "Restore": "Restores"
+  },
+  "list": {
+    "title": {
+      "BackupStorage_one": "{{count}} storage",
+      "BackupStorage_other": "{{count}} storages",
+      "Backup_one": "{{count}} backup",
+      "Backup_other": "{{count}} backups",
+      "BackupSchedule_one": "{{count}} schedule",
+      "BackupSchedule_other": "{{count}} schedules",
+      "Restore_one": "{{count}} restore",
+      "Restore_other": "{{count}} restores"
+    },
+    "empty": {
+      "BackupStorage": "No storage yet",
+      "Backup": "No backup yet",
+      "BackupSchedule": "No schedule yet",
+      "Restore": "No restore yet"
+    },
+    "emptyHint": "Create one with a manifest; the kbo documentation has examples.",
+    "loading": "Loading…",
+    "failed": "The list could not be loaded",
+    "refresh": "Refresh"
+  },
+  "notInstalled": {
+    "title": "kbo is not installed on this cluster",
+    "hint": "The cluster does not serve the kbo.kubebench.io API. Install kbo with its Helm chart or manifest."
+  },
+  "columns": {
+    "name": "Name",
+    "type": "Type",
+    "target": "Target",
+    "phase": "Phase",
+    "backups": "Backups",
+    "message": "Message",
+    "storage": "Storage",
+    "size": "Size",
+    "etcd": "Datastore",
+    "manifests": "Manifests",
+    "volumes": "Volumes",
+    "started": "Started",
+    "created": "Created",
+    "schedule": "Schedule",
+    "suspended": "Suspended",
+    "lastBackup": "Last backup",
+    "next": "Next run",
+    "backup": "Backup"
+  },
+  "actions": {
+    "backupNow": "Back up now",
+    "restore": "Restore",
+    "delete": "Delete",
+    "suspend": "Suspend",
+    "resume": "Resume",
+    "noWrite": "You may not change objects on this cluster",
+    "notReady": "The storage is not ready",
+    "notRestorable": "Only a completed backup can be restored"
+  },
+  "confirm": {
+    "backupTitle": "Back up now",
+    "backupMessage": "Back up the whole cluster to the storage {{storage}}?",
+    "restoreTitle": "Restore",
+    "restoreMessage": "Restore every namespace of the backup {{backup}} into this cluster? Existing objects are left as they are. To restore only some namespaces, create the Restore as a manifest.",
+    "deleteTitle": "Delete",
+    "deleteBackup": "Delete the backup {{backup}}? Its data is deleted from the storage too, unless its deletionPolicy is Retain.",
+    "deleteRestore": "Delete the Restore {{restore}}? What it restored stays in the cluster.",
+    "suspendTitle": "Suspend schedule",
+    "suspendMessage": "Suspend the schedule {{schedule}}? Running backups continue.",
+    "resumeTitle": "Resume schedule",
+    "resumeMessage": "Resume the schedule {{schedule}}?"
+  },
+  "done": "Done",
+  "yes": "Yes",
+  "no": "No"
+}

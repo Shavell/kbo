@@ -1,0 +1,94 @@
+{
+  "manifest": {
+    "name": "Yedekler",
+    "description": "kbo ile kümenin yedekleri: depolar, yedekler, zamanlamalar ve geri yüklemeler.",
+    "tooltip": "Yedekler (kbo)"
+  },
+  "commands": {
+    "showBackupStorage": "kbo: Depoları göster",
+    "showBackup": "kbo: Yedekleri göster",
+    "showBackupSchedule": "kbo: Zamanlamaları göster",
+    "showRestore": "kbo: Geri yüklemeleri göster"
+  },
+  "sidebar": {
+    "intro": "Bu kümenin veri deposu anlık görüntüleri, temizlenmiş manifest'leri ve volume verileri; kbo tarafından saklanır."
+  },
+  "kinds": {
+    "BackupStorage": "Depolar",
+    "Backup": "Yedekler",
+    "BackupSchedule": "Zamanlamalar",
+    "Restore": "Geri yüklemeler"
+  },
+  "list": {
+    "title": {
+      "BackupStorage_one": "{{count}} depo",
+      "BackupStorage_other": "{{count}} depo",
+      "Backup_one": "{{count}} yedek",
+      "Backup_other": "{{count}} yedek",
+      "BackupSchedule_one": "{{count}} zamanlama",
+      "BackupSchedule_other": "{{count}} zamanlama",
+      "Restore_one": "{{count}} geri yükleme",
+      "Restore_other": "{{count}} geri yükleme"
+    },
+    "empty": {
+      "BackupStorage": "Henüz depo yok",
+      "Backup": "Henüz yedek yok",
+      "BackupSchedule": "Henüz zamanlama yok",
+      "Restore": "Henüz geri yükleme yok"
+    },
+    "emptyHint": "Bir manifest ile oluşturabilirsiniz; kbo belgelerinde örnekler bulunur.",
+    "loading": "Yükleniyor…",
+    "failed": "Liste yüklenemedi",
+    "refresh": "Yenile"
+  },
+  "notInstalled": {
+    "title": "Bu kümede kbo kurulu değil",
+    "hint": "Küme kbo.kubebench.io API'sini sunmuyor. kbo'yu Helm chart'ı veya manifest'i ile kurabilirsiniz."
+  },
+  "columns": {
+    "name": "Ad",
+    "type": "Tür",
+    "target": "Hedef",
+    "phase": "Aşama",
+    "backups": "Yedekler",
+    "message": "Mesaj",
+    "storage": "Depo",
+    "size": "Boyut",
+    "etcd": "Veri deposu",
+    "manifests": "Manifest'ler",
+    "volumes": "Volume'ler",
+    "started": "Başlangıç",
+    "created": "Oluşturulma",
+    "schedule": "Zamanlama",
+    "suspended": "Askıda",
+    "lastBackup": "Son yedek",
+    "next": "Sonraki çalışma",
+    "backup": "Yedek"
+  },
+  "actions": {
+    "backupNow": "Şimdi yedekle",
+    "restore": "Geri yükle",
+    "delete": "Sil",
+    "suspend": "Askıya al",
+    "resume": "Sürdür",
+    "noWrite": "Bu kümede nesneleri değiştirme yetkiniz yok",
+    "notReady": "Depo hazır değil",
+    "notRestorable": "Yalnızca tamamlanmış bir yedek geri yüklenebilir"
+  },
+  "confirm": {
+    "backupTitle": "Şimdi yedekle",
+    "backupMessage": "Kümenin tamamı {{storage}} deposuna yedeklensin mi?",
+    "restoreTitle": "Geri yükle",
+    "restoreMessage": "{{backup}} yedeğinin tüm namespace'leri bu kümeye geri yüklensin mi? Var olan nesnelere dokunulmaz. Yalnızca bazı namespace'leri geri yüklemek için Restore'u bir manifest olarak oluşturabilirsiniz.",
+    "deleteTitle": "Sil",
+    "deleteBackup": "{{backup}} yedeği silinsin mi? deletionPolicy değeri Retain değilse verisi de depodan silinir.",
+    "deleteRestore": "{{restore}} Restore'u silinsin mi? Geri yüklediği nesneler kümede kalır.",
+    "suspendTitle": "Zamanlamayı askıya al",
+    "suspendMessage": "{{schedule}} zamanlaması askıya alınsın mı? Çalışan yedekler devam eder.",
+    "resumeTitle": "Zamanlamayı sürdür",
+    "resumeMessage": "{{schedule}} zamanlaması sürdürülsün mü?"
+  },
+  "done": "Tamamlandı",
+  "yes": "Evet",
+  "no": "Hayır"
+}

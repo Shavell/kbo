@@ -1,0 +1,94 @@
+{
+  "manifest": {
+    "name": "Sicherungen",
+    "description": "Sicherungen des Clusters mit kbo: Speicher, Sicherungen, Zeitpläne und Wiederherstellungen.",
+    "tooltip": "Sicherungen (kbo)"
+  },
+  "commands": {
+    "showBackupStorage": "kbo: Speicher anzeigen",
+    "showBackup": "kbo: Sicherungen anzeigen",
+    "showBackupSchedule": "kbo: Zeitpläne anzeigen",
+    "showRestore": "kbo: Wiederherstellungen anzeigen"
+  },
+  "sidebar": {
+    "intro": "Snapshots des Datenspeichers, bereinigte Manifeste und Volume-Daten dieses Clusters, gespeichert von kbo."
+  },
+  "kinds": {
+    "BackupStorage": "Speicher",
+    "Backup": "Sicherungen",
+    "BackupSchedule": "Zeitpläne",
+    "Restore": "Wiederherstellungen"
+  },
+  "list": {
+    "title": {
+      "BackupStorage_one": "{{count}} Speicher",
+      "BackupStorage_other": "{{count}} Speicher",
+      "Backup_one": "{{count}} Sicherung",
+      "Backup_other": "{{count}} Sicherungen",
+      "BackupSchedule_one": "{{count}} Zeitplan",
+      "BackupSchedule_other": "{{count}} Zeitpläne",
+      "Restore_one": "{{count}} Wiederherstellung",
+      "Restore_other": "{{count}} Wiederherstellungen"
+    },
+    "empty": {
+      "BackupStorage": "Noch kein Speicher",
+      "Backup": "Noch keine Sicherung",
+      "BackupSchedule": "Noch kein Zeitplan",
+      "Restore": "Noch keine Wiederherstellung"
+    },
+    "emptyHint": "Legen Sie eines mit einem Manifest an; die Dokumentation von kbo enthält Beispiele.",
+    "loading": "Wird geladen…",
+    "failed": "Die Liste konnte nicht geladen werden",
+    "refresh": "Aktualisieren"
+  },
+  "notInstalled": {
+    "title": "kbo ist in diesem Cluster nicht installiert",
+    "hint": "Der Cluster stellt die API kbo.kubebench.io nicht bereit. Installieren Sie kbo mit dem Helm-Chart oder dem Manifest."
+  },
+  "columns": {
+    "name": "Name",
+    "type": "Typ",
+    "target": "Ziel",
+    "phase": "Phase",
+    "backups": "Sicherungen",
+    "message": "Meldung",
+    "storage": "Speicher",
+    "size": "Größe",
+    "etcd": "Datenspeicher",
+    "manifests": "Manifeste",
+    "volumes": "Volumes",
+    "started": "Gestartet",
+    "created": "Erstellt",
+    "schedule": "Zeitplan",
+    "suspended": "Angehalten",
+    "lastBackup": "Letzte Sicherung",
+    "next": "Nächster Lauf",
+    "backup": "Sicherung"
+  },
+  "actions": {
+    "backupNow": "Jetzt sichern",
+    "restore": "Wiederherstellen",
+    "delete": "Löschen",
+    "suspend": "Anhalten",
+    "resume": "Fortsetzen",
+    "noWrite": "Sie dürfen in diesem Cluster keine Objekte ändern",
+    "notReady": "Der Speicher ist nicht bereit",
+    "notRestorable": "Nur eine abgeschlossene Sicherung kann wiederhergestellt werden"
+  },
+  "confirm": {
+    "backupTitle": "Jetzt sichern",
+    "backupMessage": "Den ganzen Cluster in den Speicher {{storage}} sichern?",
+    "restoreTitle": "Wiederherstellen",
+    "restoreMessage": "Alle Namespaces der Sicherung {{backup}} in diesem Cluster wiederherstellen? Vorhandene Objekte bleiben unverändert. Um nur einige Namespaces wiederherzustellen, legen Sie die Restore als Manifest an.",
+    "deleteTitle": "Löschen",
+    "deleteBackup": "Die Sicherung {{backup}} löschen? Ihre Daten werden auch aus dem Speicher gelöscht, außer ihre deletionPolicy ist Retain.",
+    "deleteRestore": "Die Restore {{restore}} löschen? Was sie wiederhergestellt hat, bleibt im Cluster.",
+    "suspendTitle": "Zeitplan anhalten",
+    "suspendMessage": "Den Zeitplan {{schedule}} anhalten? Laufende Sicherungen werden fortgesetzt.",
+    "resumeTitle": "Zeitplan fortsetzen",
+    "resumeMessage": "Den Zeitplan {{schedule}} fortsetzen?"
+  },
+  "done": "Erledigt",
+  "yes": "Ja",
+  "no": "Nein"
+}

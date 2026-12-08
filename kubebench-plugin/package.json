@@ -1,0 +1,17 @@
+{
+  "name": "kbo-kubebench-plugin",
+  "private": true,
+  "version": "0.1.0",
+  "description": "KubeBench plugin for kbo: storages, backups, schedules and restores of the active cluster.",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.17",
+    "typescript": "~6.0.2",
+    "vite": "^8.2.0"
+  }
+}

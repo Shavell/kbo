@@ -1,0 +1,8 @@
+{
+  "id": "kbo",
+  "name": "kbo",
+  "version": "0.1.0",
+  "description": "Backups of the cluster with kbo: storages, backups, schedules and restores.",
+  "category": "storage",
+  "entry": "index.js"
+}
