@@ -45,9 +45,9 @@ The image runs on linux/amd64 and linux/arm64.
 ```bash
 kubectl create namespace kbo-system
 kubectl label namespace kbo-system pod-security.kubernetes.io/enforce=privileged
-helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.2.0 --namespace kbo-system
+helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.3.0 --namespace kbo-system
 # or the chart attached to the release / in this repository:
-helm install kbo ./kbo-0.2.0.tgz --namespace kbo-system
+helm install kbo ./kbo-0.3.0.tgz --namespace kbo-system
 helm install kbo charts/kbo --namespace kbo-system
 
 kubectl -n kbo-system rollout status deploy/kbo
@@ -62,7 +62,7 @@ in [charts/kbo/README.md](../charts/kbo/README.md).
 ### Plain manifests
 
 ```bash
-kubectl apply -f https://github.com/Shavell/kbo/releases/download/v0.2.0/kbo.yaml
+kubectl apply -f https://github.com/Shavell/kbo/releases/download/v0.3.0/kbo.yaml
 kubectl -n kbo-system rollout status deploy/kbo
 ```
 
