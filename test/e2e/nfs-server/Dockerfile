@@ -1,6 +1,6 @@
 # NFS test server of the end-to-end tests: the kernel NFS server in a container.
 # It needs --privileged and loads the nfsd module of the host kernel.
-FROM alpine:3.23
+FROM alpine:3.25
 RUN apk add --no-cache nfs-utils rpcbind tini
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod 0755 /entrypoint.sh
