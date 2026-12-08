@@ -282,7 +282,7 @@ func (c *chunkWriter) finish() error {
 func (c *chunkWriter) abort() {
 	if c.pw != nil {
 		c.pw.CloseWithError(context.Canceled)
-		<-c.result
+		<-c.result //nolint:errcheck // the aborted Put can only report that it was aborted
 		c.pw, c.result = nil, nil
 	}
 	if c.err == nil {
@@ -306,7 +306,7 @@ func ReadDescriptor(ctx context.Context, s store.Store, prefix string) (layout.A
 		return a, fmt.Errorf("%w: descriptor of %s is larger than %d bytes", ErrCorrupt, prefix, maxDescriptorSize)
 	}
 	if err := json.Unmarshal(data, &a); err != nil {
-		return a, fmt.Errorf("%w: descriptor of %s: %v", ErrCorrupt, prefix, err)
+		return a, fmt.Errorf("%w: descriptor of %s: %w", ErrCorrupt, prefix, err)
 	}
 	if a.FormatVersion < 1 {
 		return a, fmt.Errorf("%w: descriptor of %s has no format version", ErrCorrupt, prefix)
@@ -361,9 +361,9 @@ func (r *reader) Read(p []byte) (int, error) {
 	switch {
 	case err == nil:
 		return n, nil
-	case err != io.EOF:
+	case !errors.Is(err, io.EOF):
 		if !errors.Is(err, ErrCorrupt) && !isStoreError(err) {
-			err = fmt.Errorf("%w: %v", ErrCorrupt, err)
+			err = fmt.Errorf("%w: %w", ErrCorrupt, err)
 		}
 	case r.n != r.want.Bytes:
 		err = fmt.Errorf("%w: the data has %d bytes, the descriptor says %d", ErrCorrupt, r.n, r.want.Bytes)

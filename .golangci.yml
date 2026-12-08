@@ -1,0 +1,88 @@
+# golangci-lint v2 configuration (https://golangci-lint.run/docs/configuration/file/).
+# Run with `make lint`; the version is pinned in the Makefile.
+version: "2"
+
+run:
+  timeout: 5m
+  # Fail instead of editing go.mod when it is out of date.
+  modules-download-mode: readonly
+
+linters:
+  # standard = errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    - bodyclose
+    - copyloopvar
+    - errorlint
+    - gocritic
+    - gosec
+    - loggercheck
+    - misspell
+    - modernize
+    - nilerr
+    - nolintlint
+    - revive
+    - unconvert
+    - unparam
+    - usestdlibvars
+    - usetesting
+  settings:
+    gosec:
+      excludes:
+        - G104 # unhandled errors: errcheck reports them, with exclusions that fit
+        - G115 # integer conversions: the values are bounded where they are converted
+        - G101 # "credentials": names of environment variables and Secret keys
+        - G704 # request URLs come from the operator's own configuration
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+        - shadow
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    loggercheck:
+      # logr: keys and values in pairs, constant keys.
+      logr: true
+      klog: false
+      slog: false
+      zap: false
+      kitlog: false
+  exclusions:
+    # Files with a "Code generated ... DO NOT EDIT." header are skipped.
+    generated: strict
+    presets:
+      - std-error-handling
+      - common-false-positives
+    rules:
+      - path: _test\.go
+        linters:
+          - gosec
+          - unparam
+          - errcheck
+      # Comments of constants read "Name: meaning", the style of the API.
+      - linters: [revive]
+        text: "exported: comment on exported const"
+      - linters: [revive]
+        path: _test\.go
+        text: unused-parameter
+      # Stat_t field types differ between architectures; the conversions
+      # are needed on some of them.
+      - linters: [unconvert]
+        path: internal/agent/volume/
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/Shavell/kbo
+  exclusions:
+    generated: strict
+
+issues:
+  # Report everything, not the first 50 per linter and 3 per text.
+  max-issues-per-linter: 0
+  max-same-issues: 0

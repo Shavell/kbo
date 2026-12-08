@@ -1,0 +1,101 @@
+# kbo build entry points. `make` (or `make help`) lists the targets.
+#
+# Build metadata comes from git: VERSION from scripts/version.sh, COMMIT and
+# DATE from the checked-out commit. Override any of them on the command line,
+# e.g. `make build VERSION=0.1.0`.
+
+SHELL := bash
+.SHELLFLAGS := -Eeuo pipefail -c
+.DEFAULT_GOAL := help
+.DELETE_ON_ERROR:
+MAKEFLAGS += --no-builtin-rules
+
+VERSION ?= $(shell scripts/version.sh)
+COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
+# Commit time rather than wall-clock time keeps builds reproducible.
+DATE    ?= $(shell TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)
+override VERSION := $(patsubst v%,%,$(VERSION))
+COMMIT := $(COMMIT)
+DATE   := $(DATE)
+
+IMAGE ?= ghcr.io/shavell/kbo
+BIN   := bin/kbo
+PKG   := github.com/Shavell/kbo/internal/version
+LDFLAGS := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT) -X $(PKG).Date=$(DATE)
+
+# Tools, pinned; run with `go run` so nothing is installed globally.
+CONTROLLER_GEN := go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
+GOLANGCI_LINT  := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+GOVULNCHECK    := go run golang.org/x/vuln/cmd/govulncheck@v1.10.0
+
+SHELL_SCRIPTS := $(wildcard scripts/*.sh test/e2e/*.sh test/e2e/nfs-server/*.sh)
+
+.PHONY: help version generate build test test-race fuzz lint vuln chart-lint manifests image e2e clean
+
+##@ General
+
+help: ## Show this help
+	@awk 'BEGIN { FS = ":.*## " } \
+	  /^##@/ { printf "\n%s\n", substr($$0, 5) } \
+	  /^[a-z0-9-]+:.*## / { printf "  %-14s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+	@echo
+
+version: ## Print the build version
+	@echo '$(VERSION)'
+
+##@ Build
+
+generate: ## Regenerate deepcopy code, CRDs and the chart's copy of them
+	$(CONTROLLER_GEN) object paths=./api/...
+	$(CONTROLLER_GEN) crd paths=./api/... output:crd:dir=config/crd
+	find charts/kbo/files/crds -name '*.yaml' -delete
+	cp config/crd/*.yaml charts/kbo/files/crds/
+
+build: ## Build bin/kbo
+	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN) ./cmd/kbo
+
+image: ## Build the container image for the local platform
+	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg DATE=$(DATE) \
+	  -t $(IMAGE):$(VERSION) .
+
+manifests: ## Render deploy/kubernetes/kbo.yaml from the chart
+	scripts/render-manifests.sh
+
+##@ Quality
+
+test: ## Run the Go tests
+	go test ./...
+
+test-race: ## Run the Go tests with the race detector
+	go test -race ./...
+
+fuzz: ## Run every fuzz target for 30 s (FUZZTIME=…)
+	@for pkg in $$(go list ./...); do \
+	  for f in $$(go test -list '^Fuzz' $$pkg | grep '^Fuzz' || true); do \
+	    echo "== $$pkg $$f"; go test -run='^$$' -fuzz="^$$f$$" -fuzztime=$${FUZZTIME:-30s} $$pkg; \
+	  done; \
+	done
+
+lint: ## gofmt, go vet, golangci-lint, shellcheck
+	test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }
+	go vet ./...
+	$(GOLANGCI_LINT) run
+	shellcheck $(SHELL_SCRIPTS)
+
+vuln: ## Check the dependencies for known vulnerabilities
+	$(GOVULNCHECK) ./...
+
+chart-lint: ## Lint and render the chart with every values file in charts/kbo/ci
+	helm lint charts/kbo
+	@for f in charts/kbo/ci/*.yaml; do \
+	  echo "== $$f"; helm lint charts/kbo -f $$f >/dev/null; \
+	  helm template kbo charts/kbo -n kbo-system --kube-version 1.35.0 -f $$f >/dev/null; \
+	done
+	scripts/render-manifests.sh --check
+
+e2e: ## Run the end-to-end test on k3d (needs docker, k3d, kubectl, helm)
+	test/e2e/run.sh
+
+clean: ## Remove build outputs
+	go clean -cache -testcache >/dev/null 2>&1 || true
+	find bin dist build -mindepth 1 -delete 2>/dev/null || true

@@ -84,7 +84,7 @@ func readArchive(t testing.TB, s store.Store) []archived {
 	tr := tar.NewReader(r)
 	for {
 		hdr, err := tr.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

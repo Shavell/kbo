@@ -1,0 +1,26 @@
+# Build and release outputs (Makefile, GoReleaser)
+/bin/
+/dist/
+/build/
+
+# Test output
+*.out
+*.test
+coverage.*
+
+# Local state and credentials
+.env
+.env.*
+kubeconfig*
+*.kubeconfig
+
+# The KubeBench plugin's dependencies and build output
+kubebench-plugin/node_modules/
+kubebench-plugin/dist/
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.sw?

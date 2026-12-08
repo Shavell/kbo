@@ -162,16 +162,16 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) string {
 	switch p {
 	case PathHealthz:
 		w.WriteHeader(http.StatusOK)
-		io.WriteString(w, "ok\n")
+		_, _ = io.WriteString(w, "ok\n")
 		return ""
 	case PathReadyz:
 		// No details here: this endpoint needs no token.
 		if s.Status().Ready {
 			w.WriteHeader(http.StatusOK)
-			io.WriteString(w, "ready\n")
+			_, _ = io.WriteString(w, "ready\n")
 		} else {
 			w.WriteHeader(http.StatusServiceUnavailable)
-			io.WriteString(w, "not ready\n")
+			_, _ = io.WriteString(w, "not ready\n")
 		}
 		return ""
 	}
@@ -183,11 +183,12 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) string {
 	}
 	switch {
 	case p == PathStatus:
-		if r.Method != http.MethodGet {
+		switch {
+		case r.Method != http.MethodGet:
 			methodNotAllowed(w, http.MethodGet)
-		} else if claims.Access != AccessAdmin || claims.Prefix != "" {
+		case claims.Access != AccessAdmin || claims.Prefix != "":
 			forbidden(w)
-		} else {
+		default:
 			writeJSON(w, http.StatusOK, s.Status())
 		}
 	case strings.HasPrefix(p, PathObjects):

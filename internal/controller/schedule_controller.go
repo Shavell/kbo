@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -79,7 +80,7 @@ func (r *ScheduleReconciler) run(ctx context.Context, schedule *kbov1.BackupSche
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, ReasonInvalidSchedule, err.Error()
 		meta.SetStatusCondition(&status.Conditions, ready)
 		status.NextScheduleTime = nil
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, nil //nolint:nilerr // reported in the Ready condition; retrying cannot fix the spec
 	}
 
 	backups, err := r.backupsOf(ctx, schedule.Name)
@@ -135,9 +136,7 @@ func (r *ScheduleReconciler) runAt(ctx context.Context, schedule *kbov1.BackupSc
 		return nil
 	}
 	labels := map[string]string{}
-	for k, v := range schedule.Spec.Template.Labels {
-		labels[k] = v
-	}
+	maps.Copy(labels, schedule.Spec.Template.Labels)
 	labels[kbov1.LabelSchedule] = schedule.Name
 	backup := &kbov1.Backup{
 		ObjectMeta: metav1.ObjectMeta{
@@ -177,7 +176,7 @@ func (r *ScheduleReconciler) backupsOf(ctx context.Context, schedule string) ([]
 
 // observe fills the status from the schedule's Backups (newest first).
 func (r *ScheduleReconciler) observe(status *kbov1.BackupScheduleStatus, backups []kbov1.Backup) {
-	status.Backups = int32(len(backups)) //nolint:gosec // bounded by retention
+	status.Backups = int32(len(backups))
 	status.Active = nil
 	status.LastBackup, status.LastBackupPhase = "", ""
 	for i := range backups {

@@ -52,7 +52,7 @@ func scanIndex(archive io.Reader) (layout.ManifestIndex, error) {
 	tr := tar.NewReader(archive)
 	for {
 		hdr, err := tr.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

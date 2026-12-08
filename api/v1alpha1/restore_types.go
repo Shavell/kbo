@@ -347,10 +347,10 @@ type RestoreList struct {
 }
 
 // ManifestsEnabled reports whether objects are restored.
-func (s *RestoreSpec) ManifestsEnabled() bool { return boolOr(s.Manifests.Enabled, true) }
+func (s *RestoreSpec) ManifestsEnabled() bool { return isTrue(s.Manifests.Enabled) }
 
 // VolumesEnabled reports whether volume data is restored.
-func (s *RestoreSpec) VolumesEnabled() bool { return boolOr(s.Volumes.Enabled, true) }
+func (s *RestoreSpec) VolumesEnabled() bool { return isTrue(s.Volumes.Enabled) }
 
 // TimeoutOrDefault returns the bound of the whole run.
 func (s *RestoreSpec) TimeoutOrDefault() time.Duration {

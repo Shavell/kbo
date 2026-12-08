@@ -97,7 +97,7 @@ func (c *Config) nfsVolume(storage *kbov1.BackupStorage) (*corev1.PersistentVolu
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: c.Namespace, Labels: labels},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      modes,
-			StorageClassName: ptr.To(""),
+			StorageClassName: new(""),
 			VolumeName:       name,
 			Resources:        corev1.VolumeResourceRequirements{Requests: capacity},
 		},
@@ -166,7 +166,7 @@ func (c *Config) gatewayDeployment(storage *kbov1.BackupStorage, configHash stri
 			return corev1.EnvVar{Name: env, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: s3.CredentialsSecretRef.Name},
 				Key:                  key,
-				Optional:             ptr.To(optional),
+				Optional:             new(optional),
 			}}}
 		}
 		env = append(env,
@@ -217,17 +217,17 @@ func (c *Config) gatewayDeployment(storage *kbov1.BackupStorage, configHash stri
 		}
 	}
 	pod := corev1.PodSpec{
-		AutomountServiceAccountToken:  ptr.To(false),
-		EnableServiceLinks:            ptr.To(false),
+		AutomountServiceAccountToken:  new(false),
+		EnableServiceLinks:            new(false),
 		TerminationGracePeriodSeconds: ptr.To[int64](60),
 		NodeSelector:                  spec.Gateway.NodeSelector,
 		Tolerations:                   spec.Gateway.Tolerations,
 		Volumes:                       volumes,
 		SecurityContext: &corev1.PodSecurityContext{
-			RunAsUser:           ptr.To(user),
-			RunAsGroup:          ptr.To(group),
-			RunAsNonRoot:        ptr.To(true),
-			FSGroup:             ptr.To(fsGroup),
+			RunAsUser:           new(user),
+			RunAsGroup:          new(group),
+			RunAsNonRoot:        new(true),
+			FSGroup:             new(fsGroup),
 			FSGroupChangePolicy: ptr.To(corev1.FSGroupChangeOnRootMismatch),
 			SeccompProfile:      &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 		},

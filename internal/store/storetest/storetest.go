@@ -69,7 +69,7 @@ func ctx(t *testing.T) context.Context {
 
 // random returns n deterministic pseudo-random bytes.
 func random(n int, seed uint64) []byte {
-	r := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+	r := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)) //nolint:gosec // reproducible test data
 	b := make([]byte, n)
 	for i := 0; i+8 <= n; i += 8 {
 		v := r.Uint64()
@@ -80,7 +80,7 @@ func random(n int, seed uint64) []byte {
 	return b
 }
 
-func put(t *testing.T, s store.Store, key string, data []byte) store.Object {
+func put(t *testing.T, s store.Store, key string, data []byte) {
 	t.Helper()
 	obj, err := s.Put(ctx(t), key, bytes.NewReader(data))
 	if err != nil {
@@ -89,7 +89,6 @@ func put(t *testing.T, s store.Store, key string, data []byte) store.Object {
 	if obj.Size != int64(len(data)) {
 		t.Fatalf("Put(%q) reported size %d, want %d", key, obj.Size, len(data))
 	}
-	return obj
 }
 
 func get(t *testing.T, s store.Store, key string) []byte {
@@ -385,9 +384,7 @@ func testConcurrent(t *testing.T, s store.Store) {
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)
 	for i := range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			key := fmt.Sprintf("backups/b1/volumes/ns/claim-%d/data.tar.zst.00000", i)
 			data := random(200<<10, uint64(100+i))
 			if _, err := s.Put(ctx(t), key, bytes.NewReader(data)); err != nil {
@@ -402,9 +399,9 @@ func testConcurrent(t *testing.T, s store.Store) {
 			got, err := io.ReadAll(r)
 			r.Close()
 			if err != nil || !bytes.Equal(got, data) {
-				errs <- fmt.Errorf("Get(%q) returned other data than was written (%v)", key, err)
+				errs <- fmt.Errorf("Get(%q) returned other data than was written (%w)", key, err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)

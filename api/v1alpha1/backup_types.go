@@ -537,13 +537,13 @@ type BackupList struct {
 }
 
 // EtcdEnabled reports whether the datastore snapshot is part of the backup.
-func (s *BackupSpec) EtcdEnabled() bool { return boolOr(s.Etcd.Enabled, true) }
+func (s *BackupSpec) EtcdEnabled() bool { return isTrue(s.Etcd.Enabled) }
 
 // ManifestsEnabled reports whether the manifest export is part of the backup.
-func (s *BackupSpec) ManifestsEnabled() bool { return boolOr(s.Manifests.Enabled, true) }
+func (s *BackupSpec) ManifestsEnabled() bool { return isTrue(s.Manifests.Enabled) }
 
 // VolumesEnabled reports whether volume data is part of the backup.
-func (s *BackupSpec) VolumesEnabled() bool { return boolOr(s.Volumes.Enabled, true) }
+func (s *BackupSpec) VolumesEnabled() bool { return isTrue(s.Volumes.Enabled) }
 
 // TimeoutOrDefault returns the bound of the whole run.
 func (s *BackupSpec) TimeoutOrDefault() time.Duration {
@@ -560,11 +560,11 @@ func (s *EtcdBackupSpec) DistributionOrDefault() EtcdDistribution {
 
 // IncludesClusterResources reports whether cluster-scoped objects are exported.
 func (s *ManifestsBackupSpec) IncludesClusterResources() bool {
-	return boolOr(s.IncludeClusterResources, true)
+	return isTrue(s.IncludeClusterResources)
 }
 
 // Clean reports whether exported objects are cleaned.
-func (s *ManifestCleanupSpec) Clean() bool { return boolOr(s.Enabled, true) }
+func (s *ManifestCleanupSpec) Clean() bool { return isTrue(s.Enabled) }
 
 // ParallelismOrDefault returns the number of volumes copied at once.
 func (s *VolumesBackupSpec) ParallelismOrDefault() int {

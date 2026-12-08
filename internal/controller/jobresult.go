@@ -59,7 +59,7 @@ func readJob(ctx context.Context, reader client.Reader, job *batchv1.Job, now ti
 			result, err := agent.ParseResult(terminationMessage(&pods.Items[i]))
 			if err != nil {
 				out.Failure = "the agent finished without reporting a result"
-				return out, nil
+				return out, nil //nolint:nilerr // a missing result is the Job's outcome, not an error of the reconcile
 			}
 			out.Result, out.Node = result, pods.Items[i].Spec.NodeName
 			if !result.OK {

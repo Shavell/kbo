@@ -101,7 +101,7 @@ func TestWrapLeavesOtherErrorsAlone(t *testing.T) {
 		}
 	}
 	plain := errors.New("the source stream failed")
-	if got := wrap(plain, "backups"); got != plain {
+	if got := wrap(plain, "backups"); !errors.Is(got, plain) {
 		t.Errorf("wrap of an unrelated error = %v, want it unchanged", got)
 	}
 	bad := minio.ErrorResponse{Code: "InvalidArgument", StatusCode: http.StatusBadRequest}

@@ -1,0 +1,37 @@
+# Every optional part: a ServiceMonitor, pull secrets, a chunk size, custom
+# resources for gateways and agents, scheduling constraints and extras.
+imagePullSecrets:
+  - name: registry
+  - name: mirror
+config:
+  logLevel: debug
+  logFormat: console
+  chunkSize: 268435456
+gateway:
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 2Gi}
+agents:
+  resources:
+    requests: {cpu: 200m, memory: 256Mi}
+    limits: {memory: 4Gi}
+rbac:
+  restore: false
+serviceMonitor:
+  enabled: true
+  labels: {release: monitoring}
+  interval: 30s
+extraEnv:
+  - name: HTTPS_PROXY
+    value: http://proxy.example.com:3128
+podAnnotations:
+  example.com/team: platform
+podLabels:
+  team: platform
+priorityClassName: system-cluster-critical
+nodeSelector:
+  kubernetes.io/os: linux
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule

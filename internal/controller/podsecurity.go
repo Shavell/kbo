@@ -45,9 +45,9 @@ func volumeIdentity(requested kbov1.VolumeRunAs, enforce string, consumer *corev
 	return agentIdentity{
 		RunAs: RunAsWorkload,
 		Pod: &corev1.PodSecurityContext{
-			RunAsUser:          ptr.To(ids.User),
-			RunAsGroup:         ptr.To(ids.Group),
-			RunAsNonRoot:       ptr.To(ids.User != 0),
+			RunAsUser:          new(ids.User),
+			RunAsGroup:         new(ids.Group),
+			RunAsNonRoot:       new(ids.User != 0),
 			SupplementalGroups: ids.Groups,
 			SELinuxOptions:     ids.SELinux,
 			SeccompProfile:     &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
@@ -79,7 +79,7 @@ func rootIdentity(restore bool) agentIdentity {
 		Pod: &corev1.PodSecurityContext{
 			RunAsUser:      ptr.To[int64](0),
 			RunAsGroup:     ptr.To[int64](0),
-			RunAsNonRoot:   ptr.To(false),
+			RunAsNonRoot:   new(false),
 			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 		},
 		Container: container,
@@ -90,8 +90,8 @@ func rootIdentity(restore bool) agentIdentity {
 // starts from; it meets the restricted Pod Security level.
 func restrictedContainer() *corev1.SecurityContext {
 	return &corev1.SecurityContext{
-		AllowPrivilegeEscalation: ptr.To(false),
-		ReadOnlyRootFilesystem:   ptr.To(true),
+		AllowPrivilegeEscalation: new(false),
+		ReadOnlyRootFilesystem:   new(true),
 		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 	}
 }
@@ -100,9 +100,9 @@ func restrictedContainer() *corev1.SecurityContext {
 // particular identity.
 func restrictedPod() *corev1.PodSecurityContext {
 	return &corev1.PodSecurityContext{
-		RunAsUser:      ptr.To(nonRootID),
-		RunAsGroup:     ptr.To(nonRootID),
-		RunAsNonRoot:   ptr.To(true),
+		RunAsUser:      new(nonRootID),
+		RunAsGroup:     new(nonRootID),
+		RunAsNonRoot:   new(true),
 		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
 }

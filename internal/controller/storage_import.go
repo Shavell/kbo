@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 
 	corev1 "k8s.io/api/core/v1"
@@ -66,7 +67,7 @@ func (r *StorageReconciler) importBackups(ctx context.Context, storage *kbov1.Ba
 		log.Info("imported backup", "backup", name)
 		r.Recorder.Eventf(storage, nil, corev1.EventTypeNormal, "Imported", "Import", "Imported backup %s", name)
 	}
-	storage.Status.Backups = int32(min(found, 1<<31-1)) //nolint:gosec // bounded
+	storage.Status.Backups = int32(min(found, 1<<31-1))
 	return nil
 }
 
@@ -85,9 +86,7 @@ func readIndex(ctx context.Context, s store.Store, name string) (*layout.Index, 
 // createImported creates the Backup object of an index and sets its status.
 func (r *StorageReconciler) createImported(ctx context.Context, storage *kbov1.BackupStorage, index *layout.Index) error {
 	labels := map[string]string{}
-	for k, v := range index.Backup.Labels {
-		labels[k] = v
-	}
+	maps.Copy(labels, index.Backup.Labels)
 	labels[kbov1.LabelImported] = "true"
 	backup := &kbov1.Backup{
 		ObjectMeta: metav1.ObjectMeta{

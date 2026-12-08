@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -464,11 +465,12 @@ func (r *BackupReconciler) open(ctx context.Context, storage string) (gatewayCli
 
 // joinMessages joins the failure messages of the parts.
 func joinMessages(messages []string) string {
-	out := messages[0]
+	var out strings.Builder
+	out.WriteString(messages[0])
 	for _, m := range messages[1:] {
-		out += "; " + m
+		out.WriteString("; " + m)
 	}
-	return out
+	return out.String()
 }
 
 // SetupWithManager registers the reconciler.

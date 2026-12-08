@@ -288,7 +288,7 @@ func transportError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	return fmt.Errorf("%w: gateway: %v", store.ErrUnavailable, err)
+	return fmt.Errorf("%w: gateway: %w", store.ErrUnavailable, err)
 }
 
 // responseError maps an error response to the store's errors. A HEAD

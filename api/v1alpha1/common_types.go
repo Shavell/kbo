@@ -140,12 +140,10 @@ type SecretKeyReference struct {
 	Key string `json:"key"`
 }
 
-// boolOr returns *p, or def when p is nil.
-func boolOr(p *bool, def bool) bool {
-	if p == nil {
-		return def
-	}
-	return *p
+// isTrue returns *p, or true when p is nil: every switch of the API is
+// on by default.
+func isTrue(p *bool) bool {
+	return p == nil || *p
 }
 
 // durationOr returns p.Duration, or def when p is nil.

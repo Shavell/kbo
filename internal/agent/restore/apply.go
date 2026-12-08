@@ -3,6 +3,7 @@ package restore
 import (
 	"archive/tar"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -34,7 +35,7 @@ func (r *runner) pass(ctx context.Context, b bucket) error {
 	tr := tar.NewReader(rc)
 	for {
 		hdr, err := tr.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

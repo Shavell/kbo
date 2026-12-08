@@ -101,7 +101,7 @@ func openStore(ctx context.Context, readOnly bool, log *slog.Logger) (store.Stor
 		}
 		cfg.InsecureSkipTLSVerify, _ = strconv.ParseBool(os.Getenv(controller.EnvS3SkipTLSVerify))
 		if caFile := os.Getenv(controller.EnvS3CAFile); caFile != "" {
-			bundle, err := os.ReadFile(caFile)
+			bundle, err := os.ReadFile(caFile) //nolint:gosec // a path the operator sets
 			if err != nil {
 				return nil, fmt.Errorf("S3 CA bundle: %w", err)
 			}
@@ -113,9 +113,10 @@ func openStore(ctx context.Context, readOnly bool, log *slog.Logger) (store.Stor
 		if err != nil {
 			return nil, err
 		}
+		// The prefix is a validated key: it stays below the root.
 		dir := filepath.Join(root, filepath.FromSlash(prefix))
 		if !readOnly {
-			if err := os.MkdirAll(dir, 0o750); err != nil {
+			if err := os.MkdirAll(dir, 0o750); err != nil { //nolint:gosec // dir is below the configured root
 				return nil, fmt.Errorf("storage directory: %w", err)
 			}
 		}

@@ -112,12 +112,12 @@ func (r *BackupReconciler) stepEtcd(ctx context.Context, backup *kbov1.Backup, a
 		// User 0: the datastore's key files are readable by root only. No
 		// capability is needed for that.
 		pod := &corev1.PodSecurityContext{
-			RunAsUser: ptr.To[int64](0), RunAsGroup: ptr.To[int64](0), RunAsNonRoot: ptr.To(false),
+			RunAsUser: ptr.To[int64](0), RunAsGroup: ptr.To[int64](0), RunAsNonRoot: new(false),
 			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 		}
 		if plan.Distribution == kbov1.EtcdExternal {
 			pod = restrictedPod()
-			pod.FSGroup = ptr.To(nonRootID) // to read the mounted Secret
+			pod.FSGroup = new(nonRootID) // to read the mounted Secret
 		}
 		tmp, tmpMount := tmpVolume("tmp", "/tmp")
 		job, err := cfg.buildJob(r.Scheme, agentJob{

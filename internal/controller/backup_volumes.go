@@ -90,7 +90,7 @@ func (r *BackupReconciler) planVolumes(ctx context.Context, backup *kbov1.Backup
 // countVolumes derives the totals and the phase of the volume part from
 // its items.
 func countVolumes(v *kbov1.VolumesBackupStatus) {
-	v.Total, v.Completed, v.Failed, v.Skipped, v.StoredBytes = int32(len(v.Items)), 0, 0, 0, 0 //nolint:gosec // a cluster's claims fit
+	v.Total, v.Completed, v.Failed, v.Skipped, v.StoredBytes = int32(len(v.Items)), 0, 0, 0, 0
 	active := 0
 	for i := range v.Items {
 		item := &v.Items[i]

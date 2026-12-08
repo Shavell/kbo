@@ -224,7 +224,7 @@ func (r *runner) run(ctx context.Context) (agent.Result, error) {
 // applyAll applies the planned objects group by group, in the order that
 // lets each object find what it depends on.
 func (r *runner) applyAll(ctx context.Context) error {
-	for b := bucket(0); b < bucketCount; b++ {
+	for b := range bucketCount {
 		if b == bucketNamespaces {
 			if err := r.createBareNamespaces(ctx); err != nil {
 				return err

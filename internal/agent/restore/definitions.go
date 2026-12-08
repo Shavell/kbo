@@ -58,7 +58,7 @@ func (r *runner) awaitEstablished(ctx context.Context, d definition) (bool, erro
 		obj, err := r.dyn.Resource(d.gvr).Get(ctx, d.name, metav1.GetOptions{})
 		if err != nil {
 			// Not readable yet or a passing failure; the timeout bounds it.
-			return false, nil
+			return false, nil //nolint:nilerr // a failed poll is retried until the timeout
 		}
 		return isEstablished(obj.Object), nil
 	})
@@ -95,7 +95,7 @@ func (r *runner) awaitServed(ctx context.Context, established []definition) erro
 		unavailable, err := r.resolver.refresh(ctx)
 		if err != nil {
 			lastErr = err
-			return false, nil
+			return false, nil //nolint:nilerr // kept in lastErr and retried until the timeout
 		}
 		lastErr = nil
 		r.warnUnavailable(unavailable)

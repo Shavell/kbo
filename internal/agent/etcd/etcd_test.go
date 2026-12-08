@@ -182,8 +182,8 @@ func (p *pki) serve(t *testing.T, m *member) string {
 	return "https://" + l.Addr().String()
 }
 
-func (p *pki) source(endpoints ...string) *EtcdSource {
-	return &EtcdSource{Endpoints: endpoints, CACert: p.caFile, Cert: p.certFile, Key: p.keyFile}
+func (p *pki) source(endpoints ...string) *Source {
+	return &Source{Endpoints: endpoints, CACert: p.caFile, Cert: p.certFile, Key: p.keyFile}
 }
 
 func newStore(t *testing.T) store.Store {
@@ -332,7 +332,7 @@ func TestEtcdClientCertificateProblemsAreReported(t *testing.T) {
 	p := newPKI(t)
 	other := newPKI(t)
 	endpoint := p.serve(t, &member{stream: snapshotStream(4)})
-	cases := map[string]*EtcdSource{
+	cases := map[string]*Source{
 		"a CA that did not sign the member's certificate": {Endpoints: []string{endpoint}, CACert: other.caFile, Cert: p.certFile, Key: p.keyFile},
 		"a client certificate of another CA":              {Endpoints: []string{endpoint}, CACert: p.caFile, Cert: other.certFile, Key: other.keyFile},
 		"no client certificate":                           {Endpoints: []string{endpoint}, CACert: p.caFile},
@@ -358,11 +358,11 @@ func TestBackupNeedsExactlyOneSource(t *testing.T) {
 	if _, err := Backup(testContext(t), s, prefix, Options{}); err == nil {
 		t.Error("Backup without a source succeeded")
 	}
-	both := Options{Etcd: &EtcdSource{Endpoints: []string{"http://127.0.0.1:1"}}, SQLite: &SQLiteSource{Path: "/x"}}
+	both := Options{Etcd: &Source{Endpoints: []string{"http://127.0.0.1:1"}}, SQLite: &SQLiteSource{Path: "/x"}}
 	if _, err := Backup(testContext(t), s, prefix, both); err == nil {
 		t.Error("Backup with two sources succeeded")
 	}
-	if _, err := Backup(testContext(t), s, prefix, Options{Etcd: &EtcdSource{}}); err == nil {
+	if _, err := Backup(testContext(t), s, prefix, Options{Etcd: &Source{}}); err == nil {
 		t.Error("Backup without an endpoint succeeded")
 	}
 }

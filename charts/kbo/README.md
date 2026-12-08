@@ -1,0 +1,81 @@
+# kbo Helm chart
+
+Installs kbo, the Kubernetes backup operator: the operator Deployment, the
+CustomResourceDefinitions of `kbo.kubebench.io` (BackupStorage, Backup,
+BackupSchedule, Restore), the RBAC of the operator and of its agents, and a
+metrics Service. The operator then runs a storage gateway for every
+BackupStorage and the agents of every backup and restore as Jobs.
+
+## Install
+
+```bash
+kubectl create namespace kbo-system
+# The datastore agent runs with host network and a hostPath on a
+# control-plane node; the namespace must admit it.
+kubectl label namespace kbo-system pod-security.kubernetes.io/enforce=privileged
+
+helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.1.0 --namespace kbo-system
+kubectl -n kbo-system rollout status deploy/kbo
+```
+
+Then describe where backups go and take the first backup:
+[docs/deployment.md](../../docs/deployment.md#first-backup).
+
+## Upgrade and uninstall
+
+`helm upgrade` updates the CRDs with the operator (they are templates of
+the chart, not files in `crds/`). `helm uninstall` keeps the CRDs by
+default (`crds.keep`), and with them every BackupStorage, Backup and
+Restore object; the data in the storages is never touched by an uninstall.
+Deleting the CRDs deletes those objects, and each Backup deletes its data
+when its `deletionPolicy` is `Delete` and the operator still runs.
+
+## Values
+
+| Key | Default | Description |
+|---|---|---|
+| `image.repository` | `ghcr.io/shavell/kbo` | Image of the operator, its gateways and its agents |
+| `image.tag` | the chart's `appVersion` | Image tag |
+| `image.digest` | `""` | `sha256:…`; pins the image and wins over the tag |
+| `image.pullPolicy` | `IfNotPresent` | Pull policy of every pod kbo runs |
+| `imagePullSecrets` | `[]` | Pull secrets of every pod kbo runs; volume agents run in the namespace of their claim, where a secret of the same name must exist |
+| `crds.create` | `true` | Render the CRDs; with `false`, apply `kbo-crds.yaml` of the release yourself |
+| `crds.keep` | `true` | Keep the CRDs on `helm uninstall` |
+| `replicaCount` | `1` | Operator replicas; one leads, the others wait |
+| `config.logLevel` | `info` | `debug`, `info` or `error` |
+| `config.logFormat` | `json` | `json` or `console` |
+| `config.chunkSize` | `0` | Size in bytes of the chunks backups are stored in; `0` means 1 GiB |
+| `gateway.resources` | requests 20m/64Mi, limit 1Gi | Resources of storage gateway pods; a BackupStorage can override them |
+| `agents.resources` | requests 50m/64Mi, limit 1Gi | Resources of agent pods; a Backup or Restore can override them for volumes |
+| `extraEnv` | `[]` | More environment of the operator container |
+| `serviceAccount.create` | `true` | Create the operator's ServiceAccount |
+| `serviceAccount.name` | the release fullname | Its name |
+| `serviceAccount.annotations` | `{}` | Its annotations |
+| `rbac.create` | `true` | Create the roles of the operator and the agents |
+| `rbac.restore` | `true` | Bind the restore agent to `cluster-admin`; without it a restore of manifests fails until you grant what it needs |
+| `metrics.enabled` | `true` | Serve Prometheus metrics on port 8080 with a Service |
+| `metrics.service.port` | `8080` | Port of the metrics Service |
+| `metrics.service.annotations` | `{}` | Annotations of the metrics Service |
+| `serviceMonitor.enabled` | `false` | Create a ServiceMonitor (needs its CRD and `metrics.enabled`) |
+| `serviceMonitor.labels` | `{}` | Labels the Prometheus instance selects ServiceMonitors by |
+| `serviceMonitor.interval` | `""` | Scrape interval; empty keeps the Prometheus default |
+| `podAnnotations`, `podLabels` | `{}` | Extra metadata of the operator pod |
+| `podSecurityContext`, `securityContext` | non-root 65532, read-only root, no capabilities | Security settings of the operator pod |
+| `resources` | requests 50m/128Mi, limit 512Mi | Resources of the operator |
+| `readinessProbe`, `livenessProbe` | enabled | Probe timing; `enabled: false` turns one off |
+| `priorityClassName`, `nodeSelector`, `tolerations`, `affinity` | empty | Scheduling of the operator pod |
+
+`values.schema.json` validates every value; unknown keys are refused.
+
+## What the chart grants
+
+| Account | Scope | Rights |
+|---|---|---|
+| operator | cluster | its own kinds; Jobs; read pods, claims, namespaces, nodes and events; create and delete PersistentVolumes (for NFS storages) |
+| operator | its namespace | Deployments, Services, Secrets, claims (the gateways), its lease |
+| manifest agent | cluster | `get` and `list` on every resource, Secrets included |
+| restore agent | cluster | `cluster-admin` (with `rbac.restore`) |
+
+Whoever may create a Backup can copy every Secret and volume of the cluster
+to a storage they choose: grant the kbo kinds like `cluster-admin`
+([docs/security.md](../../docs/security.md)).

@@ -146,7 +146,7 @@ func agentEtcd(ctx context.Context, log *slog.Logger) (agent.Result, error) {
 	}
 	switch datastore := os.Getenv(controller.EnvDatastore); datastore {
 	case "etcd":
-		opts.Etcd = &etcd.EtcdSource{
+		opts.Etcd = &etcd.Source{
 			Endpoints: strings.Split(os.Getenv(controller.EnvEtcdEndpoints), ","),
 			CACert:    os.Getenv(controller.EnvEtcdCACert),
 			Cert:      os.Getenv(controller.EnvEtcdCert),

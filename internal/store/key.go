@@ -30,7 +30,7 @@ func ValidateKey(key string) error {
 	}
 	for seg := range strings.SplitSeq(key, "/") {
 		if err := validateSegment(seg); err != nil {
-			return fmt.Errorf("%w: %q: %v", ErrInvalidKey, key, err)
+			return fmt.Errorf("%w: %q: %w", ErrInvalidKey, key, err)
 		}
 	}
 	return nil

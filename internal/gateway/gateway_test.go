@@ -234,6 +234,7 @@ func TestPutWithAWrongChecksumStoresNothing(t *testing.T) {
 	f := newFixture(t, nil)
 	wrong := strings.Repeat("0", 64)
 	resp := f.rawPut("backups/b1/x", "the body", &wrong)
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("status = %d, want 422", resp.StatusCode)
 	}
@@ -245,6 +246,7 @@ func TestPutWithAWrongChecksumStoresNothing(t *testing.T) {
 func TestPutWithoutAChecksumStoresNothing(t *testing.T) {
 	f := newFixture(t, nil)
 	resp := f.rawPut("backups/b1/x", "the body", nil)
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", resp.StatusCode)
 	}

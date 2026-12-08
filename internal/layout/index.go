@@ -40,7 +40,7 @@ func ParseIndex(data []byte, name string) (*Index, error) {
 	}
 	var index Index
 	if err := json.Unmarshal(data, &index); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidIndex, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidIndex, err)
 	}
 	switch {
 	case index.FormatVersion < 1:

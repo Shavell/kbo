@@ -40,8 +40,8 @@ const (
 // long to give up on; tests shorten it.
 var statusTimeout = 15 * time.Second
 
-// EtcdSource says how to reach etcd.
-type EtcdSource struct {
+// Source says how to reach etcd.
+type Source struct {
 	// Endpoints of the members, for example "https://127.0.0.1:2379". The
 	// snapshot is taken from the first one that answers and is not a learner.
 	Endpoints []string
@@ -63,7 +63,7 @@ type SQLiteSource struct {
 
 // Options configure a datastore backup. Exactly one of Etcd and SQLite is set.
 type Options struct {
-	Etcd   *EtcdSource
+	Etcd   *Source
 	SQLite *SQLiteSource
 	// Distribution the agent runs for (K3s, RKE2, Kubeadm, External), for
 	// the descriptor.
@@ -191,7 +191,7 @@ func connect(ctx context.Context, endpoints []string, tlsConfig *tls.Config) (*c
 }
 
 // clientTLS builds the TLS configuration from the source's files.
-func clientTLS(src EtcdSource) (*tls.Config, error) {
+func clientTLS(src Source) (*tls.Config, error) {
 	if src.CACert == "" && src.Cert == "" && src.Key == "" {
 		return nil, nil
 	}

@@ -76,7 +76,7 @@ func runManager(args []string, stderr io.Writer) error {
 		return errors.New("--image (or KBO_IMAGE) is required")
 	}
 	cfg.ImagePullPolicy = corev1.PullPolicy(pullPolicy)
-	for _, name := range strings.Split(pullSecrets, ",") {
+	for name := range strings.SplitSeq(pullSecrets, ",") {
 		if name = strings.TrimSpace(name); name != "" {
 			cfg.ImagePullSecrets = append(cfg.ImagePullSecrets, name)
 		}

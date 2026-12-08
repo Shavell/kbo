@@ -143,7 +143,7 @@ func (r *restorer) file(elems []string, hdr *tar.Header, content io.Reader) erro
 	inPlace := false
 	defer func() {
 		if !inPlace {
-			parent.root.Remove(temp)
+			_ = parent.root.Remove(temp) // best effort: the temporary file may not exist
 		}
 	}()
 	switch hdr.Typeflag {

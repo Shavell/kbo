@@ -81,7 +81,7 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader) (store.Object,
 	defer func() {
 		if !committed {
 			f.Close()
-			s.root.Remove(temp)
+			_ = s.root.Remove(temp) // best effort: nothing to keep
 		}
 	}()
 
@@ -260,7 +260,7 @@ func (s *Store) SweepTemporary(ctx context.Context, olderThan time.Duration) (in
 		}
 		info, err := d.Info()
 		if err != nil || info.ModTime().After(cutoff) {
-			return nil
+			return nil //nolint:nilerr // a file that vanished or is fresh is simply not swept
 		}
 		if s.root.Remove(p) == nil {
 			removed++
@@ -288,7 +288,7 @@ func (s *Store) syncDir(dir string) {
 	if err != nil {
 		return
 	}
-	d.Sync()
+	_ = d.Sync()
 	d.Close()
 }
 
@@ -340,12 +340,12 @@ func wrap(err error) error {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
 	case errors.Is(err, iofs.ErrNotExist):
-		return fmt.Errorf("%w: %v", store.ErrNotFound, err)
+		return fmt.Errorf("%w: %w", store.ErrNotFound, err)
 	case errors.Is(err, iofs.ErrPermission), errors.Is(err, syscall.EROFS):
-		return fmt.Errorf("%w: %v", store.ErrUnauthorized, err)
+		return fmt.Errorf("%w: %w", store.ErrUnauthorized, err)
 	case errors.Is(err, syscall.ESTALE), errors.Is(err, syscall.EIO), errors.Is(err, syscall.ENOTCONN),
 		errors.Is(err, syscall.ETIMEDOUT), errors.Is(err, syscall.EHOSTDOWN), errors.Is(err, syscall.ENODEV):
-		return fmt.Errorf("%w: %v", store.ErrUnavailable, err)
+		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
 	}
 	return err
 }

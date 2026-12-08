@@ -4,6 +4,7 @@ package filter
 
 import (
 	"path"
+	"slices"
 	"strings"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
@@ -26,12 +27,7 @@ func Namespaces(f kbov1.NamespaceFilter) func(namespace string) bool {
 // not merely match it with a pattern. System namespaces are restored only
 // when they are named.
 func NamesNamespace(f kbov1.NamespaceFilter, namespace string) bool {
-	for _, entry := range f.IncludedNamespaces {
-		if entry == namespace {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(f.IncludedNamespaces, namespace)
 }
 
 func matchAny(patterns []string, name string) bool {

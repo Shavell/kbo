@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -58,9 +59,7 @@ type agentJob struct {
 // buildJob returns the Job for an agent.
 func (c *Config) buildJob(scheme *runtime.Scheme, spec agentJob) (*batchv1.Job, error) {
 	labels := commonLabels(spec.Role)
-	for k, v := range spec.Labels {
-		labels[k] = v
-	}
+	maps.Copy(labels, spec.Labels)
 	resources := c.AgentResources
 	if spec.Resources != nil {
 		resources = *spec.Resources
@@ -74,8 +73,8 @@ func (c *Config) buildJob(scheme *runtime.Scheme, spec agentJob) (*batchv1.Job, 
 	pod := corev1.PodSpec{
 		RestartPolicy:                 corev1.RestartPolicyNever,
 		ServiceAccountName:            spec.ServiceAccount,
-		AutomountServiceAccountToken:  ptr.To(spec.ServiceAccount != ""),
-		EnableServiceLinks:            ptr.To(false),
+		AutomountServiceAccountToken:  new(spec.ServiceAccount != ""),
+		EnableServiceLinks:            new(false),
 		TerminationGracePeriodSeconds: ptr.To[int64](30),
 		SecurityContext:               spec.Pod,
 		HostNetwork:                   spec.HostNetwork,
@@ -124,7 +123,7 @@ func (c *Config) buildJob(scheme *runtime.Scheme, spec agentJob) (*batchv1.Job, 
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            ptr.To[int32](jobBackoffLimit),
-			TTLSecondsAfterFinished: ptr.To(int32(jobTTL.Seconds())),
+			TTLSecondsAfterFinished: new(int32(jobTTL.Seconds())),
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: spec.Annotations},
 				Spec:       pod,
@@ -132,7 +131,7 @@ func (c *Config) buildJob(scheme *runtime.Scheme, spec agentJob) (*batchv1.Job, 
 		},
 	}
 	if spec.Deadline > 0 {
-		job.Spec.ActiveDeadlineSeconds = ptr.To(int64(max(spec.Deadline, time.Minute).Seconds()))
+		job.Spec.ActiveDeadlineSeconds = new(int64(max(spec.Deadline, time.Minute).Seconds()))
 	}
 	if err := controllerutil.SetControllerReference(spec.Owner, job, scheme); err != nil {
 		return nil, err

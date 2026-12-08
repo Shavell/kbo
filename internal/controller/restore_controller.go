@@ -235,11 +235,11 @@ func (r *RestoreReconciler) planVolumes(restore *kbov1.Restore, backup *kbov1.Ba
 		if target := restore.Spec.NamespaceMapping[v.Namespace]; target != "" && target != v.Namespace {
 			item.Namespace, item.SourceNamespace = target, v.Namespace
 		}
-		if key := item.Namespace + "/" + item.Name; seen[key] {
+		key := item.Namespace + "/" + item.Name
+		if seen[key] {
 			continue // two namespaces mapped onto one: the first claim of a name wins
-		} else {
-			seen[key] = true
 		}
+		seen[key] = true
 		items = append(items, item)
 	}
 	slices.SortFunc(items, func(a, b kbov1.VolumeRestoreStatus) int {
@@ -252,7 +252,7 @@ func (r *RestoreReconciler) planVolumes(restore *kbov1.Restore, backup *kbov1.Ba
 }
 
 func countRestoredVolumes(v *kbov1.VolumesRestoreStatus) {
-	v.Total, v.Completed, v.Failed, v.Skipped = int32(len(v.Items)), 0, 0, 0 //nolint:gosec // a cluster's claims fit
+	v.Total, v.Completed, v.Failed, v.Skipped = int32(len(v.Items)), 0, 0, 0
 	active := 0
 	for i := range v.Items {
 		switch v.Items[i].Phase {

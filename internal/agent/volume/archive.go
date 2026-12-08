@@ -239,7 +239,7 @@ func (a *archiver) content(f *os.File, hdr *tar.Header, rel string) (bool, error
 	// The first read comes before the header: a file that cannot be read
 	// at all is left out instead of being archived as zeros.
 	n, readErr := a.read(f, hdr.Size)
-	if n == 0 && readErr != nil && readErr != io.EOF {
+	if n == 0 && readErr != nil && !errors.Is(readErr, io.EOF) {
 		a.leftOut(rel, readErr)
 		return false, nil
 	}
@@ -267,7 +267,7 @@ func (a *archiver) content(f *os.File, hdr *tar.Header, rel string) (bool, error
 		if err := a.pad(remaining); err != nil {
 			return false, err
 		}
-		if readErr == io.EOF {
+		if errors.Is(readErr, io.EOF) {
 			a.warn.add(rel, "shrank by %d bytes while it was read; the archive holds zeros in their place", remaining)
 		} else {
 			a.warn.add(rel, "could not be read after %d bytes; the archive holds zeros for the remaining %d: %v",

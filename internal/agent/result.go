@@ -86,7 +86,8 @@ func (r Result) Write() error {
 	if path == "" {
 		path = DefaultTerminationLog
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	// The kubelet reads the file as another user.
+	if err := os.WriteFile(path, data, 0o644); err != nil { //nolint:gosec // see above
 		return fmt.Errorf("write result: %w", err)
 	}
 	return nil

@@ -231,7 +231,7 @@ type reader struct {
 
 func (r *reader) Read(p []byte) (int, error) {
 	n, err := r.obj.Read(p)
-	if err != nil && err != io.EOF {
+	if err != nil && !errors.Is(err, io.EOF) {
 		err = wrap(err, r.bucket)
 	}
 	return n, err
@@ -363,8 +363,7 @@ func wrap(err error, bucket string) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	var resp minio.ErrorResponse
-	if errors.As(err, &resp) {
+	if resp, ok := errors.AsType[minio.ErrorResponse](err); ok {
 		switch resp.Code {
 		case minio.NoSuchKey, "NotFound":
 			return fmt.Errorf("%w: %s", store.ErrNotFound, resp.Message)
@@ -378,16 +377,16 @@ func wrap(err error, bucket string) error {
 		}
 		switch resp.StatusCode {
 		case http.StatusNotFound:
-			return fmt.Errorf("%w: %s", store.ErrNotFound, err)
+			return fmt.Errorf("%w: %w", store.ErrNotFound, err)
 		case http.StatusUnauthorized, http.StatusForbidden:
-			return fmt.Errorf("%w: %s", store.ErrUnauthorized, err)
+			return fmt.Errorf("%w: %w", store.ErrUnauthorized, err)
 		}
 		return err
 	}
 	var netErr net.Error
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) || errors.As(err, &netErr) {
-		return fmt.Errorf("%w: %v", store.ErrUnavailable, err)
+		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
 	}
 	return err
 }
