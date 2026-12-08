@@ -1,0 +1,61 @@
+# The workload the end-to-end test backs up and restores: a Deployment
+# with a local-path volume that holds files of several owners and modes, a
+# symbolic link, a ConfigMap, a Secret and a Service. The data is written
+# only once, so a restored volume keeps the content of the backup.
+apiVersion: v1
+kind: Namespace
+metadata: {name: shop}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: data, namespace: shop}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings, namespace: shop}
+data: {greeting: hello}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: api-key, namespace: shop}
+stringData: {key: s3cr3t}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: shop, labels: {app: web}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+      containers:
+        - name: web
+          image: busybox:1.37
+          command:
+            - sh
+            - -c
+            - |
+              if [ ! -e /data/sub/blob.sha256 ]; then
+                mkdir -p /data/sub
+                echo 'order 1' > /data/orders.txt && chmod 600 /data/orders.txt
+                ln -sf orders.txt /data/latest
+                dd if=/dev/urandom of=/data/sub/blob.bin bs=1M count=20 2>/dev/null
+                sha256sum /data/sub/blob.bin > /data/sub/blob.sha256
+              fi
+              exec sleep infinity
+          volumeMounts: [{name: data, mountPath: /data}]
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: data}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec:
+  selector: {app: web}
+  ports: [{port: 80, targetPort: 8080}]
