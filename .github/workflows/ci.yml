@@ -59,6 +59,11 @@ jobs:
         run: go test -race -count=1 ./...
       - name: Build
         run: make build
+      - name: Cross-compile the release targets
+        run: |
+          for target in linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS="${target%/*}" GOARCH="${target#*/}" go build -o /dev/null ./cmd/kbo
+          done
 
   fuzz:
     name: fuzz

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-08
+
+### Fixed
+
+- The release builds the `kbo` binary for macOS again: the agents are
+  built for Linux only, and elsewhere the binary is the storage tool.
+- The end-to-end test gives the chart installation more time on slow
+  machines.
+
 ## [0.1.0] - 2026-12-08
 
 First public release.
@@ -121,5 +130,6 @@ First public release.
   that parses data from a storage or the network, and an end-to-end test
   on k3d with an S3-compatible server and a kernel NFS server (`make e2e`).
 
-[Unreleased]: https://github.com/Shavell/kbo/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Shavell/kbo/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/Shavell/kbo/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Shavell/kbo/releases/tag/v0.1.0
