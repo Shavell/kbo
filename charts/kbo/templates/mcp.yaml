@@ -1,0 +1,164 @@
+{{- if .Values.mcp.enabled }}
+{{- $name := printf "%s-mcp" (include "kbo.fullname" . | trunc 59 | trimSuffix "-") }}
+{{- $secret := .Values.mcp.existingSecret | default $name }}
+# The MCP server: kbo's tools for AI assistants over streamable HTTP at
+# /mcp, behind a bearer token. It only touches kbo's own kinds.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+rules:
+  - apiGroups: [kbo.kubebench.io]
+    resources: [backupstorages, backups, backupschedules, restores]
+    verbs: [get, list, watch]
+  {{- if .Values.mcp.allowWrite }}
+  - apiGroups: [kbo.kubebench.io]
+    resources: [backups, restores]
+    verbs: [create, delete]
+  - apiGroups: [kbo.kubebench.io]
+    resources: [backupschedules]
+    verbs: [patch]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+{{- if not .Values.mcp.existingSecret }}
+---
+# The bearer token clients send. Generated once and kept across upgrades.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+data:
+  {{- $existing := dig "data" "token" "" (lookup "v1" "Secret" .Release.Namespace $name | default dict) }}
+  {{- if $existing }}
+  token: {{ $existing }}
+  {{- else }}
+  token: {{ randAlphaNum 40 | b64enc }}
+  {{- end }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "kbo.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: mcp
+  template:
+    metadata:
+      labels:
+        {{- include "kbo.labels" . | nindent 8 }}
+        app.kubernetes.io/component: mcp
+    spec:
+      serviceAccountName: {{ $name }}
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: mcp
+          image: {{ include "kbo.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - mcp
+            - --listen=:8090
+            - --token-file=/etc/kbo/mcp/token
+            {{- if .Values.mcp.allowWrite }}
+            - --allow-write
+            {{- end }}
+          ports:
+            - name: mcp
+              containerPort: 8090
+              protocol: TCP
+          readinessProbe:
+            httpGet: {path: /healthz, port: mcp}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: mcp}
+            periodSeconds: 20
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          {{- with .Values.mcp.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: token
+              mountPath: /etc/kbo/mcp
+              readOnly: true
+      volumes:
+        - name: token
+          secret:
+            secretName: {{ $secret }}
+            items: [{key: token, path: token}]
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "kbo.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+  ports:
+    - name: mcp
+      port: {{ .Values.mcp.service.port }}
+      targetPort: mcp
+      protocol: TCP
+{{- end }}

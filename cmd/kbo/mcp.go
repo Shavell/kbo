@@ -1,0 +1,130 @@
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/clientcmd"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
+	"github.com/Shavell/kbo/internal/mcpserver"
+	"github.com/Shavell/kbo/internal/version"
+)
+
+const mcpUsage = `Usage: kbo mcp [flags]
+
+Serves kbo's tools over the Model Context Protocol, for AI assistants.
+By default on standard input and output, for a client that starts the
+command; with --listen over streamable HTTP at /mcp, which needs a bearer
+token (--token-file or $KBO_MCP_TOKEN).
+
+The tools only read kbo's objects unless --allow-write is given; then they
+can also take a backup, start a restore, suspend or resume a schedule and
+delete a backup. They act with the identity of the kubeconfig (or, in a
+pod, of its ServiceAccount).
+
+Flags:
+`
+
+// runMCP runs the MCP server until ctx ends or the client disconnects.
+func runMCP(ctx context.Context, args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet("kbo mcp", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, mcpUsage); fs.PrintDefaults() }
+	kubeconfig := fs.String("kubeconfig", "", "kubeconfig file (default: $KUBECONFIG, ~/.kube/config, or the pod's ServiceAccount)")
+	kubeContext := fs.String("context", "", "kubeconfig context (default: the current one)")
+	allowWrite := fs.Bool("allow-write", false, "add the tools that create, change or delete objects")
+	listen := fs.String("listen", "", "serve streamable HTTP on this address, e.g. :8090, instead of standard input and output")
+	tokenFile := fs.String("token-file", "", "file with the bearer token HTTP clients must send (default: $KBO_MCP_TOKEN)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		fs.Usage()
+		return errUsage
+	}
+
+	c, err := kboClient(*kubeconfig, *kubeContext)
+	if err != nil {
+		return err
+	}
+	server := mcpserver.New(mcpserver.Options{Client: c, AllowWrite: *allowWrite, Version: version.Version})
+	if *listen == "" {
+		return server.Run(ctx, &mcp.StdioTransport{})
+	}
+
+	token := os.Getenv("KBO_MCP_TOKEN")
+	if *tokenFile != "" {
+		data, err := os.ReadFile(*tokenFile)
+		if err != nil {
+			return fmt.Errorf("token file: %w", err)
+		}
+		token = strings.TrimSpace(string(data))
+	}
+	if len(token) < 16 {
+		return errors.New("serving over HTTP needs a bearer token of at least 16 characters (--token-file or $KBO_MCP_TOKEN)")
+	}
+	log := newLogger(stderr)
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", requireToken(token, mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)))
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
+	httpServer := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 15 * time.Second,
+		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn)}
+	log.Info("MCP server starts", "version", version.Version, "listen", *listen, "allowWrite", *allowWrite)
+
+	failed := make(chan error, 1)
+	go func() { failed <- httpServer.ListenAndServe() }()
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return httpServer.Shutdown(shutdown)
+}
+
+// requireToken lets a request through only with the bearer token.
+func requireToken(token string, next http.Handler) http.Handler {
+	want := []byte("Bearer " + token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "a valid bearer token is required", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// kboClient returns a client for kbo's kinds from a kubeconfig, or from the
+// pod's ServiceAccount when none is found.
+func kboClient(kubeconfig, kubeContext string) (client.Client, error) {
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	if kubeconfig != "" {
+		rules.ExplicitPath = kubeconfig
+	}
+	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules,
+		&clientcmd.ConfigOverrides{CurrentContext: kubeContext}).ClientConfig()
+	if err != nil {
+		return nil, fmt.Errorf("kubeconfig: %w", err)
+	}
+	cfg.UserAgent = "kbo-mcp/" + version.Version
+	scheme := runtime.NewScheme()
+	if err := kbov1.AddToScheme(scheme); err != nil {
+		return nil, err
+	}
+	return client.New(cfg, client.Options{Scheme: scheme})
+}

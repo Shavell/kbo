@@ -29,6 +29,7 @@ Commands:
   agent      run one agent: etcd, manifests, volume-backup, volume-restore
              or manifests-restore (configured through its environment)
   storage    list, show, verify or download backups straight from a storage
+  mcp        serve kbo's tools to AI assistants over the Model Context Protocol
   version    print the version
 
 Run "kbo <command> -h" for the flags of a command.
@@ -56,6 +57,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runAgent(ctx, args[1:], newLogger(stderr), stderr)
 	case "storage":
 		err = runStorage(ctx, args[1:], stdout, stderr)
+	case "mcp":
+		err = runMCP(ctx, args[1:], stderr)
 	case "version", "--version":
 		fmt.Fprintln(stdout, version.String())
 		return 0

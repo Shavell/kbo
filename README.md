@@ -196,6 +196,22 @@ back up now, restore, delete, suspend and resume, within the user's role.
 Every release attaches it as `kbo-kubebench-plugin-<version>.tar.gz`; see
 [kubebench-plugin/README.md](kubebench-plugin/README.md).
 
+## AI assistants (MCP)
+
+`kbo mcp` serves kbo's tools over the Model Context Protocol: an assistant
+lists storages, backups, schedules and restores and describes them, and,
+with `--allow-write`, takes a backup, starts a restore, suspends a
+schedule or deletes a backup. It runs on your machine over standard input
+and output with your kubeconfig, or in the cluster over HTTP behind a
+bearer token (`mcp.enabled=true` in the chart):
+
+```bash
+kbo mcp --context my-cluster                 # read only
+kbo mcp --context my-cluster --allow-write
+```
+
+Details: [docs/mcp.md](docs/mcp.md).
+
 ## Development
 
 Requirements: Go (the version in `go.mod`) and make. Optional: Docker,
@@ -225,6 +241,7 @@ test -z "$(gofmt -l .)" && go vet ./... && go test ./... && make lint chart-lint
 | [docs/deployment.md](docs/deployment.md) | Installing, storages, schedules, restores, disaster recovery, upgrades |
 | [docs/configuration.md](docs/configuration.md) | Every resource field, chart value, flag, annotation and label |
 | [docs/backup-contents.md](docs/backup-contents.md) | What a backup holds, what it leaves out and why |
+| [docs/mcp.md](docs/mcp.md) | The MCP server for AI assistants: tools, local and in-cluster setup |
 | [docs/security.md](docs/security.md) | Threat model, tokens, privileges, hardening checklist |
 | [docs/architecture.md](docs/architecture.md) | Packages, controllers, agents, gateway, storage format |
 | [docs/releasing.md](docs/releasing.md) | Versioning, cutting a release, verifying one |

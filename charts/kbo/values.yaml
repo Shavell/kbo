@@ -102,6 +102,27 @@ serviceMonitor:
   relabelings: []
   metricRelabelings: []
 
+# The MCP server: kbo's tools for AI assistants (list and describe
+# storages, backups, schedules and restores; with allowWrite also take a
+# backup, start a restore, suspend a schedule and delete a backup) over
+# streamable HTTP at http://<release>-mcp.<namespace>:8090/mcp, behind a
+# bearer token. For a local assistant, `kbo mcp` over standard input and
+# output needs none of this.
+mcp:
+  enabled: false
+  allowWrite: false
+  # Secret with the key "token". Empty: the chart generates one, kept
+  # across upgrades.
+  existingSecret: ""
+  service:
+    port: 8090
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
 podAnnotations: {}
 podLabels: {}
 

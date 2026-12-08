@@ -54,6 +54,7 @@ One binary, `kbo`, in one image (`ghcr.io/shavell/kbo`):
 | `kbo agent volume-backup` | Job in the namespace of the claim | archive one volume (§5.4) |
 | `kbo agent volume-restore` | Job in the namespace of the claim | fill one volume (§5.4) |
 | `kbo agent manifests-restore` | Job, operator namespace | apply manifests (§5.5) |
+| `kbo mcp` | on any machine, or a Deployment of the chart | kbo's tools for AI assistants over MCP ([docs/mcp.md](mcp.md)) |
 | `kbo storage …` | on any machine | list, verify and download backups straight from a storage, without a cluster (§7) |
 | `kbo version` | | print the version |
 

@@ -59,6 +59,11 @@ when its `deletionPolicy` is `Delete` and the operator still runs.
 | `serviceMonitor.enabled` | `false` | Create a ServiceMonitor (needs its CRD and `metrics.enabled`) |
 | `serviceMonitor.labels` | `{}` | Labels the Prometheus instance selects ServiceMonitors by |
 | `serviceMonitor.interval` | `""` | Scrape interval; empty keeps the Prometheus default |
+| `mcp.enabled` | `false` | Run the MCP server for AI assistants (`kbo mcp` over HTTP at `/mcp`, behind a bearer token) |
+| `mcp.allowWrite` | `false` | Add the tools that take backups, start restores, suspend schedules and delete backups |
+| `mcp.existingSecret` | `""` | Secret with the key `token`; empty generates one, kept across upgrades |
+| `mcp.service.port` | `8090` | Port of the MCP Service |
+| `mcp.resources` | requests 10m/32Mi, limit 128Mi | Resources of the MCP server |
 | `podAnnotations`, `podLabels` | `{}` | Extra metadata of the operator pod |
 | `podSecurityContext`, `securityContext` | non-root 65532, read-only root, no capabilities | Security settings of the operator pod |
 | `resources` | requests 50m/128Mi, limit 512Mi | Resources of the operator |
@@ -75,6 +80,7 @@ when its `deletionPolicy` is `Delete` and the operator still runs.
 | operator | its namespace | Deployments, Services, Secrets, claims (the gateways), its lease |
 | manifest agent | cluster | `get` and `list` on every resource, Secrets included |
 | restore agent | cluster | `cluster-admin` (with `rbac.restore`) |
+| MCP server | cluster | read kbo's kinds; with `mcp.allowWrite` also create and delete Backups and Restores and patch BackupSchedules |
 
 Whoever may create a Backup can copy every Secret and volume of the cluster
 to a storage they choose: grant the kbo kinds like `cluster-admin`

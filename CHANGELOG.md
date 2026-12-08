@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `kbo mcp`: kbo's tools for AI assistants over the Model Context
+  Protocol. They list and describe storages, backups, schedules and
+  restores, and with `--allow-write` take a backup, start a restore,
+  suspend or resume a schedule and delete a backup (with a confirmation).
+  Over standard input and output with a kubeconfig, or over streamable
+  HTTP behind a bearer token.
+- Chart: `mcp.enabled` runs the MCP server in the cluster with a
+  ServiceAccount limited to kbo's kinds, a generated token and a Service;
+  `mcp.allowWrite` adds the writing tools.
+
 ## [0.1.1] - 2026-12-08
 
 ### Fixed

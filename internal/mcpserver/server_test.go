@@ -1,0 +1,254 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
+)
+
+// connect starts the server on in-memory transports and returns a client
+// session and the fake cluster behind it.
+func connect(t *testing.T, allowWrite bool, objects ...client.Object) (*mcp.ClientSession, client.Client) {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := kbov1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	server := New(Options{Client: c, AllowWrite: allowWrite, Version: "test"})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	st, ct := mcp.NewInMemoryTransports()
+	if _, err := server.Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { session.Close() })
+	return session, c
+}
+
+// call calls a tool and decodes its structured result into out. It returns
+// the text of a tool error, "" on success.
+func call(t *testing.T, s *mcp.ClientSession, name string, args map[string]any, out any) string {
+	t.Helper()
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	if res.IsError {
+		var text []string
+		for _, c := range res.Content {
+			if tc, ok := c.(*mcp.TextContent); ok {
+				text = append(text, tc.Text)
+			}
+		}
+		return strings.Join(text, " ")
+	}
+	if out != nil {
+		data, err := json.Marshal(res.StructuredContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, out); err != nil {
+			t.Fatalf("%s: %v in %s", name, err, data)
+		}
+	}
+	return ""
+}
+
+func toolNames(t *testing.T, s *mcp.ClientSession) []string {
+	t.Helper()
+	res, err := s.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range res.Tools {
+		names = append(names, tool.Name)
+		if tool.Annotations == nil {
+			t.Errorf("tool %s has no annotations", tool.Name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func backup(name, storage string, phase kbov1.BackupPhase, created time.Time, labels map[string]string) *kbov1.Backup {
+	return &kbov1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels, CreationTimestamp: metav1.NewTime(created)},
+		Spec:       kbov1.BackupSpec{StorageRef: kbov1.StorageReference{Name: storage}},
+		Status:     kbov1.BackupStatus{Phase: phase, Size: "1.0 MiB", Path: "backups/" + name},
+	}
+}
+
+var (
+	t0      = time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)
+	storage = &kbov1.BackupStorage{
+		ObjectMeta: metav1.ObjectMeta{Name: "s3"},
+		Spec: kbov1.BackupStorageSpec{S3: &kbov1.S3StorageSpec{Endpoint: "http://s3:9000", Bucket: "kbo",
+			CredentialsSecretRef: kbov1.SecretReference{Name: "creds"}}},
+		Status: kbov1.BackupStorageStatus{Phase: kbov1.BackupStorageReady, Target: "s3://kbo", Backups: 2},
+	}
+)
+
+func TestReadOnlyServerOffersOnlyReadingTools(t *testing.T) {
+	s, _ := connect(t, false)
+	want := []string{"get_backup", "get_restore", "list_backups", "list_restores", "list_schedules", "list_storages"}
+	if got := toolNames(t, s); !slices.Equal(got, want) {
+		t.Fatalf("tools = %v, want %v", got, want)
+	}
+}
+
+func TestWritingServerAddsTheWritingTools(t *testing.T) {
+	s, _ := connect(t, true)
+	got := toolNames(t, s)
+	for _, name := range []string{"create_backup", "create_restore", "delete_backup", "set_schedule_suspended"} {
+		if !slices.Contains(got, name) {
+			t.Errorf("tool %s is missing from %v", name, got)
+		}
+	}
+}
+
+func TestListStoragesAndBackups(t *testing.T) {
+	s, _ := connect(t, false, storage,
+		backup("old", "s3", kbov1.BackupCompleted, t0, nil),
+		backup("new", "s3", kbov1.BackupFailed, t0.Add(time.Hour), map[string]string{kbov1.LabelSchedule: "nightly"}),
+		backup("other", "nfs", kbov1.BackupCompleted, t0.Add(2*time.Hour), nil),
+	)
+	var storages StorageList
+	if msg := call(t, s, "list_storages", nil, &storages); msg != "" {
+		t.Fatal(msg)
+	}
+	if len(storages.Storages) != 1 || storages.Storages[0].Type != "S3" || storages.Storages[0].Phase != "Ready" {
+		t.Fatalf("storages = %+v", storages)
+	}
+	var backups BackupList
+	call(t, s, "list_backups", map[string]any{"storage": "s3"}, &backups)
+	if backups.Total != 2 || backups.Backups[0].Name != "new" || backups.Backups[1].Name != "old" {
+		t.Fatalf("backups of s3 = %+v, want new then old", backups)
+	}
+	call(t, s, "list_backups", map[string]any{"schedule": "nightly"}, &backups)
+	if backups.Total != 1 || backups.Backups[0].Schedule != "nightly" {
+		t.Fatalf("backups of the schedule = %+v", backups)
+	}
+	call(t, s, "list_backups", map[string]any{"phase": "Completed", "limit": 1}, &backups)
+	if backups.Total != 2 || len(backups.Backups) != 1 || backups.Backups[0].Name != "other" {
+		t.Fatalf("limited completed backups = %+v", backups)
+	}
+}
+
+func TestGetBackupOfAMissingName(t *testing.T) {
+	s, _ := connect(t, false)
+	if msg := call(t, s, "get_backup", map[string]any{"name": "nope"}, nil); !strings.Contains(msg, `Backup "nope" does not exist`) {
+		t.Fatalf("error = %q", msg)
+	}
+}
+
+func TestCreateBackupOfSomeNamespaces(t *testing.T) {
+	s, c := connect(t, true, storage)
+	var created Created
+	if msg := call(t, s, "create_backup", map[string]any{"storage": "s3", "name": "shop", "namespaces": []string{"shop"}, "ttl": "24h"}, &created); msg != "" {
+		t.Fatal(msg)
+	}
+	var b kbov1.Backup
+	if err := c.Get(context.Background(), types.NamespacedName{Name: created.Name}, &b); err != nil {
+		t.Fatal(err)
+	}
+	if b.Spec.EtcdEnabled() {
+		t.Error("a backup of some namespaces includes the datastore of the whole cluster")
+	}
+	if !slices.Equal(b.Spec.Manifests.IncludedNamespaces, []string{"shop"}) || !slices.Equal(b.Spec.Volumes.IncludedNamespaces, []string{"shop"}) {
+		t.Errorf("namespaces = %v / %v", b.Spec.Manifests.IncludedNamespaces, b.Spec.Volumes.IncludedNamespaces)
+	}
+	if b.Spec.TTL == nil || b.Spec.TTL.Duration != 24*time.Hour {
+		t.Errorf("ttl = %v", b.Spec.TTL)
+	}
+}
+
+func TestCreateBackupRefusals(t *testing.T) {
+	readOnly := storage.DeepCopy()
+	readOnly.Name, readOnly.Spec.ReadOnly = "archive", true
+	s, _ := connect(t, true, storage, readOnly)
+	for name, args := range map[string]map[string]any{
+		"a missing storage":   {"storage": "nope"},
+		"a read-only storage": {"storage": "archive"},
+		"a bad ttl":           {"storage": "s3", "ttl": "forever"},
+	} {
+		if msg := call(t, s, "create_backup", args, nil); msg == "" {
+			t.Errorf("%s: create_backup succeeded", name)
+		}
+	}
+}
+
+func TestCreateRestore(t *testing.T) {
+	s, c := connect(t, true, backup("done", "s3", kbov1.BackupCompleted, t0, nil), backup("running", "s3", kbov1.BackupInProgress, t0, nil))
+	if msg := call(t, s, "create_restore", map[string]any{"backup": "running"}, nil); !strings.Contains(msg, "only a Completed") {
+		t.Fatalf("restore of a running backup: %q", msg)
+	}
+	var created Created
+	args := map[string]any{"backup": "done", "namespaces": []string{"shop"}, "namespaceMapping": map[string]string{"shop": "shop-copy"}, "existingResourcePolicy": "Update"}
+	if msg := call(t, s, "create_restore", args, &created); msg != "" {
+		t.Fatal(msg)
+	}
+	var r kbov1.Restore
+	if err := c.Get(context.Background(), types.NamespacedName{Name: created.Name}, &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Spec.NamespaceMapping["shop"] != "shop-copy" || r.Spec.Manifests.ExistingResourcePolicy != kbov1.ExistingResourceUpdate {
+		t.Fatalf("restore spec = %+v", r.Spec)
+	}
+	if !strings.HasPrefix(created.Name, "done-") {
+		t.Errorf("generated name %q does not start with the backup's name", created.Name)
+	}
+}
+
+func TestSuspendSchedule(t *testing.T) {
+	schedule := &kbov1.BackupSchedule{ObjectMeta: metav1.ObjectMeta{Name: "nightly"}, Spec: kbov1.BackupScheduleSpec{Schedule: "@daily"}}
+	s, c := connect(t, true, schedule)
+	var changed Changed
+	call(t, s, "set_schedule_suspended", map[string]any{"name": "nightly", "suspended": true}, &changed)
+	if !changed.Changed {
+		t.Fatal("suspending reported no change")
+	}
+	var got kbov1.BackupSchedule
+	if err := c.Get(context.Background(), types.NamespacedName{Name: "nightly"}, &got); err != nil || !got.Spec.Suspend {
+		t.Fatalf("schedule not suspended (%v)", err)
+	}
+	call(t, s, "set_schedule_suspended", map[string]any{"name": "nightly", "suspended": true}, &changed)
+	if changed.Changed {
+		t.Fatal("suspending twice reported a change")
+	}
+}
+
+func TestDeleteBackupNeedsConfirmation(t *testing.T) {
+	s, c := connect(t, true, backup("b1", "s3", kbov1.BackupCompleted, t0, nil))
+	if msg := call(t, s, "delete_backup", map[string]any{"name": "b1", "confirm": "yes"}, nil); !strings.Contains(msg, "confirm") {
+		t.Fatalf("deletion without the right confirmation: %q", msg)
+	}
+	var deleted Deleted
+	if msg := call(t, s, "delete_backup", map[string]any{"name": "b1", "confirm": "b1"}, &deleted); msg != "" {
+		t.Fatal(msg)
+	}
+	if !deleted.DataDeleted {
+		t.Error("the result does not say that the data goes too")
+	}
+	var b kbov1.Backup
+	if err := c.Get(context.Background(), types.NamespacedName{Name: "b1"}, &b); err == nil {
+		t.Fatal("the backup still exists")
+	}
+}
