@@ -1,0 +1,169 @@
+name: CI
+
+# Runs on pushes to main and on pull requests, except for changes that only
+# touch documentation. The job names are the required status checks of main:
+# rename them only together with the branch protection rule. Once a week the
+# vulnerability scan runs on its own, because new advisories appear without
+# any change here.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+  # Not filtered: these jobs are required checks, and a skipped workflow
+  # never reports them, which would block docs-only pull requests.
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "24"
+  HELM_VERSION: v3.22.2
+  KUBECONFORM_VERSION: v0.8.0
+  ACTIONLINT_VERSION: v1.7.12
+  GOVULNCHECK_VERSION: v1.10.0
+  K3D_VERSION: v5.9.0
+
+jobs:
+  go:
+    name: go
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Generated code is current
+        run: |
+          make generate
+          git diff --exit-code -- api config charts/kbo/files || {
+            echo "::error::generated files are stale; run make generate and commit the result"
+            exit 1
+          }
+      - name: Lint
+        run: make lint
+      - name: Test
+        run: go test -race -count=1 ./...
+      - name: Build
+        run: make build
+
+  fuzz:
+    name: fuzz
+    # Every fuzz target for 30 s, on main and once a week: long enough to
+    # find shallow bugs without slowing pull requests down.
+    if: github.event_name == 'push' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make fuzz FUZZTIME=30s
+
+  vulnerabilities:
+    name: vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...
+
+  chart:
+    name: chart
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Lint and render the chart; manifests are current
+        run: make chart-lint
+      - name: Validate the rendered objects
+        run: |
+          go install "github.com/yannh/kubeconform/cmd/kubeconform@${KUBECONFORM_VERSION}"
+          for f in charts/kbo/ci/*.yaml; do
+            helm template kbo charts/kbo -n kbo-system --kube-version 1.35.0 -f "$f" |
+              "$(go env GOPATH)/bin/kubeconform" -strict -summary -ignore-missing-schemas
+          done
+          "$(go env GOPATH)/bin/kubeconform" -strict -summary -ignore-missing-schemas deploy/kubernetes/kbo.yaml
+      - name: Lint workflows
+        run: |
+          go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"
+          "$(go env GOPATH)/bin/actionlint"
+
+  plugin:
+    name: plugin
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: kubebench-plugin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: kubebench-plugin/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Translations have the same keys
+        working-directory: kubebench-plugin/src/locales
+        run: |
+          keys() { jq -r '[paths(scalars) | map(tostring) | join(".")] | sort[]' "$1"; }
+          for f in tr.json de.json; do
+            diff <(keys en.json | sed -E 's/_(one|other)$//' | sort -u) <(keys "$f" | sed -E 's/_(one|other)$//' | sort -u) ||
+              { echo "::error::$f and en.json have different keys"; exit 1; }
+          done
+
+  e2e:
+    name: e2e
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install k3d
+        run: |
+          curl -fsSL -o k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+          sudo install -m 0755 k3d /usr/local/bin/k3d
+          # The NFS test server is the kernel's.
+          sudo modprobe nfsd
+      - name: End-to-end test
+        run: make e2e

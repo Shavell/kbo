@@ -1,0 +1,169 @@
+name: Release
+
+# Runs when a version tag vX.Y.Z is pushed (docs/releasing.md). It checks
+# that the tag matches the chart and the CHANGELOG, then publishes:
+#   - the image ghcr.io/shavell/kbo:<version> for linux/amd64 and linux/arm64,
+#     signed with cosign (keyless) and with build provenance;
+#   - the chart oci://ghcr.io/shavell/charts/kbo:<version>, signed;
+#   - a GitHub release with kbo.yaml, kbo-crds.yaml, the KubeBench plugin,
+#     the kbo binaries, SHA256SUMS and its signature, and the CHANGELOG
+#     section of the version as notes.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/shavell/kbo
+  CHART_REPO: oci://ghcr.io/shavell/charts
+  HELM_VERSION: v3.22.2
+  NODE_VERSION: "24"
+
+jobs:
+  release:
+    name: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # create the release
+      packages: write # push the image and the chart
+      id-token: write # keyless signing and provenance
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Version
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          chart="$(sed -n 's/^version: *//p' charts/kbo/Chart.yaml)"
+          app="$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}/\1/p' charts/kbo/Chart.yaml)"
+          plugin="$(jq -r .version kubebench-plugin/plugin.json)"
+          for v in "$chart" "$app" "$plugin"; do
+            [[ "$v" == "$version" ]] || { echo "::error::tag $GITHUB_REF_NAME, but the chart, app or plugin version is $v"; exit 1; }
+          done
+          grep -q "^## \[$version\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no section for $version"; exit 1; }
+          {
+            echo "version=$version"
+            echo "commit=$(git rev-parse --short HEAD)"
+            echo "date=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)"
+          } >>"$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Test
+        run: go test -count=1 ./...
+
+      - name: Image
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.version.outputs.version }}
+            ${{ env.IMAGE }}:latest
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+            COMMIT=${{ steps.version.outputs.commit }}
+            DATE=${{ steps.version.outputs.date }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Sign the image
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+
+      - name: Chart
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          helm package charts/kbo --destination dist
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm push "dist/kbo-${VERSION}.tgz" "$CHART_REPO" 2>&1 | tee dist/helm-push.log
+          digest="$(sed -n 's/^Digest: *//p' dist/helm-push.log)"
+          cosign sign --yes "${CHART_REPO#oci://}/kbo@${digest}"
+
+      - name: Release files
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          COMMIT: ${{ steps.version.outputs.commit }}
+          DATE: ${{ steps.version.outputs.date }}
+        run: |
+          scripts/render-manifests.sh --version "$VERSION" --output dist/kbo.yaml
+          cat config/crd/*.yaml >dist/kbo-crds.yaml
+          (cd kubebench-plugin && npm ci --no-audit --no-fund && npm run build)
+          tar -C kubebench-plugin/dist -czf "dist/kbo-kubebench-plugin-${VERSION}.tar.gz" index.js plugin.json
+          ldflags="-s -w -X github.com/Shavell/kbo/internal/version.Version=${VERSION} -X github.com/Shavell/kbo/internal/version.Commit=${COMMIT} -X github.com/Shavell/kbo/internal/version.Date=${DATE}"
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os="${target%/*}" arch="${target#*/}"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$ldflags" -o "dist/kbo" ./cmd/kbo
+            tar -C dist -czf "dist/kbo_${VERSION}_${os}_${arch}.tar.gz" kbo
+            rm dist/kbo
+          done
+          rm -f dist/helm-push.log
+          (cd dist && sha256sum -- * >SHA256SUMS)
+          cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+
+      - name: Release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v v="$VERSION" '
+            $0 ~ "^## \\[" v "\\]" { on = 1; next }
+            on && /^## \[/ { exit }
+            on && /^\[[^]]+\]: / { exit }
+            on { print }
+          ' CHANGELOG.md >dist/notes.md
+          cat >>dist/notes.md <<EOF
+
+          ## Install
+
+          \`\`\`bash
+          helm install kbo ${CHART_REPO}/kbo --version ${VERSION} --namespace kbo-system --create-namespace
+          # or
+          kubectl apply -f https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/kbo.yaml
+          \`\`\`
+
+          Image: \`${IMAGE}:${VERSION}\` (linux/amd64, linux/arm64), signed with cosign.
+          EOF
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "v${VERSION}" --notes-file dist/notes.md \
+            dist/*.yaml dist/*.tar.gz dist/*.tgz dist/SHA256SUMS dist/SHA256SUMS.sigstore.json
