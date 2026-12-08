@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Backup metrics: whether each storage is ready, backups by phase, the
+  time, size and run time of the newest completed backup per storage and
+  schedule, whether a schedule's last backup failed, its next run, and
+  restores by phase. They are computed from the objects at every scrape,
+  so they are right after the operator restarts.
+- Chart: `prometheusRule.enabled` adds alerts for a failed scheduled
+  backup, a schedule without a recent completed backup, a schedule that
+  never succeeded and a storage that is not ready, with unit tests.
+- The datastore restore procedures for k3s (SQLite, and embedded etcd
+  with `--cluster-reset`) run as an end-to-end test on k3d
+  (`make e2e-datastore`), in CI too.
+
+### Fixed
+
+- After the datastore is restored from a snapshot taken during a backup,
+  that Backup waits until its storage answers and then takes its
+  finished status from the stored index. Before, a storage that was not
+  ready yet made the run fail.
+- A failed run never deletes a backup directory that holds its own
+  finished index.
+- The install commands of the release notes label the namespace with the
+  Pod Security level the datastore agent needs.
+
 ## [0.2.0] - 2026-12-08
 
 ### Added

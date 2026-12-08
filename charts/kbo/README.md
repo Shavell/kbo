@@ -59,6 +59,8 @@ when its `deletionPolicy` is `Delete` and the operator still runs.
 | `serviceMonitor.enabled` | `false` | Create a ServiceMonitor (needs its CRD and `metrics.enabled`) |
 | `serviceMonitor.labels` | `{}` | Labels the Prometheus instance selects ServiceMonitors by |
 | `serviceMonitor.interval` | `""` | Scrape interval; empty keeps the Prometheus default |
+| `prometheusRule.enabled` | `false` | Create a PrometheusRule with kbo's alerts (needs its CRD and `metrics.enabled`) |
+| `prometheusRule.labels`, `severity`, `maxBackupAgeSeconds` | `{}`, `warning`, `93600` | Rule labels, alert severity, the age of the newest completed backup that alerts |
 | `mcp.enabled` | `false` | Run the MCP server for AI assistants (`kbo mcp` over HTTP at `/mcp`, behind a bearer token) |
 | `mcp.allowWrite` | `false` | Add the tools that take backups, start restores, suspend schedules and delete backups |
 | `mcp.existingSecret` | `""` | Secret with the key `token`; empty generates one, kept across upgrades |

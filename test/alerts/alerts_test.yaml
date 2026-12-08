@@ -1,0 +1,53 @@
+# Unit tests of the chart's alert rules (make alert-test): promtool runs
+# them against the rules rendered from charts/kbo/templates/prometheusrule.yaml.
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      # The newest completed backup of "nightly" finished at time 0.
+      - series: 'kbo_backup_last_success_timestamp_seconds{schedule="nightly",storage="s3"}'
+        values: '0x2000'
+      - series: 'kbo_schedule_suspended{schedule="nightly"}'
+        values: '0x2000'
+      # "paused" is suspended and never succeeded: no alert.
+      - series: 'kbo_schedule_suspended{schedule="paused"}'
+        values: '1x2000'
+      # "fresh" has run for 30 hours without a completed backup.
+      - series: 'kbo_schedule_suspended{schedule="fresh"}'
+        values: '0x2000'
+      - series: 'kbo_schedule_last_backup_failed{schedule="nightly"}'
+        values: '0x60 1x2000'
+      - series: 'kbo_storage_ready{storage="s3",type="S3"}'
+        values: '1x60 0x2000'
+    alert_rule_test:
+      - eval_time: 20h
+        alertname: KboBackupTooOld
+        exp_alerts: []
+      - eval_time: 30h
+        alertname: KboBackupTooOld
+        exp_alerts:
+          - exp_labels: {severity: warning, schedule: nightly}
+            exp_annotations:
+              summary: "Schedule nightly has no completed backup for 1d 6h 0m 0s"
+              description: "The newest completed backup of the schedule is older than 93600 seconds."
+      - eval_time: 90m
+        alertname: KboBackupFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, schedule: nightly}
+            exp_annotations:
+              summary: "The last backup of schedule nightly failed"
+              description: "kubectl get backups -l kbo.kubebench.io/schedule=nightly shows the run and its message."
+      - eval_time: 90m
+        alertname: KboStorageUnavailable
+        exp_alerts:
+          - exp_labels: {severity: warning, storage: s3, type: S3}
+            exp_annotations:
+              summary: "BackupStorage s3 is not ready"
+              description: "kubectl get backupstorage s3 shows the reason; backups to it wait."
+      - eval_time: 30h
+        alertname: KboScheduleNeverSucceeded
+        exp_alerts:
+          - exp_labels: {severity: warning, schedule: fresh}
+            exp_annotations:
+              summary: "Schedule fresh has never completed a backup"

@@ -162,6 +162,9 @@ for field in resourceVersion uid creationTimestamp managedFields "status:"; do
   ! grep -q "$field" "$work/web.yaml" || fail "the stored Deployment still has $field"
 done
 docker exec "$prefix-nfs" test -s /nfsroot/export/as/backups/to-nfs/kbo-backup.json || fail "no index on the NFS export"
+metrics="$(kubectl get --raw /api/v1/namespaces/kbo-system/services/kbo-metrics:metrics/proxy/metrics)"
+grep -q '^kbo_storage_ready{storage="nfs",type="NFS"} 1' <<<"$metrics" || fail "kbo_storage_ready of nfs is not 1"
+grep -q '^kbo_backup_last_success_timestamp_seconds{schedule="",storage="s3"}' <<<"$metrics" || fail "no last-success metric for s3"
 
 log "restore after losing the namespace"
 kubectl delete namespace shop --wait --timeout=180s >/dev/null

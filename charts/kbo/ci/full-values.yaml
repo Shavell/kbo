@@ -38,3 +38,6 @@ tolerations:
 mcp:
   enabled: true
   allowWrite: true
+prometheusRule:
+  enabled: true
+  labels: {release: monitoring}

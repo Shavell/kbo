@@ -27,10 +27,11 @@ LDFLAGS := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT) -X $(PK
 CONTROLLER_GEN := go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
 GOLANGCI_LINT  := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 GOVULNCHECK    := go run golang.org/x/vuln/cmd/govulncheck@v1.10.0
+PROMTOOL       := go run github.com/prometheus/prometheus/cmd/promtool@v0.316.0
 
 SHELL_SCRIPTS := $(wildcard scripts/*.sh test/e2e/*.sh test/e2e/nfs-server/*.sh)
 
-.PHONY: help version generate build test test-race fuzz lint vuln chart-lint manifests image e2e clean
+.PHONY: help version generate build test test-race fuzz lint vuln chart-lint alert-test manifests image e2e e2e-datastore clean
 
 ##@ General
 
@@ -93,8 +94,18 @@ chart-lint: ## Lint and render the chart with every values file in charts/kbo/ci
 	done
 	scripts/render-manifests.sh --check
 
+alert-test: ## Check the chart's alert rules and run their unit tests (test/alerts)
+	helm template kbo charts/kbo --kube-version 1.35.0 --set prometheusRule.enabled=true \
+	  --show-only templates/prometheusrule.yaml | \
+	  python3 -c 'import sys, yaml; d = yaml.safe_load(sys.stdin); yaml.safe_dump({"groups": d["spec"]["groups"]}, sys.stdout)' \
+	  >test/alerts/rules.yaml
+	cd test/alerts && $(PROMTOOL) check rules rules.yaml && $(PROMTOOL) test rules alerts_test.yaml
+
 e2e: ## Run the end-to-end test on k3d (needs docker, k3d, kubectl, helm)
 	test/e2e/run.sh
+
+e2e-datastore: ## Run the datastore restore procedures (SQLite, embedded etcd) on k3d
+	test/e2e/datastore-restore.sh
 
 clean: ## Remove build outputs
 	go clean -cache -testcache >/dev/null 2>&1 || true

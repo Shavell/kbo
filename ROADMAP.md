@@ -60,5 +60,4 @@ The candidates come from the "out of scope" list of the v0.1 contract
 
 | Item | Value | Size |
 |---|---|---|
-| Metrics and alerts per backup | Metrics for the phase, duration, size and age of the last backup per storage and schedule, with example alert rules; today only the controller's own metrics are served | M |
 | A built-in KubeBench backend plugin | The KubeBench integration as a backend plugin that ships with KubeBench, in place of the external UI plugin | M |

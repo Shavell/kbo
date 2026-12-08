@@ -445,6 +445,19 @@ sudo k3s server --cluster-reset --cluster-reset-restore-path=/root/snapshot.db
 sudo systemctl start k3s
 ```
 
+k3s restores the snapshot, logs "Managed etcd cluster membership has
+been reset, restart without --cluster-reset flag now" and stops; the
+`systemctl start` then runs it normally. Where k3s is started by
+something else (a container, k3d), put the two options in a drop-in file
+instead, start the server once, wait for that log line, remove the file
+and start it again:
+
+```yaml
+# /etc/rancher/k3s/config.yaml.d/90-restore.yaml
+cluster-reset: true
+cluster-reset-restore-path: /var/lib/rancher/k3s/server/db/snapshot.db
+```
+
 The server must use the token of the cluster that took the snapshot
 (`--token` or `token:` in `/etc/rancher/k3s/config.yaml` when it is not
 the same server). On each other server, remove
@@ -485,11 +498,16 @@ Keep the server token of the cluster that took the backup
 (`/var/lib/rancher/k3s/server/token`): k3s needs it to use the data in
 the datastore.
 
+The k3s procedures (embedded etcd with the drop-in file, and SQLite) are
+run by the end-to-end test `make e2e-datastore` on k3d. The kubeadm and
+RKE2 procedures are not covered by a test.
+
 **After the restore.** The snapshot holds kbo's objects as they were when
 it was taken, including the Backup that took it, still in progress. When
 the operator starts again it finds that run's index in the storage and
 takes the finished status from it instead of resuming the run, so the
-stored data stays as it is. Keep the downloaded file until the cluster is
+stored data stays as it is. Until the storage answers, such a run waits;
+it never deletes a directory that holds its own finished index. Keep the downloaded file until the cluster is
 healthy all the same, then check `kubectl get kbo` and take a new backup.
 
 ## Upgrades

@@ -143,7 +143,14 @@ func (r *BackupReconciler) run(ctx context.Context, backup *kbov1.Backup) (ctrl.
 		}
 	}
 
-	if adopted, err := r.adoptIndex(ctx, backup); err != nil || adopted {
+	adopted, err := r.adoptIndex(ctx, backup)
+	switch {
+	case adopted:
+		return ctrl.Result{}, nil
+	case err != nil && now.After(status.StartTime.Add(timeout)):
+		r.fail(backup, "the storage could not be reached before the run's timeout: "+err.Error())
+		return ctrl.Result{}, nil
+	case err != nil:
 		return ctrl.Result{}, err
 	}
 	access, err := r.Config.loadAccess(ctx, r.Client, backup.Spec.StorageRef.Name)
@@ -323,8 +330,18 @@ func (r *BackupReconciler) finish(ctx context.Context, backup *kbov1.Backup) err
 	}
 	defer gw.Close()
 	if failed {
-		// Nothing usable: leave no half of a backup behind. Best effort.
-		_, _ = gw.DeletePrefix(ctx, layout.BackupPrefix(backup.Name))
+		// Nothing usable: leave no half of a backup behind, unless the
+		// directory holds a finished index of this run (see adoptIndex).
+		index, err := layout.ReadIndex(ctx, gw, backup.Name)
+		switch {
+		case err == nil && index.Backup.UID == backup.UID && index.Backup.Status.Phase.Finished():
+			backup.Status = index.Backup.Status
+			backup.Status.ObservedGeneration = backup.Generation
+			return nil
+		case err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, layout.ErrInvalidIndex):
+			return fmt.Errorf("look for a finished index: %w", err)
+		}
+		_, _ = gw.DeletePrefix(ctx, layout.BackupPrefix(backup.Name)) // best effort
 	} else {
 		index := layout.Index{FormatVersion: layout.FormatVersion, Backup: kbov1.Backup{
 			TypeMeta: metav1.TypeMeta{APIVersion: kbov1.GroupVersion.String(), Kind: "Backup"},
@@ -508,16 +525,22 @@ func (r *BackupReconciler) waitingBackups(ctx context.Context, obj client.Object
 // the storage although the object says the run is in progress. That
 // happens after the cluster's datastore was restored from a snapshot taken
 // during this very run: the run finished long ago, and resuming it would
-// overwrite, or delete, what it stored.
+// overwrite, or delete, what it stored. While the storage cannot be asked,
+// it returns an error, so that the run waits instead of going on blind.
 func (r *BackupReconciler) adoptIndex(ctx context.Context, backup *kbov1.Backup) (bool, error) {
 	gw, err := r.open(ctx, backup.Spec.StorageRef.Name)
 	if err != nil {
-		return false, nil // the storage may be down; the run's own steps report it
+		return false, fmt.Errorf("look for a finished index: %w", err)
 	}
 	defer gw.Close()
 	index, err := layout.ReadIndex(ctx, gw, backup.Name)
-	if err != nil || index.Backup.UID != backup.UID || !index.Backup.Status.Phase.Finished() {
-		return false, nil // no finished index of this run: carry on
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return false, nil // the run has not finished: carry on
+	case err != nil:
+		return false, fmt.Errorf("look for a finished index: %w", err)
+	case index.Backup.UID != backup.UID || !index.Backup.Status.Phase.Finished():
+		return false, nil
 	}
 	backup.Status = index.Backup.Status
 	backup.Status.ObservedGeneration = backup.Generation

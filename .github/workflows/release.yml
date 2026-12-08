@@ -152,8 +152,11 @@ jobs:
           ## Install
 
           \`\`\`bash
-          helm install kbo ${CHART_REPO}/kbo --version ${VERSION} --namespace kbo-system --create-namespace
-          # or
+          # The datastore snapshot pod needs the "privileged" Pod Security level.
+          kubectl create namespace kbo-system
+          kubectl label namespace kbo-system pod-security.kubernetes.io/enforce=privileged
+          helm install kbo ${CHART_REPO}/kbo --version ${VERSION} --namespace kbo-system
+          # or, with the namespace and its label included
           kubectl apply -f https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/kbo.yaml
           \`\`\`
 

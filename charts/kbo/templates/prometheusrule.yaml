@@ -1,0 +1,54 @@
+{{- if .Values.prometheusRule.enabled }}
+{{- $r := .Values.prometheusRule }}
+# Alerts on kbo's metrics (docs/configuration.md#metrics). Needs the
+# PrometheusRule CRD of the Prometheus Operator and metrics.enabled.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "kbo.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+    {{- with $r.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: kbo
+      rules:
+        - alert: KboBackupFailed
+          expr: kbo_schedule_last_backup_failed == 1
+          for: 5m
+          labels:
+            severity: {{ $r.severity }}
+          annotations:
+            summary: "The last backup of schedule {{`{{ $labels.schedule }}`}} failed"
+            description: "kubectl get backups -l kbo.kubebench.io/schedule={{`{{ $labels.schedule }}`}} shows the run and its message."
+        - alert: KboBackupTooOld
+          expr: |
+            (time() - max by (schedule) (kbo_backup_last_success_timestamp_seconds{schedule!=""})) > {{ $r.maxBackupAgeSeconds }}
+            unless on (schedule) kbo_schedule_suspended == 1
+          for: 10m
+          labels:
+            severity: {{ $r.severity }}
+          annotations:
+            summary: "Schedule {{`{{ $labels.schedule }}`}} has no completed backup for {{`{{ $value | humanizeDuration }}`}}"
+            description: "The newest completed backup of the schedule is older than {{ $r.maxBackupAgeSeconds }} seconds."
+        - alert: KboScheduleNeverSucceeded
+          expr: |
+            kbo_schedule_suspended == 0
+            unless on (schedule) kbo_backup_last_success_timestamp_seconds
+          for: {{ $r.maxBackupAgeSeconds }}s
+          labels:
+            severity: {{ $r.severity }}
+          annotations:
+            summary: "Schedule {{`{{ $labels.schedule }}`}} has never completed a backup"
+        - alert: KboStorageUnavailable
+          expr: kbo_storage_ready == 0
+          for: 15m
+          labels:
+            severity: {{ $r.severity }}
+          annotations:
+            summary: "BackupStorage {{`{{ $labels.storage }}`}} is not ready"
+            description: "kubectl get backupstorage {{`{{ $labels.storage }}`}} shows the reason; backups to it wait."
+{{- end }}

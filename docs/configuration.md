@@ -251,6 +251,10 @@ documents the same values; `values.schema.json` refuses unknown keys.
 | `serviceMonitor.labels`, `annotations` | `{}` | Its metadata |
 | `serviceMonitor.interval`, `scrapeTimeout` | `""` | Empty keeps the scraper's defaults |
 | `serviceMonitor.relabelings`, `metricRelabelings` | `[]` | Relabeling rules |
+| `prometheusRule.enabled` | `false` | Create a PrometheusRule with kbo's alerts (needs its CRD and `metrics.enabled`) |
+| `prometheusRule.labels` | `{}` | Labels the Prometheus instance selects rules by |
+| `prometheusRule.severity` | `warning` | `severity` label of every alert |
+| `prometheusRule.maxBackupAgeSeconds` | `93600` | How old a schedule's newest completed backup may be before `KboBackupTooOld` fires |
 | `podAnnotations`, `podLabels` | `{}` | Metadata of the manager pod |
 | `podSecurityContext` | non-root `65532`, `RuntimeDefault` seccomp | Pod security context of the manager |
 | `securityContext` | no privilege escalation, read-only root, all capabilities dropped | Container security context of the manager |
@@ -259,9 +263,32 @@ documents the same values; `values.schema.json` refuses unknown keys.
 | `priorityClassName`, `nodeSelector`, `tolerations`, `affinity` | empty | Scheduling of the manager pod |
 | `terminationGracePeriodSeconds` | `30` | Grace period of the manager pod |
 
-The metrics are the controller runtime's own (reconciles, work queues,
-client requests, Go runtime); kbo adds no backup metrics of its own in
-v0.1.
+## Metrics
+
+Besides the controller runtime's own metrics (reconciles, work queues,
+client requests, Go runtime), the manager serves these, computed from the
+objects at every scrape:
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `kbo_storage_ready` | `storage`, `type` | 1 when the BackupStorage answered its last probe |
+| `kbo_storage_backups` | `storage` | Restorable backups found in the storage at its last scan |
+| `kbo_backups` | `storage`, `phase` | Backup objects by phase |
+| `kbo_backup_last_success_timestamp_seconds` | `storage`, `schedule` | Completion time of the newest Completed backup (`schedule=""` for backups made by hand) |
+| `kbo_backup_last_success_size_bytes` | `storage`, `schedule` | Its stored size |
+| `kbo_backup_last_success_duration_seconds` | `storage`, `schedule` | Its run time |
+| `kbo_schedule_last_backup_failed` | `schedule` | 1 when the newest finished backup of the schedule failed or partially failed |
+| `kbo_schedule_suspended` | `schedule` | 1 when the schedule is suspended |
+| `kbo_schedule_next_run_timestamp_seconds` | `schedule` | Time of the next run |
+| `kbo_restores` | `phase` | Restore objects by phase |
+
+With `prometheusRule.enabled` the chart adds four alerts:
+`KboBackupFailed` (the newest finished backup of a schedule failed),
+`KboBackupTooOld` (a schedule that is not suspended has no completed
+backup newer than `maxBackupAgeSeconds`), `KboScheduleNeverSucceeded`
+(a schedule has run for that long without a completed backup) and
+`KboStorageUnavailable` (a storage is not ready for 15 minutes). Their
+unit tests are in `test/alerts` (`make alert-test`).
 
 ## Manager flags
 

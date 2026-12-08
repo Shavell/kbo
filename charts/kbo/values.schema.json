@@ -116,6 +116,16 @@
         "metricRelabelings": { "type": "array" }
       }
     },
+    "prometheusRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "labels": { "$ref": "#/definitions/stringMap" },
+        "severity": { "type": "string", "minLength": 1 },
+        "maxBackupAgeSeconds": { "type": "integer", "minimum": 60 }
+      }
+    },
     "mcp": {
       "type": "object",
       "additionalProperties": false,
