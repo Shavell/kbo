@@ -119,6 +119,11 @@ func (r *ScheduleReconciler) run(ctx context.Context, schedule *kbov1.BackupSche
 // runAt starts the run of the scheduled time due, or records why it does not.
 func (r *ScheduleReconciler) runAt(ctx context.Context, schedule *kbov1.BackupSchedule, due, now time.Time) error {
 	status := &schedule.Status
+	name := schedule.Name + "-" + due.UTC().Format(scheduleTimestamp)
+	if status.LastBackup == name || slices.Contains(status.Active, name) {
+		// Created by an earlier turn whose status update is not visible yet.
+		return nil
+	}
 	if deadline := schedule.Spec.StartingDeadlineSeconds; deadline != nil && now.Sub(due) > time.Duration(*deadline)*time.Second {
 		r.Recorder.Eventf(schedule, nil, corev1.EventTypeWarning, "MissedRun", "Schedule",
 			"The run of %s was missed by more than %d seconds", due.UTC().Format(time.RFC3339), *deadline)
@@ -136,7 +141,7 @@ func (r *ScheduleReconciler) runAt(ctx context.Context, schedule *kbov1.BackupSc
 	labels[kbov1.LabelSchedule] = schedule.Name
 	backup := &kbov1.Backup{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        schedule.Name + "-" + due.UTC().Format(scheduleTimestamp),
+			Name:        name,
 			Labels:      labels,
 			Annotations: schedule.Spec.Template.Annotations,
 		},
