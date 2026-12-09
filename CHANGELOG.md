@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its chunks, and with S3 pending multipart uploads, next to the parts of
   a `PartiallyFailed` backup; they are now removed before the index is
   written.
+- A Backup deleted while it runs deletes its agents' Jobs and waits (at
+  most two minutes) for their pods to end before it deletes the stored
+  data, so that an agent cannot write into the deleted directory.
 - S3: a multipart upload that a killed gateway, or a server that was
   down when the upload failed, left pending no longer stays in the
   bucket for good: deleting a backup or writing a part again aborts the

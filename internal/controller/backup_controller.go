@@ -39,6 +39,9 @@ const (
 	runRequeue = 10 * time.Second
 	// tokenMargin is how much longer than the run an agent's token is valid.
 	tokenMargin = time.Hour
+	// agentStopGrace bounds how long the deletion of a Backup waits for the
+	// pods of its run to end before it deletes the stored data.
+	agentStopGrace = 2 * time.Minute
 )
 
 // BackupReconciler reconciles Backup objects: it plans a run, drives its
@@ -567,6 +570,19 @@ func (r *BackupReconciler) finalize(ctx context.Context, backup *kbov1.Backup) (
 	if result, waits, err := r.settleHooksAndSave(ctx, backup); waits || err != nil {
 		return result, err
 	}
+	// An agent still running would go on writing into the directory
+	// deleted below, and leave what it writes behind: its Job goes first,
+	// and the data waits for its pod to end (for a while: a pod on a node
+	// that is down never reports its end).
+	if !backup.Status.Phase.Finished() {
+		running, err := stopAgents(ctx, r.Client, r.Reader, kbov1.LabelBackup, backup.Name)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if running && r.Config.now().Sub(backup.DeletionTimestamp.Time) < agentStopGrace {
+			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		}
+	}
 	wait, err := r.deleteData(ctx, backup)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -585,6 +601,33 @@ func (r *BackupReconciler) finalize(ctx context.Context, backup *kbov1.Backup) (
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	return ctrl.Result{}, nil
+}
+
+// stopAgents deletes the Jobs of a run that have not finished and reports
+// whether a pod of the run still runs.
+func stopAgents(ctx context.Context, c client.Client, reader client.Reader, label, owner string) (bool, error) {
+	selector := client.MatchingLabels{kbov1.LabelManagedBy: kbov1.ManagedByValue, label: owner}
+	var jobs batchv1.JobList
+	if err := c.List(ctx, &jobs, selector); err != nil {
+		return false, err
+	}
+	for i := range jobs.Items {
+		if finished, _ := jobFinished(&jobs.Items[i]); !finished {
+			if err := deleteJob(ctx, c, client.ObjectKeyFromObject(&jobs.Items[i])); err != nil {
+				return false, err
+			}
+		}
+	}
+	var pods corev1.PodList
+	if err := reader.List(ctx, &pods, selector); err != nil {
+		return false, err
+	}
+	for i := range pods.Items {
+		if phase := pods.Items[i].Status.Phase; phase != corev1.PodSucceeded && phase != corev1.PodFailed {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // deleteData removes the backup's directory from its storage. It returns a

@@ -731,7 +731,9 @@ cached.
    taken during the run), the run takes the status of that index.
 5. `ttl` expired: the Backup object is deleted.
 6. Deletion (finalizer): the run's VolumeSnapshots and temporary claims
-   are deleted; then, with `deletionPolicy: Delete`, the directory of
+   are deleted; a run in progress deletes its Jobs that have not finished
+   and waits, at most two minutes, for their pods to end, so that no
+   agent writes into the directory after it was deleted; then, with `deletionPolicy: Delete`, the directory of
    the backup is deleted through the gateway first; this waits while the
    storage is not ready. It is skipped when the storage is gone, being
    deleted or read-only, or when the Backup carries the annotation
@@ -870,3 +872,11 @@ cluster is gone.
   snapshot API, its controller and the CSI hostpath driver and backs up a
   CSI claim from a snapshot next to a `local-path` claim read live, then
   checks that timeouts and deletions leave no VolumeSnapshot or claim.
+  `make e2e-chaos` (`test/e2e/chaos.sh`) injects faults into backups and
+  restores in progress (killed manager, leader and gateway pods, S3 down
+  for a while and past the timeout, the NFS server off the network, a
+  full export, a deleted Job or Backup, a stopped node, wrong credentials,
+  a damaged chunk, a stopped API server) and checks that no backup claims
+  data that does not verify, no restore claims data it did not restore,
+  every run ends, nothing is left behind, owed post-backup hooks run and
+  the next run works.

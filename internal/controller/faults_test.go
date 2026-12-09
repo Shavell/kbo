@@ -8,9 +8,13 @@ import (
 	"testing"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
 	"github.com/Shavell/kbo/internal/gateway"
@@ -195,5 +199,55 @@ func TestFinishRemovesWhatFailedPartsStored(t *testing.T) {
 	}
 	if _, err := s.Stat(ctx, kept); err != nil {
 		t.Fatalf("the completed copy lost its chunk: %v", err)
+	}
+}
+
+// A Backup deleted while a volume agent copies: the agent would go on
+// writing into the deleted directory and leave its chunks behind. Its Job
+// is deleted first, and the data only once its pod ended.
+func TestDeletedRunStopsItsAgentsBeforeItsDataGoes(t *testing.T) {
+	storage := &kbov1.BackupStorage{ObjectMeta: metav1.ObjectMeta{Name: "s3"}, Status: kbov1.BackupStorageStatus{Phase: kbov1.BackupStorageReady}}
+	deleted := metav1.NewTime(testNow)
+	start := metav1.NewTime(testNow.Add(-time.Minute))
+	backup := &kbov1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Name: "b", UID: "uid-b", Finalizers: []string{kbov1.Finalizer}, DeletionTimestamp: &deleted},
+		Spec:       kbov1.BackupSpec{StorageRef: kbov1.StorageReference{Name: "s3"}},
+		Status:     kbov1.BackupStatus{Phase: kbov1.BackupInProgress, StartTime: &start, Path: layout.BackupPrefix("b")},
+	}
+	labels := map[string]string{kbov1.LabelManagedBy: kbov1.ManagedByValue, kbov1.LabelBackup: "b"}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "kbo-volume-backup-1", Labels: labels}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "kbo-volume-backup-1-x", Labels: labels},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	c := fake.NewClientBuilder().WithScheme(hookScheme(t)).WithObjects(storage, backup, job, pod).
+		WithStatusSubresource(&kbov1.Backup{}).Build()
+	s := newFakeStore(t)
+	r := &BackupReconciler{Client: c, Reader: c, Scheme: c.Scheme(), Recorder: events.NewFakeRecorder(16),
+		Config: &Config{Namespace: "kbo-system", Now: func() time.Time { return testNow.Add(5 * time.Second) }},
+		Open:   func(context.Context, string) (gatewayClient, error) { return fakeGateway{s}, nil }}
+	ctx := context.Background()
+	chunk := layout.VolumePrefix("b", "shop", "data") + "/data.tar.zst.00000"
+	if _, err := s.Put(ctx, chunk, strings.NewReader("half a volume")); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := r.finalize(ctx, backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(job), &batchv1.Job{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the Job of the deleted run still exists: %v", err)
+	}
+	if _, err := s.Stat(ctx, chunk); err != nil || result.RequeueAfter <= 0 {
+		t.Fatalf("the data went while the agent's pod runs (stat: %v, requeue after %v)", err, result.RequeueAfter)
+	}
+
+	if err := c.Delete(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.finalize(ctx, backup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Stat(ctx, chunk); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the data of the deleted backup stays once its agent ended: %v", err)
 	}
 }
