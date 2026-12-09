@@ -358,7 +358,9 @@ Requirements:
   driver. Without them every claim is copied live (with `IfAvailable`).
 - The operator's ClusterRole (from the chart) may create and delete
   VolumeSnapshots and PersistentVolumeClaims in every namespace and read
-  VolumeSnapshotClasses.
+  VolumeSnapshotClasses. A ClusterRole that may not list
+  VolumeSnapshotClasses (one kept from an older release, or your own)
+  makes `IfAvailable` copy every claim live.
 - Room for the temporary claim: it is a full volume restored from the
   snapshot, for the time of the copy. A ResourceQuota that refuses it
   makes `IfAvailable` copy the claim live.

@@ -100,6 +100,12 @@ func (r *BackupReconciler) planSnapshot(ctx context.Context, spec *kbov1.Volumes
 		if notServed(err) {
 			return nil, "the VolumeSnapshot API (" + snapshotGroup + "/" + snapshotVersion + ") is not served", nil
 		}
+		if apierrors.IsForbidden(err) {
+			// A ClusterRole older than snapshots, or one of the
+			// administrator's own: no snapshot can be taken, and a
+			// retry would not change that.
+			return nil, "the operator may not list VolumeSnapshotClasses", nil
+		}
 		return nil, "", fmt.Errorf("list VolumeSnapshotClasses: %w", err)
 	}
 	class, reason := pickSnapshotClass(classes.Items, driver, spec.SnapshotClassName)
@@ -345,7 +351,10 @@ func (r *BackupReconciler) removeSnapshots(ctx context.Context, backup *kbov1.Ba
 	}
 	var snapshots unstructured.UnstructuredList
 	snapshots.SetGroupVersionKind(volumeSnapshotGVK.GroupVersion().WithKind(volumeSnapshotGVK.Kind + "List"))
-	if err := r.Reader.List(ctx, &snapshots, selector); err != nil && !notServed(err) {
+	// Without the API, or without the right to see VolumeSnapshots (a
+	// ClusterRole older than snapshots), the run cannot have used any; an
+	// error here would hold up every finish and the Backup's deletion.
+	if err := r.Reader.List(ctx, &snapshots, selector); err != nil && !notServed(err) && !apierrors.IsForbidden(err) {
 		return fmt.Errorf("list VolumeSnapshots: %w", err)
 	}
 	for i := range snapshots.Items {

@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
@@ -460,6 +461,33 @@ func TestRefusedClaimAndLostSnapshot(t *testing.T) {
 			}
 			checkFallback(t, e, mode, e.step(false), "disappeared")
 		})
+	}
+}
+
+// A ClusterRole without the snapshot rules (an upgrade that kept the old
+// one) is a reason for a live copy, and does not hold up the clean-up.
+func TestSnapshotsForbidden(t *testing.T) {
+	forbid := interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if u, ok := list.(*unstructured.UnstructuredList); ok && u.GroupVersionKind().Group == snapshotGroup {
+				return apierrors.NewForbidden(schema.GroupResource{Group: snapshotGroup, Resource: "volumesnapshots"}, "", errors.New("no rule"))
+			}
+			return c.List(ctx, list, opts...)
+		},
+	}
+	for _, mode := range []kbov1.VolumeSnapshotMode{kbov1.VolumeSnapshotIfAvailable, kbov1.VolumeSnapshotAlways} {
+		e := newSnapshotEnv(t, mode, true, snapshotClass("default", testDriver, true))
+		e.r.Reader = interceptor.NewClient(e.c.(client.WithWatch), forbid)
+		item := e.step(false)
+		switch {
+		case mode == kbov1.VolumeSnapshotAlways && (item.Phase != kbov1.ComponentFailed || !strings.Contains(item.Message, "may not list")):
+			t.Fatalf("Always: phase %s, message %q", item.Phase, item.Message)
+		case mode == kbov1.VolumeSnapshotIfAvailable && item.Method != kbov1.VolumeMethodLive:
+			t.Fatalf("IfAvailable: method %s, message %q", item.Method, item.Message)
+		}
+		if err := e.r.removeSnapshots(context.Background(), e.backup); err != nil {
+			t.Fatalf("%s: removeSnapshots: %v", mode, err)
+		}
 	}
 }
 

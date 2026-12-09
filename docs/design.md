@@ -376,8 +376,9 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
   component and the Backup and controlled by it is deleted, so that an
   interrupted clean-up leaves nothing behind; owner references let the
   garbage collector remove the rest. VolumeSnapshots are read from the
-  API server (never cached); a cluster without the API is a reason for
-  `Live`, not an error.
+  API server (never cached); a cluster without the API, or an operator
+  that may not list VolumeSnapshotClasses, is a reason for `Live`, not
+  an error.
 - **Placement**: a claim read live and in use by a pod pins the Job to
   that pod's node (node affinity) and makes it tolerate every taint; an
   unused claim and a temporary claim are placed by the scheduler (the
