@@ -167,6 +167,10 @@ func runStorage(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	if len(positional) != want {
 		return usage(fmt.Sprintf("want %d arguments, got %d", want, len(positional)))
 	}
+	if flags.encryptedOnly && flags.identity == "" {
+		// Without keys nothing is decrypted, and nothing would be refused.
+		return usage("--encrypted-only needs --age-identity")
+	}
 	s, err := flags.open()
 	if err != nil {
 		return err
