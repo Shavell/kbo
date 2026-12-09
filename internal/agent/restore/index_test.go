@@ -81,7 +81,7 @@ func TestAnArchiveWithoutAUsableIndexFailsTheStage(t *testing.T) {
 		{"an index that is not JSON", []file{manifest, {layout.ManifestIndexFile, []byte("{")}}, "index.json:"},
 		{"an index followed by more data", []file{manifest, {layout.ManifestIndexFile, []byte(`{"formatVersion":1}{}`)}}, "data after the document"},
 		{"an index without a format version", []file{manifest, index(func(i *layout.ManifestIndex) { i.FormatVersion = 0 })}, "no format version"},
-		{"an index of a newer format", []file{manifest, index(func(i *layout.ManifestIndex) { i.FormatVersion = layout.FormatVersion + 1 })}, "reads up to format 1"},
+		{"an index of a newer format", []file{manifest, index(func(i *layout.ManifestIndex) { i.FormatVersion = layout.FormatVersion + 1 })}, "reads up to format 2"},
 		{"a record without a name", []file{manifest, index(func(i *layout.ManifestIndex) { i.Objects[0].Name = "" })}, "record 0 is incomplete"},
 		{"a record without a path", []file{manifest, index(func(i *layout.ManifestIndex) { i.Objects[0].Path = "" })}, "record 0 is incomplete"},
 		{"a record for the index", []file{manifest, index(func(i *layout.ManifestIndex) { i.Objects[0].Path = layout.ManifestIndexFile })}, "names the index itself"},
@@ -158,7 +158,7 @@ func FuzzScanIndex(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if index.FormatVersion != layout.FormatVersion {
+		if index.FormatVersion < 1 || index.FormatVersion > layout.FormatVersion {
 			t.Fatalf("an index of format %d was accepted", index.FormatVersion)
 		}
 	})

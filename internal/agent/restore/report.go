@@ -104,7 +104,7 @@ func (r *runner) result() agent.Result {
 func (r *runner) writeReport(ctx context.Context) error {
 	counts := r.outcomes.counts
 	report := layout.Report{
-		FormatVersion: layout.FormatVersion,
+		FormatVersion: layout.BaseFormatVersion,
 		Restore:       r.opts.Restore,
 		Stage:         string(r.opts.Stage),
 		Backup:        r.opts.Backup,

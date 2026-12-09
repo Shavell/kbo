@@ -102,7 +102,7 @@ func TestWriteThenOpenReturnsTheSameData(t *testing.T) {
 	if a.Bytes != int64(len(data)) || a.SHA256 != hex.EncodeToString(sum[:]) || a.StoredBytes != stored {
 		t.Fatalf("descriptor = %d bytes, sha256 %s, %d stored; want %d, %x, %d", a.Bytes, a.SHA256, a.StoredBytes, len(data), sum, stored)
 	}
-	if a.FormatVersion != layout.FormatVersion || a.Kind != layout.KindVolume || a.Volume.Claim != "data" {
+	if a.FormatVersion != layout.BaseFormatVersion || a.Kind != layout.KindVolume || a.Volume.Claim != "data" {
 		t.Fatalf("descriptor lost what the caller set or the format version: %+v", a)
 	}
 	if a.CompletionTime.Before(a.StartTime) {

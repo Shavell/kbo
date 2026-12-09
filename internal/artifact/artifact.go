@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -59,6 +60,7 @@ type Writer struct {
 	ctx    context.Context
 	store  store.Store
 	prefix string
+	name   string
 	start  time.Time
 
 	plain  hash.Hash // of the data before compression
@@ -73,6 +75,18 @@ type Writer struct {
 // in the directory is removed first, so that the directory never holds
 // chunks the descriptor does not list.
 func NewWriter(ctx context.Context, s store.Store, prefix, name string, opts Options) (*Writer, error) {
+	return newWriter(ctx, s, prefix, name, opts, true)
+}
+
+// NewStream starts a side stream of the artifact in the directory prefix
+// (layout.Stream), such as the file index of a volume. It does not clear
+// the directory: start it after the artifact's Writer, and Finish it
+// before that Writer's Commit, which lists it in the descriptor.
+func NewStream(ctx context.Context, s store.Store, prefix, name string, opts Options) (*Writer, error) {
+	return newWriter(ctx, s, prefix, name, opts, false)
+}
+
+func newWriter(ctx context.Context, s store.Store, prefix, name string, opts Options, clearDir bool) (*Writer, error) {
 	if err := store.ValidateKey(store.Join(prefix, layout.ChunkName(name, 0))); err != nil {
 		return nil, err
 	}
@@ -85,8 +99,10 @@ func NewWriter(ctx context.Context, s store.Store, prefix, name string, opts Opt
 	if opts.Concurrency <= 0 {
 		opts.Concurrency = 2
 	}
-	if _, err := s.DeletePrefix(ctx, prefix); err != nil {
-		return nil, fmt.Errorf("clear %s: %w", prefix, err)
+	if clearDir {
+		if _, err := s.DeletePrefix(ctx, prefix); err != nil {
+			return nil, fmt.Errorf("clear %s: %w", prefix, err)
+		}
 	}
 	cw := &chunkWriter{ctx: ctx, store: s, prefix: prefix, name: name, size: opts.ChunkSize}
 	zw, err := zstd.NewWriter(cw,
@@ -96,7 +112,7 @@ func NewWriter(ctx context.Context, s store.Store, prefix, name string, opts Opt
 	if err != nil {
 		return nil, err
 	}
-	return &Writer{ctx: ctx, store: s, prefix: prefix, start: time.Now().UTC(), plain: sha256.New(), zw: zw, chunks: cw}, nil
+	return &Writer{ctx: ctx, store: s, prefix: prefix, name: name, start: time.Now().UTC(), plain: sha256.New(), zw: zw, chunks: cw}, nil
 }
 
 // Write adds data to the artifact.
@@ -113,23 +129,46 @@ func (w *Writer) Write(p []byte) (int, error) {
 // Bytes returns the number of bytes written so far, before compression.
 func (w *Writer) Bytes() int64 { return w.bytes }
 
-// Commit finishes the data and writes the descriptor. The caller fills in
-// what it knows (Kind, Encoding, the details of the kind, warnings);
-// Commit adds the chunks, sizes, checksum, times and the format version,
-// and returns the descriptor as stored.
-func (w *Writer) Commit(a layout.Artifact) (layout.Artifact, error) {
+// Finish ends a side stream started with NewStream and returns its
+// description for the descriptor.
+func (w *Writer) Finish() (layout.Stream, error) {
+	if err := w.end(); err != nil {
+		return layout.Stream{}, err
+	}
+	return layout.Stream{
+		Name:        w.name,
+		Chunks:      w.chunks.chunks,
+		StoredBytes: w.chunks.total,
+		Bytes:       w.bytes,
+		SHA256:      hex.EncodeToString(w.plain.Sum(nil)),
+	}, nil
+}
+
+// end finishes the compressed stream and its last chunk.
+func (w *Writer) end() error {
 	if w.done {
-		return layout.Artifact{}, errors.New("artifact is already finished")
+		return errors.New("artifact is already finished")
 	}
 	w.done = true
 	if err := w.zw.Close(); err != nil {
 		w.chunks.abort()
+		return err
+	}
+	return w.chunks.finish()
+}
+
+// Commit finishes the data and writes the descriptor. The caller fills in
+// what it knows (Kind, Encoding, the details of the kind, warnings, a
+// format version above the base one when the artifact needs it); Commit
+// adds the chunks, sizes, checksum and times and returns the descriptor
+// as stored.
+func (w *Writer) Commit(a layout.Artifact) (layout.Artifact, error) {
+	if err := w.end(); err != nil {
 		return layout.Artifact{}, err
 	}
-	if err := w.chunks.finish(); err != nil {
-		return layout.Artifact{}, err
+	if a.FormatVersion == 0 {
+		a.FormatVersion = layout.BaseFormatVersion
 	}
-	a.FormatVersion = layout.FormatVersion
 	a.Chunks = w.chunks.chunks
 	a.StoredBytes = w.chunks.total
 	a.Bytes = w.bytes
@@ -315,7 +354,24 @@ func ReadDescriptor(ctx context.Context, s store.Store, prefix string) (layout.A
 		return a, fmt.Errorf("%s uses storage format %d; this version of kbo reads up to format %d",
 			prefix, a.FormatVersion, layout.FormatVersion)
 	}
-	for _, c := range a.Chunks {
+	chunks := a.Chunks
+	if v := a.Volume; v != nil {
+		if v.Files != nil {
+			chunks = append(slices.Clone(chunks), v.Files.Chunks...)
+		}
+		if inc := v.Incremental; inc != nil {
+			switch {
+			case a.FormatVersion < layout.IncrementalFormatVersion:
+				return a, fmt.Errorf("%w: descriptor of %s describes an incremental copy in format %d", ErrCorrupt, prefix, a.FormatVersion)
+			case v.Files == nil || inc.Deletions == nil:
+				return a, fmt.Errorf("%w: descriptor of %s describes an incremental copy without its file index or deletion list", ErrCorrupt, prefix)
+			case inc.Depth < 1 || inc.Parent == "":
+				return a, fmt.Errorf("%w: descriptor of %s describes an incremental copy without a parent", ErrCorrupt, prefix)
+			}
+			chunks = append(slices.Clone(chunks), inc.Deletions.Chunks...)
+		}
+	}
+	for _, c := range chunks {
 		if err := store.ValidateKey(c.Name); err != nil || bytes.ContainsRune([]byte(c.Name), '/') {
 			return a, fmt.Errorf("%w: descriptor of %s lists the chunk %q", ErrCorrupt, prefix, c.Name)
 		}
@@ -333,12 +389,22 @@ func Open(ctx context.Context, s store.Store, prefix string) (layout.Artifact, i
 	if err != nil {
 		return a, nil, err
 	}
-	cr := &chunkReader{ctx: ctx, store: s, prefix: prefix, chunks: a.Chunks}
-	zr, err := zstd.NewReader(cr, zstd.WithDecoderConcurrency(1))
+	rc, err := OpenStream(ctx, s, prefix, layout.Stream{Chunks: a.Chunks, Bytes: a.Bytes, SHA256: a.SHA256})
 	if err != nil {
 		return a, nil, err
 	}
-	return a, &reader{zr: zr, chunks: cr, plain: sha256.New(), want: a}, nil
+	return a, rc, nil
+}
+
+// OpenStream returns a reader of a stream of the artifact in prefix, its
+// data or a side stream, with the same checks as Open.
+func OpenStream(ctx context.Context, s store.Store, prefix string, st layout.Stream) (io.ReadCloser, error) {
+	cr := &chunkReader{ctx: ctx, store: s, prefix: prefix, chunks: st.Chunks}
+	zr, err := zstd.NewReader(cr, zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		return nil, err
+	}
+	return &reader{zr: zr, chunks: cr, plain: sha256.New(), wantBytes: st.Bytes, wantSHA256: st.SHA256}, nil
 }
 
 // reader delivers the decompressed data and checks it against the descriptor.
@@ -347,8 +413,10 @@ type reader struct {
 	chunks *chunkReader
 	plain  hash.Hash
 	n      int64
-	want   layout.Artifact
 	err    error
+
+	wantBytes  int64
+	wantSHA256 string
 }
 
 func (r *reader) Read(p []byte) (int, error) {
@@ -365,9 +433,9 @@ func (r *reader) Read(p []byte) (int, error) {
 		if !errors.Is(err, ErrCorrupt) && !isStoreError(err) {
 			err = fmt.Errorf("%w: %w", ErrCorrupt, err)
 		}
-	case r.n != r.want.Bytes:
-		err = fmt.Errorf("%w: the data has %d bytes, the descriptor says %d", ErrCorrupt, r.n, r.want.Bytes)
-	case hex.EncodeToString(r.plain.Sum(nil)) != r.want.SHA256:
+	case r.n != r.wantBytes:
+		err = fmt.Errorf("%w: the data has %d bytes, the descriptor says %d", ErrCorrupt, r.n, r.wantBytes)
+	case hex.EncodeToString(r.plain.Sum(nil)) != r.wantSHA256:
 		err = fmt.Errorf("%w: the data does not match the checksum of the descriptor", ErrCorrupt)
 	}
 	r.err = err

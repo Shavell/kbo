@@ -53,7 +53,7 @@ func (a *archive) add(f file) error {
 // close writes the index as the last entry and ends the archive. The
 // caller fills in everything of the index but the objects.
 func (a *archive) close(index layout.ManifestIndex) (layout.ManifestsDetails, error) {
-	index.FormatVersion = layout.FormatVersion
+	index.FormatVersion = layout.BaseFormatVersion
 	index.Objects = a.objects
 	data, err := json.MarshalIndent(index, "", "  ")
 	if err != nil {

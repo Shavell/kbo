@@ -56,7 +56,7 @@ spec:
 	}
 
 	wantIndex := layout.ManifestIndex{
-		FormatVersion:     layout.FormatVersion,
+		FormatVersion:     layout.BaseFormatVersion,
 		KubernetesVersion: "v1.37.3",
 		Cleaned:           true,
 		Objects: []layout.ManifestEntry{

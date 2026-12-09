@@ -11,6 +11,8 @@
 //	backups/<backup>/manifests/manifests.tar.zst.00000
 //	backups/<backup>/volumes/<namespace>/<claim>/artifact.json
 //	backups/<backup>/volumes/<namespace>/<claim>/data.tar.zst.00000
+//	backups/<backup>/volumes/<namespace>/<claim>/files.jsonl.zst.00000      file index
+//	backups/<backup>/volumes/<namespace>/<claim>/deletions.jsonl.zst.00000  incremental copies only
 //	restores/<restore>/report-<stage>.json           what a stage of a Restore did
 //
 // A backup exists for readers once its index exists: the index is the commit
@@ -27,9 +29,23 @@ import (
 	"github.com/Shavell/kbo/internal/store"
 )
 
-// FormatVersion is the version of the layout and of the JSON documents.
-// Readers refuse a higher version than they know.
-const FormatVersion = 1
+// Versions of the storage format. Every document (index, descriptor,
+// report, manifest index) carries the version a reader needs to know to
+// read it; readers refuse a higher version than FormatVersion.
+//
+// Writers use BaseFormatVersion for everything older readers understand,
+// and IncrementalFormatVersion only where those would misread the data:
+// the descriptor of an incremental volume copy, whose archive holds only
+// what changed, and the index of a backup with such a copy.
+const (
+	// FormatVersion is the newest version this kbo reads.
+	FormatVersion = 2
+	// BaseFormatVersion is the version of documents that need no newer one.
+	BaseFormatVersion = 1
+	// IncrementalFormatVersion is the version of an incremental volume
+	// descriptor and of the index of a backup that holds one.
+	IncrementalFormatVersion = 2
+)
 
 // Names of directories and files in a storage.
 const (
@@ -104,6 +120,23 @@ type Chunk struct {
 	Size int64 `json:"size"`
 	// SHA256 of the object, hex-encoded.
 	SHA256 string `json:"sha256"`
+}
+
+// Stream describes a side stream of an artifact, stored like its data:
+// zstd-compressed and cut into chunks named <name>.00000 and so on, next
+// to the data in the artifact's directory.
+type Stream struct {
+	// Name is the base name of the chunks.
+	Name string `json:"name"`
+	// Chunks of the stream, in order.
+	Chunks []Chunk `json:"chunks"`
+	// StoredBytes is the sum of the chunk sizes.
+	StoredBytes int64 `json:"storedBytes"`
+	// Bytes and SHA256 describe the stream before compression.
+	Bytes  int64  `json:"bytes"`
+	SHA256 string `json:"sha256"`
+	// Entries is the number of lines of the stream.
+	Entries int64 `json:"entries"`
 }
 
 // Artifact describes the stored data of one part of a backup: the
@@ -193,6 +226,50 @@ type VolumeDetails struct {
 	User   *int64  `json:"user,omitempty"`
 	Group  *int64  `json:"group,omitempty"`
 	Groups []int64 `json:"groups,omitempty"`
+
+	// Files is the file index (FileEntry lines): the whole tree as it was
+	// read, also for an incremental copy. Copies written before kbo knew
+	// incremental copies have none and cannot be the parent of one.
+	Files *Stream `json:"files,omitempty"`
+	// Incremental is set for a copy that holds only what changed since its
+	// parent; its descriptor has IncrementalFormatVersion.
+	Incremental *IncrementalDetails `json:"incremental,omitempty"`
+}
+
+// IncrementalDetails describes an incremental volume copy. Its archive
+// holds the entries that are new or changed since the parent copy (a
+// changed entry in full); its deletion list the paths of the parent's tree
+// that are gone or changed their type. The tree it stands for is the
+// parent's tree with the deletions removed and the archive extracted over
+// it; equally, the entries of its file index, each taken from the archive
+// of the layer the index names.
+type IncrementalDetails struct {
+	// Parent is the backup whose copy of the same claim this one is based on.
+	Parent string `json:"parent"`
+	// ParentSHA256 and ParentFilesSHA256 are the checksums of the parent's
+	// archive and file index: a parent that was replaced does not match.
+	ParentSHA256      string `json:"parentSha256"`
+	ParentFilesSHA256 string `json:"parentFilesSha256"`
+	// Depth is the copy's place in its chain: 1 for the first incremental
+	// copy after a full one, which is layer 0.
+	Depth int `json:"depth"`
+	// ChangeDetection is how unchanged files were recognized: Metadata or
+	// Content.
+	ChangeDetection string `json:"changeDetection,omitempty"`
+	// Deletions is the deletion list (Deletion lines).
+	Deletions *Stream `json:"deletions"`
+	// UnchangedEntries and UnchangedBytes count the entries, and the file
+	// contents, that were not stored again because the chain holds them.
+	UnchangedEntries int64 `json:"unchangedEntries"`
+	UnchangedBytes   int64 `json:"unchangedBytes"`
+}
+
+// Depth returns the place of a volume copy in its chain: 0 for a full copy.
+func (v *VolumeDetails) Depth() int {
+	if v == nil || v.Incremental == nil {
+		return 0
+	}
+	return v.Incremental.Depth
 }
 
 // Index is the document at backups/<backup>/kbo-backup.json. It holds the

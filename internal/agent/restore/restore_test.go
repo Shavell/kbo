@@ -303,9 +303,9 @@ func TestTheReportListsEveryOutcomeFailuresFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := c.report(StageAll)
-	if got.FormatVersion != layout.FormatVersion || got.Restore != restoreName || got.Stage != "all" || got.Backup != backupName {
+	if got.FormatVersion != layout.BaseFormatVersion || got.Restore != restoreName || got.Stage != "all" || got.Backup != backupName {
 		t.Fatalf("the report is of format %d, restore %q, stage %q, backup %q; want %d, %q, all, %q",
-			got.FormatVersion, got.Restore, got.Stage, got.Backup, layout.FormatVersion, restoreName, backupName)
+			got.FormatVersion, got.Restore, got.Stage, got.Backup, layout.BaseFormatVersion, restoreName, backupName)
 	}
 	if got.Created != 1 || got.Updated != 0 || got.Skipped != 2 || got.Failed != 1 {
 		t.Fatalf("the report counts %d created, %d updated, %d skipped, %d failed; want 1, 0, 2, 1", got.Created, got.Updated, got.Skipped, got.Failed)
