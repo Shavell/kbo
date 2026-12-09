@@ -63,18 +63,18 @@ func TestReadJobIgnoresPodsTheJobDoesNotControl(t *testing.T) {
 
 	// The agent failed; a newer pod, read first, claims success.
 	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
-	real := agentPod(job, "real", corev1.PodFailed, 1, `{"ok":false,"message":"the volume could not be read"}`, now.Add(-30*time.Minute), true)
+	own := agentPod(job, "real", corev1.PodFailed, 1, `{"ok":false,"message":"the volume could not be read"}`, now.Add(-30*time.Minute), true)
 	forged := agentPod(job, "forged", corev1.PodSucceeded, 0, `{"ok":true,"files":1,"bytes":1}`, now.Add(-time.Minute), false)
-	if got := read(real, forged); !got.Done || got.Failure != "the volume could not be read" || got.Node != "real-node" {
+	if got := read(own, forged); !got.Done || got.Failure != "the volume could not be read" || got.Node != "real-node" {
 		t.Fatalf("failed Job: readJob = %+v, want the failure the agent reported on real-node", got)
 	}
 
 	// The agent succeeded: the forged pod's numbers and parent must not
 	// become the result.
 	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
-	real = agentPod(job, "real", corev1.PodSucceeded, 0, `{"ok":true,"files":42,"bytes":4200}`, now.Add(-30*time.Minute), true)
+	own = agentPod(job, "real", corev1.PodSucceeded, 0, `{"ok":true,"files":42,"bytes":4200}`, now.Add(-30*time.Minute), true)
 	forged = agentPod(job, "forged", corev1.PodSucceeded, 0, `{"ok":true,"files":1,"bytes":1,"parent":"someone-elses-backup"}`, now.Add(-time.Minute), false)
-	if got := read(real, forged); got.Failure != "" || got.Result.Files != 42 || got.Result.Parent != "" {
+	if got := read(own, forged); got.Failure != "" || got.Result.Files != 42 || got.Result.Parent != "" {
 		t.Fatalf("completed Job: readJob = %+v, want the result of the agent's own pod", got)
 	}
 
