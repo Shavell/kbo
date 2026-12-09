@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -190,9 +191,7 @@ func TestListBackupContentsListsTheManifestObjects(t *testing.T) {
 		{map[string]any{"namespace": "nope"}, 0, 0, false},
 	} {
 		args := map[string]any{"backup": "b1", "manifests": true}
-		for k, v := range tc.args {
-			args[k] = v
-		}
+		maps.Copy(args, tc.args)
 		var got BackupContents
 		if msg := call(t, session, "list_backup_contents", args, &got); msg != "" {
 			t.Fatal(msg)

@@ -46,7 +46,7 @@ func runGateway(ctx context.Context, log *slog.Logger) error {
 	// has none.
 	var readerKey []byte
 	if file := os.Getenv(controller.EnvReaderTokenKey); file != "" {
-		if readerKey, err = os.ReadFile(file); err != nil && !errors.Is(err, iofs.ErrNotExist) {
+		if readerKey, err = os.ReadFile(file); err != nil && !errors.Is(err, iofs.ErrNotExist) { //nolint:gosec // a path the operator sets
 			return fmt.Errorf("reader token key: %w", err)
 		}
 		if len(readerKey) > 0 && len(readerKey) < gateway.KeySize {
