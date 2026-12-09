@@ -19,10 +19,13 @@
 #                       while full and incremental copies run, during a
 #                       restore and while a Backup is deleted
 #   operator-leader     two manager replicas, the leader is killed mid-run
-#   gateway-kill        the gateway pod of S3 is killed mid-copy
-#   s3-outage           the S3 server stops for 30 s during a copy
+#   gateway-kill        the gateway pod of S3 is killed mid-copy and
+#                       mid-restore
+#   s3-outage           the S3 server stops for 30 s during incremental
+#                       copies and during a restore
 #   s3-down             the S3 server stays down past the run's timeout
-#   nfs-disconnect      the NFS server leaves the network during a write
+#   nfs-disconnect      the NFS server leaves the network for 40 s during
+#                       a backup and during a restore
 #   nfs-down            the NFS server stays away past the run's timeout
 #   nfs-full            the NFS export is full
 #   job-delete          a volume agent's Job is deleted by hand
@@ -267,6 +270,7 @@ spec:
   includedNamespaces: [data]
   namespaceMapping: {data: $3}
   manifests: {excludedResources: [pods]}
+  volumes: {resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {cpu: 20m, memory: 512Mi}}}
 EOF
 }
 
@@ -383,6 +387,7 @@ check_restore() {
 # next_run <storage>: invariant 7, a normal run after the fault.
 next_run() {
   local name=next-$id-$((++runs))
+  last=$name
   backup "$name" "$1" Auto
   wait_final backup "$name" 900
   [[ "$(phase backup "$name")" == Completed ]] || fail "the run after the fault is $(phase backup "$name")"
@@ -395,6 +400,28 @@ kill_gateway() {
   kubectl -n kbo-system delete pods -l "app.kubernetes.io/component=gateway,kbo.kubebench.io/storage=$1" --grace-period=0 --force >/dev/null 2>&1 || true
 }
 manager_ready() { kubectl -n kbo-system rollout status deploy/kbo --timeout=5s; }
+
+# restore_fault <backup> <command...>: restores the backup into a new
+# namespace, runs the command while its volumes are restored and checks
+# the outcome (invariants 2 to 4). The data must not have changed since
+# the backup.
+restore_fault() {
+  local b=$1 r=$1-r ns=r-$1
+  shift
+  sums data >"$work/want-$r"
+  restore "$r" "$b" "$ns"
+  wait_for 300 restore_running "$r" || fail "restore $r did not start its volume agents"
+  sleep 5
+  "$@"
+  wait_final restore "$r" 900
+  check_restore "$r" "$ns" "$work/want-$r"
+}
+s3_outage() { docker stop "$prefix-s3" >/dev/null; sleep "$1"; docker start "$prefix-s3" >/dev/null; }
+nfs_outage() {
+  docker network disconnect "$network" "$prefix-nfs"
+  sleep "$1"
+  docker network connect --alias nfs "$network" "$prefix-nfs"
+}
 
 manager_back() { wait_for 180 manager_ready || fail "the manager did not come back"; }
 restore_running() {
@@ -496,22 +523,25 @@ scenario_gateway_kill() {
   check_hooks
   wait_for 180 storage_ready s3
   next_run s3
+  restore_fault "$last" kill_gateway s3
+  wait_for 180 storage_ready s3
 }
 
-# S3 is down for 30 s during the copies: the run recovers or fails the
-# copies, and it ends.
+# S3 is down for 30 s during incremental copies, and again during a
+# restore: the runs recover or fail the copies, and they end.
 scenario_s3_outage() {
   local b=s3o-$id
-  backup "$b" s3 Never
+  change_data
+  backup "$b" s3 Auto
   wait_copying "$b" 8
-  docker stop "$prefix-s3" >/dev/null
-  sleep 30
-  docker start "$prefix-s3" >/dev/null
+  s3_outage 30
   wait_final backup "$b" 900
   check_backup "$b" s3
   check_hooks
   wait_for 180 storage_ready s3
   next_run s3
+  restore_fault "$last" s3_outage 30
+  wait_for 180 storage_ready s3
 }
 
 # S3 stays down past the run's timeout of 3 minutes.
@@ -531,19 +561,20 @@ scenario_s3_down() {
   next_run s3
 }
 
-# The NFS server leaves the network for 40 s while a copy writes to it.
+# The NFS server leaves the network for 40 s while a copy writes to it,
+# and again while a restore reads from it.
 scenario_nfs_disconnect() {
   local b=nfsd-$id
   backup "$b" nfs Never
   wait_copying "$b" 8
-  docker network disconnect "$network" "$prefix-nfs"
-  sleep 40
-  docker network connect --alias nfs "$network" "$prefix-nfs"
+  nfs_outage 40
   wait_final backup "$b" 900
   check_backup "$b" nfs
   check_hooks
   wait_for 300 storage_ready nfs
   next_run nfs
+  restore_fault "$last" nfs_outage 40
+  wait_for 300 storage_ready nfs
 }
 
 # The NFS server stays off the network past the run's timeout of 3
@@ -583,10 +614,11 @@ scenario_nfs_full() {
   next_run nfs
 }
 
-# A volume agent's Job is deleted by hand while it copies.
+# A volume agent's Job of a backup without hooks is deleted by hand while
+# it copies.
 scenario_job_delete() {
   local b=jobd-$id
-  backup "$b" s3 Never
+  backup "$b" s3 Never false
   wait_copying "$b" 5
   kubectl -n data delete job "$(first_job "$b")" --wait=false >/dev/null
   wait_final backup "$b" 900
@@ -729,7 +761,7 @@ scenario_apiserver() {
 
 # ---------------------------------------------------------------- main
 
-runs=0
+runs=0 last=
 id="$(date +%H%M%S)"
 export AWS_ACCESS_KEY_ID=$access_key AWS_SECRET_ACCESS_KEY=$secret_key
 if ((reuse)); then
