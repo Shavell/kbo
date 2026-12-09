@@ -23,7 +23,7 @@ const (
 // statusBudget is the size the status of a Backup may have when it is
 // stored. etcd stores objects of at most 1.5 MiB (by default); the rest is
 // for metadata, spec and managed fields.
-const statusBudget = 1 << 20
+const statusBudget = 1280 << 10
 
 // shortStatusMessage bounds the messages of volumes and hooks of a status
 // that would exceed statusBudget with their full messages.
@@ -64,15 +64,21 @@ func fitStatus(status *kbov1.BackupStatus) {
 }
 
 // planFits reports whether the planned status of a run leaves room for
-// the messages its volumes and hooks may get: about the size of a short
-// message and the counters per volume, two short messages and times per
-// pod with hooks.
+// what its volumes and hooks may still get: a short message and the
+// counters per volume that is still to be copied (one skipped or failed
+// when the run was planned keeps its size), two short messages and times
+// per pod with hooks.
 func planFits(status *kbov1.BackupStatus) bool {
 	v := status.Volumes
 	if v == nil {
 		return true
 	}
-	room := len(v.Items)*(shortStatusMessage+256) + len(v.Hooks)*2*(shortStatusMessage+128)
+	room := len(v.Hooks) * 2 * (shortStatusMessage + 128)
+	for i := range v.Items {
+		if !v.Items[i].Phase.Finished() {
+			room += 2 * shortStatusMessage
+		}
+	}
 	return statusSize(status)+room <= statusBudget
 }
 

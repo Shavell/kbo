@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A Backup whose status would exceed the size of an object the API
-  server stores (about 1 300 or more volumes, or many volumes and hooks
+  server stores (roughly 2 000 or more volumes, or many volumes and hooks
   failing with long messages) no longer retries its status update for
   ever: messages of volumes and hooks are cut to 128 bytes in such a
   status, and a run that selects more volumes than its status can list

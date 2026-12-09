@@ -99,6 +99,35 @@ func TestFitStatusLeavesAStatusThatFits(t *testing.T) {
 	}
 }
 
+// The bound for a plan leaves room for what its volumes get later, and
+// still takes a couple of thousand volumes with long names.
+func TestPlanFitsSomeThousandVolumes(t *testing.T) {
+	plan := func(n int) *kbov1.BackupStatus {
+		status := &kbov1.BackupStatus{Volumes: &kbov1.VolumesBackupStatus{}}
+		for i := range n {
+			item := longItem(i, 0)
+			item.Phase, item.Method, item.Node, item.Files, item.Bytes, item.StoredBytes, item.BytesSaved = kbov1.ComponentPending, "", "", 0, 0, 0, 0
+			status.Volumes.Items = append(status.Volumes.Items, item)
+		}
+		return status
+	}
+	if !planFits(plan(2000)) {
+		t.Errorf("a plan of 2000 volumes does not fit")
+	}
+	if planFits(plan(4000)) {
+		t.Errorf("a plan of 4000 volumes fits")
+	}
+	// Every volume of the plan copied, with a short message: the status
+	// still fits in what etcd stores.
+	full := plan(2000)
+	for i := range full.Volumes.Items {
+		full.Volumes.Items[i] = longItem(i, shortStatusMessage)
+	}
+	if size := statusSize(full); size > etcdObjectLimit-64<<10 {
+		t.Errorf("2000 copied volumes need %d bytes, too close to the %d etcd stores", size, etcdObjectLimit)
+	}
+}
+
 // A Backup that selects more volumes than its status can list fails at
 // once with a message that says so; it must not retry an update the API
 // server refuses for ever.

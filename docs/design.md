@@ -702,12 +702,12 @@ cached.
    UID and PersistentVolume, choose the parent of each incremental copy
    (§5.4). Record the plan in the status, set `InProgress`. The status
    lists every volume and must fit in one object (etcd stores at most
-   1.5 MiB by default): a plan that leaves less than about 400 bytes per
-   volume and 500 per pod with hooks below 1 MiB fails the run at once
-   (`the run selects <n> volumes: …`; about 1 300 to 2 000 volumes,
-   depending on the length of their names), and a status that would grow
-   beyond 1 MiB is stored with the messages of its volumes and hooks cut
-   to 128 bytes (the index keeps them whole).
+   1.5 MiB by default): a plan that leaves less than 256 bytes per
+   volume still to be copied and 512 per pod with hooks below 1.25 MiB
+   fails the run at once (`the run selects <n> volumes: …`; roughly 2 000
+   to 3 000 volumes, depending on the length of their names), and a
+   status that would grow beyond 1.25 MiB is stored with the messages of
+   its volumes and hooks cut to 128 bytes (the index keeps them whole).
 3. Run: the etcd and manifests Jobs at once, the volumes
    `parallelism` at a time, each after the pre-backup hooks of the pods
    that use its claim (a volume read from a snapshot first waits for its
