@@ -165,6 +165,30 @@ func TestIncrementalCopyOfAParentThatGoesIsFull(t *testing.T) {
 	}
 }
 
+// The agent that reads a snapshot learns when it was taken: files changed
+// just before it must be compared by content in the next copy, although
+// they are read much later.
+func TestSnapshotJobKnowsWhenTheSnapshotWasTaken(t *testing.T) {
+	e := newSnapshotEnv(t, "", true, snapshotClass("default", testDriver, true))
+	e.step(false)
+	vs := e.snapshot()
+	taken := testNow.Add(-90 * time.Minute)
+	vs.SetCreationTimestamp(metav1.NewTime(taken))
+	if err := e.c.Update(context.Background(), vs); err != nil {
+		t.Fatal(err)
+	}
+	e.setSnapshotStatus(map[string]any{"readyToUse": true})
+	e.step(false)
+	job := e.job()
+	if job == nil {
+		t.Fatal("no Job reads the snapshot")
+	}
+	got, err := time.Parse(time.RFC3339, jobEnv(job, EnvSnapshotTime))
+	if err != nil || !got.Equal(taken) {
+		t.Fatalf("%s = %q, want %s", EnvSnapshotTime, jobEnv(job, EnvSnapshotTime), taken.Format(time.RFC3339))
+	}
+}
+
 // A Job created before a restart whose status was not stored reads the
 // parent it was given: the status keeps naming it, so that its data stays.
 func TestExistingJobKeepsItsParentInTheStatus(t *testing.T) {

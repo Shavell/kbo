@@ -155,8 +155,8 @@ func (r *BackupReconciler) stepVolumes(ctx context.Context, backup *kbov1.Backup
 			if job == nil {
 				// The snapshot is not read yet: wait for it, then start
 				// the Job on a claim restored from it.
-				err := r.stepSnapshot(ctx, backup, item, timedOut, func(claim string) error {
-					if err := r.startVolumeJob(ctx, backup, access, expires, item, claim); err != nil {
+				err := r.stepSnapshot(ctx, backup, item, timedOut, func(claim string, taken time.Time) error {
+					if err := r.startVolumeJob(ctx, backup, access, expires, item, claim, taken); err != nil {
 						return err
 					}
 					captured[item.Namespace+"/"+item.Name] = item.Phase == kbov1.ComponentInProgress
@@ -272,14 +272,14 @@ func (r *BackupReconciler) startVolume(ctx context.Context, backup *kbov1.Backup
 			}
 		}
 	}
-	return r.startVolumeJob(ctx, backup, access, expires, item, "")
+	return r.startVolumeJob(ctx, backup, access, expires, item, "", time.Time{})
 }
 
 // startVolumeJob creates the Job that copies one claim. With source empty
 // the Job reads the claim itself, next to the pods that use it; else it
 // reads source, the temporary claim restored from the claim's snapshot,
-// which no other pod uses.
-func (r *BackupReconciler) startVolumeJob(ctx context.Context, backup *kbov1.Backup, access *storageAccess, expires time.Time, item *kbov1.VolumeBackupStatus, source string) error {
+// which no other pod uses; taken is when its VolumeSnapshot was created.
+func (r *BackupReconciler) startVolumeJob(ctx context.Context, backup *kbov1.Backup, access *storageAccess, expires time.Time, item *kbov1.VolumeBackupStatus, source string, taken time.Time) error {
 	cfg := r.Config
 	consumers, err := claimConsumers(ctx, r.Reader, item.Namespace, item.Name)
 	if err != nil {
@@ -325,6 +325,11 @@ func (r *BackupReconciler) startVolumeJob(ctx context.Context, backup *kbov1.Bac
 	incremental, err := parentEnv(backup, access, expires, item)
 	if err != nil {
 		return err
+	}
+	if !taken.IsZero() {
+		// The file index tells files that changed just before the
+		// snapshot by this time (docs/design.md §5.4).
+		incremental = append(incremental, corev1.EnvVar{Name: EnvSnapshotTime, Value: taken.UTC().Format(time.RFC3339)})
 	}
 	tmp, tmpMount := tmpVolume("tmp", "/tmp")
 	job, err := cfg.buildJob(r.Scheme, agentJob{

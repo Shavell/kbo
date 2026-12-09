@@ -45,6 +45,19 @@ func TestRecentlyChangedFilesAreComparedByContentNextTime(t *testing.T) {
 		t.Error("a file changed long before it was read has no inode in the index")
 	}
 
+	// A snapshot holds the files as they were when it was taken, which can
+	// be long before they are read: the time of the snapshot counts. The
+	// live file may have changed again right after it, keeping its change
+	// time.
+	snap := opts(time.Now().Add(time.Hour))
+	snap.ContentsAt = time.Now()
+	if _, err := Backup(context.Background(), s, copyPrefix("b3"), snap); err != nil {
+		t.Fatal(err)
+	}
+	if got := inode("b3"); got != 0 {
+		t.Errorf("a file changed just before its snapshot was taken has the inode %d in the index, want none", got)
+	}
+
 	// A parent entry without an inode is compared by content even though
 	// the metadata of the file matches it in every other respect.
 	a := &archiver{ctx: context.Background(), buf: make([]byte, 64), warn: &warnings{}}

@@ -33,6 +33,10 @@ type BackupOptions struct {
 	// ChangeDetection is ChangeDetectionMetadata (when empty) or
 	// ChangeDetectionContent.
 	ChangeDetection string
+	// ContentsAt is when the contents of Source were captured, for a
+	// snapshot: not later than the moment the snapshot was taken. Zero
+	// for a live volume, whose files are captured as they are read.
+	ContentsAt time.Time
 	// Log receives progress and every warning; nil discards them.
 	Log *slog.Logger
 
@@ -116,17 +120,18 @@ func backup(ctx context.Context, s store.Store, prefix string, src *dir, opts Ba
 
 	log.Info("archiving the volume", "source", opts.Source, "prefix", prefix, "incremental", parent != nil)
 	a := &archiver{
-		ctx:       ctx,
-		tw:        tar.NewWriter(w),
-		warn:      &warnings{log: log},
-		afterStat: opts.afterStat,
-		now:       opts.now,
-		index:     index,
-		hashAll:   opts.ChangeDetection == ChangeDetectionContent,
-		links:     make(map[inode]string),
-		emitted:   make(map[inode]bool),
-		buf:       make([]byte, copyBufferSize),
-		sum:       sha256.New(),
+		ctx:        ctx,
+		tw:         tar.NewWriter(w),
+		warn:       &warnings{log: log},
+		afterStat:  opts.afterStat,
+		now:        opts.now,
+		contentsAt: opts.ContentsAt,
+		index:      index,
+		hashAll:    opts.ChangeDetection == ChangeDetectionContent,
+		links:      make(map[inode]string),
+		emitted:    make(map[inode]bool),
+		buf:        make([]byte, copyBufferSize),
+		sum:        sha256.New(),
 	}
 	if fallback != "" {
 		a.warn.add("", "%s", fallback)

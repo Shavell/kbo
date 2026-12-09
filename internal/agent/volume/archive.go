@@ -31,8 +31,11 @@ type archiver struct {
 	afterStat func(rel string)
 	// now is the clock that tells recently changed files; nil is the
 	// system's.
-	now   func() time.Time
-	index *fileIndex
+	now func() time.Time
+	// contentsAt is when a snapshot captured the tree; zero for a live
+	// volume.
+	contentsAt time.Time
+	index      *fileIndex
 	// content says that every file whose metadata matches its parent's
 	// entry is read and its checksum compared (ChangeDetectionContent).
 	hashAll bool
@@ -333,7 +336,12 @@ func (a *archiver) open(d *dir, name, rel string, info fs.FileInfo) *os.File {
 // reports whether the file is in the tree the copy stands for and whether
 // it is in this archive.
 func (a *archiver) regular(d *dir, name, rel string, info fs.FileInfo) (stored, emitted bool, err error) {
+	// The contents are those of the moment the file is examined, or of an
+	// earlier one: when its snapshot was taken.
 	examined := a.clock()
+	if !a.contentsAt.IsZero() && a.contentsAt.Before(examined) {
+		examined = a.contentsAt
+	}
 	f := a.open(d, name, rel, info)
 	if f == nil {
 		return false, false, nil

@@ -56,6 +56,9 @@ const (
 	EnvParentPrefix    = "KBO_PARENT_PREFIX"
 	EnvParentToken     = "KBO_PARENT_TOKEN"
 	EnvChangeDetection = "KBO_CHANGE_DETECTION"
+	// A volume read from a snapshot: when the VolumeSnapshot object was
+	// created (RFC 3339), which is not later than the snapshot itself.
+	EnvSnapshotTime = "KBO_SNAPSHOT_TIME"
 	// The restore of an incremental volume copy: its chain of parents, the
 	// full copy first, as JSON (ChainLink), and the backup restored from.
 	EnvChain        = "KBO_CHAIN"

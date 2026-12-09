@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
@@ -219,6 +220,11 @@ func agentVolumeBackup(ctx context.Context, log *slog.Logger) (agent.Result, err
 		return agent.Result{}, err
 	}
 	opts.ChangeDetection = os.Getenv(controller.EnvChangeDetection)
+	if raw := os.Getenv(controller.EnvSnapshotTime); raw != "" {
+		if opts.ContentsAt, err = time.Parse(time.RFC3339, raw); err != nil {
+			return agent.Result{}, fmt.Errorf("%s: %w", controller.EnvSnapshotTime, err)
+		}
+	}
 	if parent := os.Getenv(controller.EnvParentBackup); parent != "" {
 		// The parent's directory, readable with a token of its own.
 		pgw, parentPrefix, err := openGateway(controller.EnvParentToken, controller.EnvParentPrefix)

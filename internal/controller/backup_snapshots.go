@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -207,8 +208,10 @@ func getSnapshot(ctx context.Context, reader client.Reader, namespace, name stri
 
 // stepSnapshot moves a volume whose snapshot was requested and whose Job
 // does not exist yet: it waits for the snapshot, then creates the
-// temporary claim and the Job that reads it.
-func (r *BackupReconciler) stepSnapshot(ctx context.Context, backup *kbov1.Backup, item *kbov1.VolumeBackupStatus, timedOut bool, startJob func(claim string) error) error {
+// temporary claim and the Job that reads it. startJob gets the claim and
+// when the VolumeSnapshot object was created, which is not later than the
+// moment the snapshot captured the volume.
+func (r *BackupReconciler) stepSnapshot(ctx context.Context, backup *kbov1.Backup, item *kbov1.VolumeBackupStatus, timedOut bool, startJob func(claim string, taken time.Time) error) error {
 	name := snapshotName(string(backup.UID), item.Namespace, item.Name)
 	if timedOut {
 		item.Phase, item.Message = kbov1.ComponentFailed, timedOutMessage
@@ -251,7 +254,7 @@ func (r *BackupReconciler) stepSnapshot(ctx context.Context, backup *kbov1.Backu
 		}
 		return fmt.Errorf("create claim %s/%s: %w", claim.Namespace, claim.Name, err)
 	}
-	if err := startJob(claim.Name); err != nil {
+	if err := startJob(claim.Name, vs.GetCreationTimestamp().Time); err != nil {
 		return err
 	}
 	item.Message = ""

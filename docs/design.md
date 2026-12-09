@@ -571,12 +571,14 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
     inode differ (a tool that set the time back, a volume restored from a
     snapshot), the file is read and its SHA-256 compared: the
     modification time alone is never trusted. A file whose change time
-    is less than three seconds before the agent examined it is recorded
-    without an inode: file systems keep change times in ticks (up to a
-    second), so a write right after the read could leave the change time
-    as it was, and the next copy reads such an entry and compares its
-    checksum (the clock of the agent's node against the file system's,
-    which for NFS is the server's). `changeDetection: Content`
+    is less than three seconds before the agent examined it (for a
+    snapshot: before the VolumeSnapshot object was created, passed as
+    `KBO_SNAPSHOT_TIME`) is recorded without an inode: file systems keep
+    change times in ticks (up to a second), so a write right after the
+    read or the snapshot could leave the change time as it was, and the
+    next copy reads such an entry and compares its checksum (the clock of
+    the agent's node or the API server against the file system's, which
+    for NFS is the server's). `changeDetection: Content`
     reads and compares every file whose metadata matches;
   - directories, symbolic links and FIFOs are unchanged when their
     metadata and link target are; a directory whose own attributes did
