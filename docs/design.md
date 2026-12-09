@@ -128,7 +128,9 @@ kbo-probe/<random>                                written and removed by probes
 - **Artifact** (`internal/artifact`): the data is hashed (SHA-256),
   compressed with zstd and cut into chunk objects of at most 1 GiB named
   `<name>.00000`, `<name>.00001`, …; each chunk has its own SHA-256. The
-  chunks concatenated in order are one plain zstd stream. `artifact.json`
+  chunks concatenated in order are one plain zstd stream; its frames use a
+  window of at most 8 MiB, and readers refuse a window above 64 MiB
+  (the decoder would allocate it up front). `artifact.json`
   (`layout.Artifact`) is written after the last chunk and lists the
   chunks; without it the directory is not an artifact. A writer first
   clears its directory, so a retry never leaves chunks the descriptor does

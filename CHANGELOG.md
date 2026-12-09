@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, any pod in the agent's namespace labelled with the Job's name
   could report the result, so whoever may create pods next to a claim
   could make a failed volume copy look completed.
+- Readers of stored data refuse a zstd frame that asks for a window above
+  64 MiB. The decoder allocated a frame's window up front, so a few stored
+  bytes from someone who can write to the storage could cost a restore
+  agent, the MCP server or `kbo storage` 512 MiB for each stream.
 
 ## [0.5.0] - 2026-12-09
 
