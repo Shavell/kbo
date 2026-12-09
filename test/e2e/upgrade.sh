@@ -137,7 +137,10 @@ docker run -d --name "$prefix-nfs" --network "$network" --network-alias nfs --pr
   -v "$prefix-nfs:/nfsroot" "$prefix-nfs:latest" >/dev/null
 wait_for 60 docker exec "$prefix-nfs" test -d /nfsroot/export/as
 docker exec "$prefix-nfs" chown 65532:65532 /nfsroot/export/as
-nfs_dir="$(docker volume inspect "$prefix-nfs" --format '{{.Mountpoint}}')/export/as"
+# kbo storage reads the NFS export from a copy: the volume's directory on
+# the host is readable by root only (CI runners are not root).
+nfs_dir="$work/nfs-export"
+copy_nfs() { rm -rf "$nfs_dir" && docker cp -q "$prefix-nfs:/nfsroot/export/as" "$nfs_dir"; }
 s3_ip="$(docker inspect "$prefix-s3" --format "{{(index .NetworkSettings.Networks \"$network\").IPAddress}}")"
 wait_for 60 curl -sf -o /dev/null --aws-sigv4 "aws:amz:us-east-1:s3" --user "$access_key:$secret_key" -X PUT "http://$s3_ip:7070/kbo"
 "$work/kbo" storage keygen >"$work/age-identity.txt"
@@ -374,6 +377,7 @@ if ! k get backup "$old_run" >/dev/null 2>&1; then
 fi
 
 log "old backups after the upgrade"
+copy_nfs
 for s in s3 s3-enc nfs nfs-enc; do
   # shellcheck disable=SC2046 # the flags are words
   "$work/kbo" storage verify "old-$s" $(flags "$s") "${age[@]}" >/dev/null || fail "old-$s does not verify"

@@ -347,6 +347,9 @@ stored() {
   esac
 }
 nothing_stored() { [[ -z "$(stored "$1" "$2")" ]]; }
+# only_open_files <storage> <backup>: nothing stored but NFS client files
+# (.nfs*) of objects deleted while open.
+only_open_files() { ! stored "$1" "$2" | grep -qv '/\.nfs[0-9a-f]*$'; }
 
 # check_backup <name> <storage>: invariants 1 and 4 for a finished Backup.
 check_backup() {
@@ -362,7 +365,11 @@ check_backup() {
       done ;;
     Failed)
       # A failed run removes what it stored, once the storage is ready.
-      wait_for 120 nothing_stored "$storage" "$name" || { stored "$storage" "$name" | head; fail "backup $name Failed but left data behind"; } ;;
+      # Files the gateway still held open when they were deleted stay on an
+      # NFS export as .nfs* until it closes them; the operator retries the
+      # deletion until they are gone, which takes longer on slow runners.
+      wait_for 120 only_open_files "$storage" "$name" || { stored "$storage" "$name" | head; fail "backup $name Failed but left data behind"; }
+      wait_for 300 nothing_stored "$storage" "$name" || { stored "$storage" "$name" | head; fail "backup $name Failed but left files the gateway held open"; } ;;
     *) fail "backup $name is $p" ;;
   esac
   check_leftovers "kbo.kubebench.io/backup=$name"
