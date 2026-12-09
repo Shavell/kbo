@@ -1,6 +1,7 @@
 /**
  * The details of one Backup: a summary, its parts, every volume with phase,
- * size and message, and its conditions. Opened by a click on a backup;
+ * method, size and message, the hooks of the pods that use them, and its
+ * conditions. Opened by a click on a backup;
  * the raw object stays one click away ("YAML").
  */
 import type { TabDescriptor, TableColumn } from '@kubebench/sdk'
@@ -15,6 +16,7 @@ import {
   type KboObject,
   openYaml,
   PLUGIN_ID,
+  type PodHooksStatus,
   restorable,
   topic,
   type VolumeStatus,
@@ -154,6 +156,7 @@ export function BackupTab({ tab }: { tab: TabDescriptor }) {
       sortValue: (v) => `${v.namespace}/${v.name}`,
     },
     { key: 'phase', header: t('columns.phase'), render: (v) => badge(v.phase), sortValue: (v) => v.phase ?? '' },
+    { key: 'method', header: t('details.method'), render: (v) => v.method ?? '—', sortValue: (v) => v.method ?? '' },
     { key: 'files', header: t('details.files'), render: (v) => (v.files ?? 0).toLocaleString(), sortValue: (v) => v.files ?? 0 },
     { key: 'size', header: t('columns.size'), render: (v) => formatBytes(v.bytes ?? 0), sortValue: (v) => v.bytes ?? 0 },
     { key: 'stored', header: t('details.stored'), render: (v) => formatBytes(v.storedBytes ?? 0), sortValue: (v) => v.storedBytes ?? 0 },
@@ -162,6 +165,22 @@ export function BackupTab({ tab }: { tab: TabDescriptor }) {
       key: 'message',
       header: t('columns.message'),
       render: (v) => [v.message, v.warnings ? t('details.warnings', { count: v.warnings }) : ''].filter(Boolean).join(' · '),
+    },
+  ]
+  const hookColumns: TableColumn<PodHooksStatus>[] = [
+    {
+      key: 'pod',
+      header: t('details.pod'),
+      render: (h) => `${h.namespace}/${h.pod}`,
+      sortValue: (h) => `${h.namespace}/${h.pod}`,
+    },
+    { key: 'claims', header: t('details.claims'), render: (h) => (h.claims ?? []).join(', ') },
+    { key: 'pre', header: t('details.preBackup'), render: (h) => (h.preBackup ? badge(h.preBackup.phase) : '—') },
+    { key: 'post', header: t('details.postBackup'), render: (h) => (h.postBackup ? badge(h.postBackup.phase) : '—') },
+    {
+      key: 'message',
+      header: t('columns.message'),
+      render: (h) => [h.preBackup?.message, h.postBackup?.message].filter(Boolean).join(' · '),
     },
   ]
   const conditionColumns: TableColumn<Condition>[] = [
@@ -173,6 +192,7 @@ export function BackupTab({ tab }: { tab: TabDescriptor }) {
   ]
   const schedule = b.metadata.labels?.['kbo.kubebench.io/schedule']
   const volumes = status.volumes?.items ?? []
+  const hooks = status.volumes?.hooks ?? []
   const conditions = status.conditions ?? []
 
   return (
@@ -219,6 +239,11 @@ export function BackupTab({ tab }: { tab: TabDescriptor }) {
             <Muted>{t('details.noVolumes')}</Muted>
           )}
         </Section>
+        {hooks.length > 0 && (
+          <Section title={t('details.hooks')}>
+            <ui.Table columns={hookColumns} rows={hooks} rowKey={(h) => `${h.namespace}/${h.pod}`} />
+          </Section>
+        )}
         <Section title={t('details.conditions')}>
           {conditions.length ? (
             <ui.Table columns={conditionColumns} rows={conditions} rowKey={(c) => c.type} />

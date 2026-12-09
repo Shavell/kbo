@@ -42,7 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mapping, existing objects skipped or updated, volume data), from the
   list toolbars and the row actions; a restore is confirmed with a
   summary. A click on a backup opens its details (summary, parts, every
-  volume, conditions) instead of the YAML, which stays one button away.
+  volume with its method, the hooks of the pods that use them,
+  conditions) instead of the YAML, which stays one button away.
   The storages list shows which storages are encrypted.
 - Every storage gateway has a reader key that signs read tokens only. The
   operator keeps the reader keys and gateway certificates in the Secret

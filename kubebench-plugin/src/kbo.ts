@@ -31,11 +31,29 @@ export interface Condition {
 }
 
 /** The result of one volume of a Backup. */
+/** One hook of a pod (status.volumes.hooks[].preBackup or postBackup). */
+export interface HookStatus {
+  phase?: string
+  message?: string
+  exitCode?: number
+}
+
+/** The hooks of one pod that uses a backed-up claim. */
+export interface PodHooksStatus {
+  namespace: string
+  pod: string
+  claims?: string[]
+  preBackup?: HookStatus
+  postBackup?: HookStatus
+}
+
 export interface VolumeStatus {
   namespace: string
   name: string
   phase?: string
   message?: string
+  /** How the volume is read: Snapshot or Live. */
+  method?: string
   node?: string
   files?: number
   bytes?: number
@@ -93,6 +111,7 @@ export interface KboObject {
       skipped?: number
       storedBytes?: number
       items?: VolumeStatus[]
+      hooks?: PodHooksStatus[]
     }
     conditions?: Condition[]
   }
