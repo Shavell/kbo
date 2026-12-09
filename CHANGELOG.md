@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `DeletionWaits` Event of a Backup whose dependents are all being
+  deleted as well (retention deleting a whole chain) is of type `Normal`,
+  not `Warning`: a schedule with incremental copies no longer emits four
+  warnings every `fullEvery` runs.
+
 - A Backup whose status would exceed the size of an object the API
   server stores (roughly 2 000 or more volumes, or many volumes and hooks
   failing with long messages) no longer retries its status update for

@@ -742,7 +742,8 @@ cached.
    copies were left at when the run ended early). Its deletion then waits in phase `Deleting` with the message
    `incremental volume copies of Backup <names> are based on this
    backup's data; it is deleted when they are gone` and a `DeletionWaits`
-   Event, and goes on when the last dependent object is gone (a deleted
+   Event (of type `Normal` when every dependent is being deleted as well,
+   as when retention deletes a whole chain; `Warning` otherwise), and goes on when the last dependent object is gone (a deleted
    Backup wakes its parents). This covers `kubectl delete`, `ttl` (an
    expired parent goes when its dependents have) and retention (§6.3).
    Children never wait for their parents, so nothing waits in a circle.

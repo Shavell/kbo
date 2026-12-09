@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -497,7 +498,7 @@ func (r *BackupReconciler) finalize(ctx context.Context, backup *kbov1.Backup) (
 			if err := r.Status().Update(ctx, backup); err != nil && !apierrors.IsConflict(err) {
 				return ctrl.Result{}, err
 			}
-			r.Recorder.Eventf(backup, nil, corev1.EventTypeWarning, "DeletionWaits", "Delete", "%s", wait)
+			r.Recorder.Eventf(backup, nil, r.deletionWaitType(ctx, backup), "DeletionWaits", "Delete", "%s", wait)
 		}
 		return ctrl.Result{RequeueAfter: notReadyRequeue}, nil
 	}
@@ -505,6 +506,27 @@ func (r *BackupReconciler) finalize(ctx context.Context, backup *kbov1.Backup) (
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	return ctrl.Result{}, nil
+}
+
+// deletionWaitType is the type of the Event of a deletion that waits:
+// Normal when it waits only for dependents that are being deleted as well
+// (retention deletes a whole chain at once, older Backups go after newer
+// ones), Warning otherwise.
+func (r *BackupReconciler) deletionWaitType(ctx context.Context, backup *kbov1.Backup) string {
+	var backups kbov1.BackupList
+	if err := r.Reader.List(ctx, &backups); err != nil {
+		return corev1.EventTypeWarning
+	}
+	names := dependents(backup, backups.Items)
+	if len(names) == 0 {
+		return corev1.EventTypeWarning
+	}
+	for i := range backups.Items {
+		if slices.Contains(names, backups.Items[i].Name) && backups.Items[i].DeletionTimestamp.IsZero() {
+			return corev1.EventTypeWarning
+		}
+	}
+	return corev1.EventTypeNormal
 }
 
 // deleteData removes the backup's directory from its storage. It returns a
