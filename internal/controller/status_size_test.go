@@ -128,6 +128,30 @@ func TestPlanFitsSomeThousandVolumes(t *testing.T) {
 	}
 }
 
+// Volumes skipped when the run is planned keep their size: the bound
+// reserves room only for those still to be copied (thousands of claims
+// that are not bound do not refuse a run of a few hundred).
+func TestPlanFitsReservesNothingForSkippedVolumes(t *testing.T) {
+	status := &kbov1.BackupStatus{Volumes: &kbov1.VolumesBackupStatus{}}
+	for i := range 4500 {
+		item := kbov1.VolumeBackupStatus{
+			Namespace: fmt.Sprintf("namespace-of-some-application-%03d", i%50), Name: fmt.Sprintf("data-statefulset-replica-%05d", i),
+			Phase: kbov1.ComponentSkipped, Message: "the claim is not bound to a volume",
+		}
+		if i < 500 {
+			item = longItem(i, 0)
+			item.Phase, item.Method, item.Node, item.Files, item.Bytes, item.StoredBytes, item.BytesSaved = kbov1.ComponentPending, "", "", 0, 0, 0, 0
+		}
+		status.Volumes.Items = append(status.Volumes.Items, item)
+	}
+	if statusSize(status)+len(status.Volumes.Items)*2*shortStatusMessage <= statusBudget {
+		t.Fatalf("the plan fits even with room for every volume: the test proves nothing")
+	}
+	if !planFits(status) {
+		t.Errorf("a plan of 500 volumes to copy and 4000 skipped does not fit (%d bytes)", statusSize(status))
+	}
+}
+
 // A Backup that selects more volumes than its status can list fails at
 // once with a message that says so; it must not retry an update the API
 // server refuses for ever.
