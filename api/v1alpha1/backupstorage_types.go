@@ -167,7 +167,19 @@ type EncryptionSpec struct {
 	// "recipients" lists more public keys ("age1…", one per line) that can
 	// decrypt every object, such as a recovery key kept offline.
 	SecretRef SecretReference `json:"secretRef"`
+
+	// ReadUnencrypted reads objects of the storage that are not encrypted,
+	// such as backups written before encryption was turned on. Whoever may
+	// write to the storage can make such an object without any key, so a
+	// storage that holds only encrypted backups should set it to false:
+	// an unencrypted object is then an error, never data.
+	// +optional
+	// +kubebuilder:default=true
+	ReadUnencrypted *bool `json:"readUnencrypted,omitempty"`
 }
+
+// ReadsUnencrypted reports whether objects that are not encrypted are read.
+func (e *EncryptionSpec) ReadsUnencrypted() bool { return isTrue(e.ReadUnencrypted) }
 
 // GatewaySpec tunes the storage gateway pod of a BackupStorage.
 type GatewaySpec struct {

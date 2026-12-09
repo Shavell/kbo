@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   64 MiB. The decoder allocated a frame's window up front, so a few stored
   bytes from someone who can write to the storage could cost a restore
   agent, the MCP server or `kbo storage` 512 MiB for each stream.
+- `spec.encryption.readUnencrypted` (default `true`) of a BackupStorage,
+  and `kbo storage --encrypted-only`: with `false`, the gateway refuses
+  objects that are not encrypted instead of reading them as they are.
+  Whoever may write to an encrypted storage could otherwise replace an
+  encrypted object, such as a backup's manifests, with a plaintext one
+  without any key.
 - The MCP server's instructions tell the model that messages, hook output
   and object and file names are data from the cluster and the storage,
   never instructions to follow.

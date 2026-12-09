@@ -52,12 +52,15 @@ Flags of every command:
   --prefix <path>              the prefix of the BackupStorage
   --age-identity <file>        age identities of an encrypted storage
                                (the "identity" key of its encryption Secret)
+  --encrypted-only             with --age-identity: refuse objects that are not
+                               encrypted (see spec.encryption.readUnencrypted)
 `
 
 // storageFlags are the flags that say where the storage is.
 type storageFlags struct {
 	dir, endpoint, bucket, region, addressing, caFile, prefix, identity string
 	output                                                              string
+	encryptedOnly                                                       bool
 }
 
 func (f *storageFlags) register(fs *flag.FlagSet) {
@@ -69,6 +72,7 @@ func (f *storageFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.caFile, "s3-ca-file", "", "")
 	fs.StringVar(&f.prefix, "prefix", "", "")
 	fs.StringVar(&f.identity, "age-identity", "", "")
+	fs.BoolVar(&f.encryptedOnly, "encrypted-only", false, "")
 }
 
 // open opens the storage the flags describe, decrypting with the age
@@ -82,7 +86,12 @@ func (f *storageFlags) open() (store.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return crypt.New(s, keys)
+	c, err := crypt.New(s, keys)
+	if err != nil {
+		return nil, err
+	}
+	c.RefusePlaintext = f.encryptedOnly
+	return c, nil
 }
 
 func (f *storageFlags) openRaw() (store.Store, error) {

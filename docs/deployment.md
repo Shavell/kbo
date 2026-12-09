@@ -270,7 +270,13 @@ read**, by kbo or anyone else. Two ways to make that safe:
 - to change keys, add the new identity as a second line of `identity`,
   let the backups made with the old one expire, then remove the old line.
 
-Objects written before encryption was turned on stay readable. All keys
+Objects written before encryption was turned on stay readable. Whoever
+may write to the storage can make such an object without any key, for
+example replace a backup's manifests with plaintext ones that a restore
+would apply: once every backup the storage holds is encrypted, set
+`encryption.readUnencrypted: false`, and an unencrypted object is an
+error instead of data (`kbo storage --encrypted-only` does the same
+outside the cluster). All keys
 of one storage must be of one family: post-quantum (`AGE-SECRET-KEY-PQ-1…`,
 `age1pq1…`, what `kbo storage keygen` writes) or classic X25519
 (`AGE-SECRET-KEY-1…`, `age1…`). The `kbo storage` commands read an

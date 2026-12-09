@@ -8,8 +8,11 @@
 //
 // Objects that are not encrypted (written before encryption was turned on)
 // are read as they are, so a storage can switch to encryption without
-// losing its older backups. Any object written through the wrapper is
-// encrypted.
+// losing its older backups, unless RefusePlaintext is set. Any object
+// written through the wrapper is encrypted. age authenticates what it
+// decrypts, so without the recipients' public keys nobody can make an
+// object that decrypts; an unencrypted object needs no key at all, which
+// is why a storage that holds only encrypted backups should refuse them.
 //
 // A stored object can be decrypted without kbo with the age tool and the
 // identity: `age --decrypt -i key.txt data.tar.zst.00000`.
@@ -103,7 +106,15 @@ func ParseKeys(identities, recipients string) (Keys, error) {
 type Store struct {
 	inner store.Store
 	keys  Keys
+	// RefusePlaintext makes reading an object that is not encrypted fail
+	// with ErrDecrypt instead of returning it as it is stored. Set it
+	// before the first use.
+	RefusePlaintext bool
 }
+
+// errPlaintext reports an object that is not encrypted, read with
+// RefusePlaintext.
+var errPlaintext = errors.New("the object is not encrypted, and this storage reads only encrypted objects")
 
 var _ store.Store = (*Store)(nil)
 
@@ -150,6 +161,10 @@ func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, store.Objec
 		return nil, store.Object{}, fmt.Errorf("%w %s: %w", ErrDecrypt, key, err)
 	}
 	if !encrypted {
+		if s.RefusePlaintext {
+			rc.Close()
+			return nil, store.Object{}, fmt.Errorf("%w %s: %w", ErrDecrypt, key, errPlaintext)
+		}
 		return readCloser{Reader: br, Closer: rc}, obj, nil // written before encryption was on
 	}
 	size, err := plaintextSize(obj.Size - int64(len(header)))
@@ -181,10 +196,13 @@ func (s *Store) Stat(ctx context.Context, key string) (store.Object, error) {
 	if err != nil {
 		return store.Object{}, fmt.Errorf("%w %s: %w", ErrDecrypt, key, err)
 	}
-	if encrypted {
+	switch {
+	case encrypted:
 		if obj.Size, err = plaintextSize(obj.Size - int64(len(header))); err != nil {
 			return store.Object{}, fmt.Errorf("%w %s: %w", ErrDecrypt, key, err)
 		}
+	case s.RefusePlaintext:
+		return store.Object{}, fmt.Errorf("%w %s: %w", ErrDecrypt, key, errPlaintext)
 	}
 	return obj, nil
 }

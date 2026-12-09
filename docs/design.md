@@ -197,7 +197,9 @@ Package `internal/gateway`; the package comment lists the protocol.
   recipients of the Secret, and decrypted with the identities on reading.
   Sizes reported by Get and Stat are the plaintext's (Stat reads the
   header); List reports stored sizes. Objects without the age header are
-  read as they are. The storage format of section 3 is unchanged inside
+  read as they are, unless `encryption.readUnencrypted` is false
+  (gateway environment `KBO_AGE_READ_UNENCRYPTED=false`): then reading one
+  fails like an object that does not decrypt. The storage format of section 3 is unchanged inside
   the encryption.
 
 - One gateway Deployment (one replica, strategy `Recreate`) and Service

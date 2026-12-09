@@ -164,6 +164,7 @@ func (c *Config) gatewayDeployment(storage *kbov1.BackupStorage, configHash stri
 		env = append(env,
 			corev1.EnvVar{Name: EnvAgeIdentities, Value: EncryptionPath + "/" + SecretKeyAgeIdentity},
 			corev1.EnvVar{Name: EnvAgeRecipients, Value: EncryptionPath + "/" + SecretKeyAgeRecipients},
+			corev1.EnvVar{Name: EnvAgeReadPlain, Value: strconv.FormatBool(enc.ReadsUnencrypted())},
 		)
 		volumes = append(volumes, corev1.Volume{Name: "encryption", VolumeSource: corev1.VolumeSource{
 			Secret: &corev1.SecretVolumeSource{
