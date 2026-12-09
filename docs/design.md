@@ -310,7 +310,13 @@ Logs are JSON lines on stderr (`log/slog`).
 and `list` every resource.
 
 - Discovery of every resource that supports `list` and `get`, in its
-  preferred version. Lists are paged (500 per page). A resource that
+  preferred version. Lists are paged (500 per page). The archive is
+  written namespace by namespace, each resource listed in each namespace;
+  with more than one selected namespace a list of one object first finds
+  the resources that have objects at all, with more than eight a paged
+  list of the whole cluster finds the namespaces that hold objects of
+  each resource, and only those are listed (an export of 300 namespaces
+  then makes a few thousand list calls, not namespaces × resources). A resource that
   cannot be listed (an unavailable aggregated API, for example) is a
   warning with its name, not a failure.
 - **Never exported**, unless `includedResources` names the resource

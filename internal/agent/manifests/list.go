@@ -80,6 +80,39 @@ func (e *exporter) selectedNamespaces(ctx context.Context) ([]string, error) {
 	return names, nil
 }
 
+// occupancyThreshold is the number of selected namespaces above which an
+// export reads each namespaced resource once in the whole cluster to learn
+// the namespaces that hold its objects. Listing every resource in every
+// namespace costs namespaces × resources calls, most of them empty; for a
+// few namespaces that is cheaper than reading the whole cluster twice.
+const occupancyThreshold = 8
+
+// occupancy returns the resources that have at least one object the
+// selector matches, and for each of them the namespaces that hold one. It
+// reads every object once, page by page, and keeps only the names of the
+// namespaces. A resource that cannot be listed is reported once, as in
+// withObjects.
+func (e *exporter) occupancy(ctx context.Context, resources []resource) ([]resource, map[resource]map[string]struct{}, error) {
+	var kept []resource
+	occupied := map[resource]map[string]struct{}{}
+	for _, r := range resources {
+		in := map[string]struct{}{}
+		err := e.list(ctx, r, "", e.selector, func(obj *unstructured.Unstructured) {
+			in[obj.GetNamespace()] = struct{}{}
+		})
+		switch {
+		case ctx.Err() != nil:
+			return nil, nil, fmt.Errorf("export interrupted: %w", ctx.Err())
+		case err != nil:
+			e.report.listFailed(r, "", err)
+		case len(in) > 0:
+			kept = append(kept, r)
+			occupied[r] = in
+		}
+	}
+	return kept, occupied, nil
+}
+
 // withObjects returns the resources that have at least one object the
 // selector matches, in any namespace, found with a list of one object. A
 // resource that cannot be listed is reported here, once, instead of in

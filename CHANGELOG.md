@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The manifest export of more than eight namespaces first finds, with
+  one paged list of the whole cluster per resource, the namespaces that
+  hold objects of each resource, and lists each resource only there: an
+  export of 309 namespaces and 8 760 objects made 2 604 list calls
+  instead of 5 439 and took 75 instead of 222 seconds.
+
 ### Fixed
 
 - A Backup whose status would exceed the size of an object the API
