@@ -1,6 +1,7 @@
 /**
  * The details of one Backup: a summary, its parts, every volume with phase,
- * method, size and message, the hooks of the pods that use them, and its
+ * method, copy (full, or incremental on its parent), size and message, the
+ * hooks of the pods that use them, and its
  * conditions. Opened by a click on a backup;
  * the raw object stays one click away ("YAML").
  */
@@ -157,6 +158,17 @@ export function BackupTab({ tab }: { tab: TabDescriptor }) {
     },
     { key: 'phase', header: t('columns.phase'), render: (v) => badge(v.phase), sortValue: (v) => v.phase ?? '' },
     { key: 'method', header: t('details.method'), render: (v) => v.method ?? '—', sortValue: (v) => v.method ?? '' },
+    {
+      key: 'copy',
+      header: t('details.copy'),
+      render: (v) =>
+        v.type === 'Incremental'
+          ? t('details.incrementalCopy', { parent: v.parent ?? '—', depth: v.depth ?? 0, saved: formatBytes(v.bytesSaved ?? 0) })
+          : v.type === 'Full'
+            ? t('details.fullCopy')
+            : '—',
+      sortValue: (v) => `${v.type ?? ''}/${String(v.depth ?? 0).padStart(3, '0')}`,
+    },
     { key: 'files', header: t('details.files'), render: (v) => (v.files ?? 0).toLocaleString(), sortValue: (v) => v.files ?? 0 },
     { key: 'size', header: t('columns.size'), render: (v) => formatBytes(v.bytes ?? 0), sortValue: (v) => v.bytes ?? 0 },
     { key: 'stored', header: t('details.stored'), render: (v) => formatBytes(v.storedBytes ?? 0), sortValue: (v) => v.storedBytes ?? 0 },

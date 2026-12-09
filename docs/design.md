@@ -592,7 +592,9 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
     not meet (deleted, renamed, or left out with a warning now).
   The index of the copy lists the whole tree; unchanged entries keep the
   parent's checksum and layer. The Result reports the parent, the depth
-  and the content bytes not stored again (`bytesSaved`). A parent that
+  and the content bytes not stored again (`bytesSaved`); its `files` and
+  `bytes` (and so the status item's) count what the copy archived, for an
+  incremental copy the new and changed entries only. A parent that
   cannot be used (missing, of another claim, without file index, an index
   that does not read to the end with its checksum) makes the agent start
   over with a full copy and a warning that says why; the status then
@@ -722,8 +724,9 @@ cached.
 7. **Chains** (the rule that keeps incremental copies restorable): a
    Backup's data is not deleted while another Backup object of the same
    storage depends on it, that is lists it as the `parent` of a volume
-   copy that is not `Failed` or `Skipped` (a copy in progress included).
-   Its deletion then waits in phase `Deleting` with the message
+   copy that is not `Failed` or `Skipped` (a copy in progress included),
+   unless that Backup's run is `Failed` (it holds no data, whatever its
+   copies were left at when the run ended early). Its deletion then waits in phase `Deleting` with the message
    `incremental volume copies of Backup <names> are based on this
    backup's data; it is deleted when they are gone` and a `DeletionWaits`
    Event, and goes on when the last dependent object is gone (a deleted

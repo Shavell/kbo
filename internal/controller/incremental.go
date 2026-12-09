@@ -188,9 +188,12 @@ func volumeItem(b *kbov1.Backup, namespace, claim string) *kbov1.VolumeBackupSta
 }
 
 // parentsOf returns the Backups whose data the volume copies of b are
-// based on, or will be while they run.
+// based on, or will be while they run. A Backup whose run failed holds no
+// data (§6.2: a failed run removes what it stored), whatever phase its
+// volume items were left in when the run ended early, and depends on
+// nothing.
 func parentsOf(b *kbov1.Backup) []string {
-	if b.Status.Volumes == nil {
+	if b.Status.Volumes == nil || b.Status.Phase == kbov1.BackupFailed {
 		return nil
 	}
 	var parents []string
@@ -233,9 +236,17 @@ func (r *BackupReconciler) parentRequests(_ context.Context, obj client.Object) 
 	if !ok {
 		return nil
 	}
+	if b.Status.Volumes == nil {
+		return nil
+	}
+	// Every parent a copy names, also of a copy that failed: the parent
+	// may wait for exactly that.
 	var requests []reconcile.Request
-	for _, p := range parentsOf(b) {
-		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKey{Name: p}})
+	for _, v := range b.Status.Volumes.Items {
+		req := reconcile.Request{NamespacedName: client.ObjectKey{Name: v.Parent}}
+		if v.Parent != "" && !slices.Contains(requests, req) {
+			requests = append(requests, req)
+		}
 	}
 	return requests
 }

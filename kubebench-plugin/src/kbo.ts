@@ -59,6 +59,14 @@ export interface VolumeStatus {
   bytes?: number
   storedBytes?: number
   warnings?: number
+  /** Full or Incremental; unset for copies of kbo versions without file indexes. */
+  type?: string
+  /** The Backup an incremental copy is based on. */
+  parent?: string
+  /** The copy's place in its chain: 0 for a full copy. */
+  depth?: number
+  /** File contents an incremental copy did not store again. */
+  bytesSaved?: number
 }
 
 /** The parts of a kbo object the plugin reads. */

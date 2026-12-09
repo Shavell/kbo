@@ -141,6 +141,18 @@ func TestBackupDataStaysWhileIncrementalCopiesDependOnIt(t *testing.T) {
 		t.Errorf("a change of b wakes %v, want a", got)
 	}
 
+	// A run that failed early holds no data and depends on nothing, whatever
+	// phase its copies were left in; its parent is still woken.
+	failedRun := *child.DeepCopy()
+	failedRun.Status.Phase = kbov1.BackupFailed
+	failedRun.Status.Volumes.Items[0].Phase = kbov1.ComponentInProgress
+	if got := dependents(&parent, []kbov1.Backup{failedRun}); len(got) != 0 {
+		t.Errorf("dependents = %v, want none for a failed run", got)
+	}
+	if got := r.parentRequests(ctx, &failedRun); len(got) != 1 || got[0].Name != "a" {
+		t.Errorf("a failed run of b wakes %v, want a", got)
+	}
+
 	// A failed copy depends on nothing.
 	child.Status.Volumes.Items[0].Phase = kbov1.ComponentFailed
 	if got := dependents(&parent, []kbov1.Backup{child}); len(got) != 0 {
