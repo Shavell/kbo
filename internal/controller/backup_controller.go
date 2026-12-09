@@ -74,8 +74,12 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		// never be mistaken for a new run.
 		return ctrl.Result{}, nil
 	}
+	// The finalizer is patched in, not updated: an update sends the spec
+	// back in its canonical form ("30m" becomes "30m0s"), which the
+	// immutability rule of the spec refuses.
+	original := backup.DeepCopy()
 	if controllerutil.AddFinalizer(&backup, kbov1.Finalizer) {
-		if err := r.Update(ctx, &backup); err != nil {
+		if err := r.Patch(ctx, &backup, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); err != nil {
 			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
 		}
 	}
@@ -444,8 +448,9 @@ func (r *BackupReconciler) finalize(ctx context.Context, backup *kbov1.Backup) (
 		}
 		return ctrl.Result{RequeueAfter: notReadyRequeue}, nil
 	}
+	original := backup.DeepCopy()
 	controllerutil.RemoveFinalizer(backup, kbov1.Finalizer)
-	if err := r.Update(ctx, backup); err != nil {
+	if err := r.Patch(ctx, backup, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	return ctrl.Result{}, nil
