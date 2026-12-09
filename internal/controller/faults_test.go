@@ -252,6 +252,46 @@ func TestDeletedRunStopsItsAgentsBeforeItsDataGoes(t *testing.T) {
 	}
 }
 
+// The first attempt of a volume restore fails half way (a damaged chunk);
+// its retry finds the claim not empty and skips it. The Restore reported
+// the volume Skipped and itself Completed while the claim held part of
+// the backup.
+func TestRestoreRetryOnAHalfFilledClaimFails(t *testing.T) {
+	restore := &kbov1.Restore{
+		ObjectMeta: metav1.ObjectMeta{Name: "r", UID: "uid-r"},
+		Status: kbov1.RestoreStatus{Volumes: &kbov1.VolumesRestoreStatus{Items: []kbov1.VolumeRestoreStatus{
+			{Namespace: "shop", Name: "data", Phase: kbov1.ComponentInProgress},
+		}}},
+	}
+	name := jobName(RoleVolumeRestore, "uid-r", "shop", "data")
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: name},
+		Status:     batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}},
+	}
+	attempt := func(pod string, created time.Time, phase corev1.PodPhase, message string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: pod, CreationTimestamp: metav1.NewTime(created),
+				Labels: map[string]string{batchv1.JobNameLabel: name}},
+			Status: corev1.PodStatus{Phase: phase, ContainerStatuses: []corev1.ContainerStatus{{
+				Name: agentContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: message}},
+			}}},
+		}
+	}
+	c := fake.NewClientBuilder().WithScheme(hookScheme(t)).WithObjects(job,
+		attempt("first", testNow, corev1.PodFailed, `{"ok":false,"message":"stored data is corrupt: CRC check failed"}`),
+		attempt("retry", testNow.Add(time.Minute), corev1.PodSucceeded, `{"ok":true,"skipped":true,"message":"the volume is not empty (it holds \"a\") and overwrite is not set"}`),
+	).Build()
+	r := &RestoreReconciler{Client: c, Reader: c, Scheme: c.Scheme(),
+		Config: &Config{Namespace: "kbo-system", Now: func() time.Time { return testNow.Add(2 * time.Minute) }}}
+	if err := r.stepVolumes(context.Background(), restore, &kbov1.Backup{}, nil, testNow.Add(time.Hour), false); err != nil {
+		t.Fatal(err)
+	}
+	item := restore.Status.Volumes.Items[0]
+	if item.Phase != kbov1.ComponentFailed || !strings.Contains(item.Message, "CRC check failed") {
+		t.Fatalf("volume = %s %q, want Failed with the first attempt's reason", item.Phase, item.Message)
+	}
+}
+
 // hangingStore never answers, like a gateway whose NFS server went away
 // from a hard mount.
 type hangingStore struct{ store.Store }

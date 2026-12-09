@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A volume restore whose first attempt failed half way (a damaged chunk,
+  a lost connection) was retried; the retry found the claim not empty
+  and skipped it, so the Restore reported the volume `Skipped` and itself
+  `Completed` while the claim held part of the backup. Such a volume is
+  now `Failed` with the first attempt's reason.
 - A storage that could not be reached during a backup held back the
   post-backup hooks of copies that had already ended, so a workload stayed
   quiesced for as long as the storage was down, and the run was retried

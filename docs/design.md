@@ -615,7 +615,9 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
   refused. Ownership, mode, times and extended attributes are restored
   after the content; what the pod's identity may not set is a warning. A
   corrupt chunk fails the volume; what was extracted before stays and the
-  status says so. An incremental copy is restored from its chain
+  status says so: a retry of the Job that finds the claim not empty
+  (filled by the attempt that failed) fails the volume with the first
+  attempt's reason instead of skipping it. An incremental copy is restored from its chain
   (`KBO_CHAIN`: the parents, full copy first, each with a read token, and
   `KBO_BACKUP`): the descriptors are checked first (each copy names the
   one before as its parent with matching checksums and the next depth,

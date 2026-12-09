@@ -413,6 +413,12 @@ func (r *RestoreReconciler) stepVolumes(ctx context.Context, restore *kbov1.Rest
 			running++
 		case outcome.Failure != "":
 			item.Phase, item.Message = kbov1.ComponentFailed, clip(outcome.Failure)
+		case outcome.Result.Skipped && outcome.EarlierFailure != "":
+			// The retry found the claim filled by the attempt that failed
+			// (a damaged chunk, a lost connection): the claim holds part
+			// of the backup, which is a failure, not a claim left alone.
+			item.Phase = kbov1.ComponentFailed
+			item.Message = clip("the restore failed and the claim holds part of the backup: " + outcome.EarlierFailure)
 		case outcome.Result.Skipped:
 			item.Phase, item.Message = kbov1.ComponentSkipped, clip(outcome.Result.Message)
 		default:
