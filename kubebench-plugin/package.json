@@ -1,7 +1,7 @@
 {
   "name": "kbo-kubebench-plugin",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "KubeBench plugin for kbo: storages, backups, schedules and restores of the active cluster.",
   "license": "GPL-3.0-only",
   "type": "module",
