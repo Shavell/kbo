@@ -52,11 +52,12 @@ kinds of pods; together they are **the operator**.
 | `manifests-restore` | the operator namespace | applies the objects |
 
 An agent's Job is named `kbo-<agent>-<hash>`, carries the labels
-`app.kubernetes.io/managed-by: kbo` and `app.kubernetes.io/component:
-<agent>`, and is owned by its Backup or Restore. The agent reports its
-result in its pod's termination message; the Job retries a failed pod
-once. When the run ends, the Jobs that succeeded are deleted; a failed
-one stays for a day, so that its logs can be read.
+`app.kubernetes.io/managed-by: kbo` and
+`app.kubernetes.io/component: <agent>`, and is owned by its Backup or
+Restore. The agent reports its result in its pod's termination message;
+the Job retries a failed pod once. When the run ends, the Jobs that
+succeeded are deleted; a failed one stays for a day, so that its logs
+can be read.
 
 ### Tokens
 
@@ -189,6 +190,7 @@ to `cluster-admin` (chart value `rbac.restore`). Every restored object
 carries the label `kbo.kubebench.io/restore: <restore>`, and each stage
 writes a report with the outcome of every object to the storage (unless
 the storage is read-only).
+
 Reference: [Restore](deployment.md#restore).
 
 ## Schedules, retention and expiry
@@ -309,10 +311,10 @@ Reference: [storage format](design.md#3-storage-format).
 
 A BackupStorage with `spec.encryption.secretRef` encrypts everything it
 stores. The gateway encrypts every object with age before it is stored
-and decrypts it on reading; the keys, in a Secret of the
-operator namespace, stay in the gateway pod like the storage
-credentials. Agents and the layout do not change: the storage holds the
-same objects, each an age file.
+and decrypts it on reading; the keys, in a Secret of the operator
+namespace, stay in the gateway pod like the storage credentials. Agents
+and the layout do not change: the storage holds the same objects, each
+an age file.
 
 - `kbo storage keygen` writes a post-quantum identity; classic X25519
   keys work too, but one storage uses one family.
@@ -331,10 +333,11 @@ Guide: [encryption](guides/encryption.md).
 Every `syncPeriod` (default `10m`, `0s` turns it off) the operator lists
 the backups in each storage. For each restorable backup that has an
 index but no Backup object of its name, it creates one from the index:
-labelled `kbo.kubebench.io/imported: "true"`, with `deletionPolicy:
-Retain` and no `ttl`, and not part of any schedule. Backups whose expiry
-has passed are not imported. The storage's `status.backups` (the
-`BACKUPS` column) counts the restorable backups found at the last scan.
+labelled `kbo.kubebench.io/imported: "true"`, with
+`deletionPolicy: Retain` and no `ttl`, and not part of any schedule.
+Backups whose expiry has passed are not imported. The storage's
+`status.backups` (the `BACKUPS` column) counts the restorable backups
+found at the last scan.
 
 So a cluster sees every backup of the destination and prefix it points
 at: a new cluster restores what an old one took
@@ -346,8 +349,9 @@ imports and restores; it never writes or deletes.
 
 ## Tools around the resources
 
-- The `kbo` command line reads a storage without a cluster (`kbo
-  storage list`, `show`, `verify`, `download`, `keygen`):
+- The `kbo` command line reads a storage without a cluster
+  (`kbo storage list`, `show`, `verify` and `download`) and makes
+  encryption keys (`kbo storage keygen`):
   [CLI reference](reference/cli.md).
 - `kbo mcp` serves kbo's tools to AI assistants:
   [MCP server](mcp.md).
