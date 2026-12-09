@@ -48,7 +48,7 @@ a **Restore** can apply any object of a backup with the restore agent's
 
 | Pod | Namespace | Kubernetes API | Storage | Privileges |
 |---|---|---|---|---|
-| manager | operator | its kinds; Jobs everywhere; Deployments, Services, Secrets and claims of the operator namespace; create and delete PersistentVolumes (NFS); read pods, claims, namespaces, nodes and events | through the gateway, admin tokens valid 10 minutes | non-root `65532`, `restricted` |
+| manager | operator | its kinds; Jobs everywhere; Deployments, Services, Secrets and claims of the operator namespace; create and delete PersistentVolumes (NFS); read pods, claims, namespaces, nodes and events; `create` on `pods/exec` for hooks (chart value `rbac.hooks`) | through the gateway, admin tokens valid 10 minutes | non-root `65532`, `restricted` |
 | gateway | operator | none (`automountServiceAccountToken: false`) | the credentials or the mount | non-root (`spec.gateway.runAsUser`), `restricted` |
 | etcd agent | operator | none | a token for its directory | user 0, every capability dropped, read-only `hostPath` on a control-plane node, host network for a local etcd; `privileged` level |
 | manifests agent | operator | `get` and `list` on every resource, Secrets included | a token for its directory | non-root, `restricted` |
@@ -60,6 +60,20 @@ capability dropped (only the volume agents add a few back), a read-only
 root file system and the `RuntimeDefault` seccomp profile. The datastore
 agent runs as user 0 because the etcd key files and the SQLite database
 are readable by root only; it needs no capability for that.
+
+### Hooks
+
+The manager may run commands in any pod (`pods/exec`), but it runs only
+the commands a pod declares in its own `kbo.kubebench.io/pre-backup` and
+`post-backup` annotations, in that pod, while a backup copies one of its
+claims. The command runs with the container's identity. Whoever may
+change a pod's annotations (or its Deployment's template) can therefore
+have a command run in that pod without holding `pods/exec` themselves —
+in a pod whose image and identity they already control. The command is
+not stored; its output is not logged, but the end of a failed hook's
+output (at most 2 KiB) is in the Backup's status: hooks should not print
+secrets. To turn hooks off for the whole cluster, install the chart with
+`rbac.hooks=false`.
 
 ### Volume agents
 

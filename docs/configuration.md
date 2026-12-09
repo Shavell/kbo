@@ -110,6 +110,7 @@ The spec cannot be changed after the Backup was created.
 | `spec.volumes.parallelism` | `2` | Volumes copied at the same time, 1 to 32 |
 | `spec.volumes.runAs` | `Auto` | `Root`, `Workload`, or `Auto` (`Workload` in namespaces that enforce `restricted`, else `Root`); see [security.md](security.md#volume-agents) |
 | `spec.volumes.resources` | the chart's `agents.resources` | Resources of the volume agents |
+| `spec.volumes.hooks.enabled` | `true` | Run the pre-backup and post-backup hooks that pods using the selected claims declare ([annotations](#annotations-and-labels), [deployment.md](deployment.md#application-hooks)) |
 
 A resource type that is never exported by default (events, nodes, leases
 and the others in [backup-contents.md](backup-contents.md#never-exported))
@@ -122,8 +123,13 @@ Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 `version` (of kbo), `cluster` (`uid` of `kube-system`,
 `kubernetesVersion`, `distribution`), `etcd`, `manifests` and `volumes`
 with the phase (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
-`Failed`, `Skipped`), counters and sizes of each part and each claim, and
-the conditions `Complete` and `Failed`.
+`Failed`, `Skipped`), counters and sizes of each part and each claim,
+`volumes.hooks` with the hooks of every pod that uses a selected claim
+(`namespace`, `pod`, `uid`, `container`, `claims`, `timeout`, `onError`,
+and `preBackup` and `postBackup` with `phase` — `Pending`, `Running`,
+`Succeeded`, `Failed` or `Skipped` — `exitCode`, `startTime`,
+`completionTime` and a `message` with the end of a failed hook's
+output), and the conditions `Complete` and `Failed`.
 
 ```yaml
 apiVersion: kbo.kubebench.io/v1alpha1
@@ -206,6 +212,11 @@ Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 | Key | On | Meaning |
 |---|---|---|
 | `kbo.kubebench.io/exclude: "true"` | PersistentVolumeClaim or Namespace | Leave the claim's (or every claim's of the namespace) volume data out of every backup; the manifests are still exported |
+| `kbo.kubebench.io/pre-backup` | Pod | Shell command (`/bin/sh -c`) the manager runs in the pod before a backup copies its claims |
+| `kbo.kubebench.io/post-backup` | Pod | Shell command run after all of the pod's claims were copied or failed, also after a failed pre-backup hook |
+| `kbo.kubebench.io/hook-container` | Pod | Container the hooks run in; the first container by default |
+| `kbo.kubebench.io/hook-timeout` | Pod | Bound of each hook, `1s` to `24h`; `5m` by default |
+| `kbo.kubebench.io/hook-on-error` | Pod | `Fail` (default): a failed pre-backup hook fails the pod's volumes without copying them; `Continue`: they are copied with a warning |
 | `kbo.kubebench.io/skip-data-deletion: "true"` | Backup | Delete the object without deleting its data, for example when its storage is gone for good |
 | `kbo.kubebench.io/schedule` | Backup | Set by kbo: the BackupSchedule that created it; retention works on these |
 | `kbo.kubebench.io/imported: "true"` | Backup | Set by kbo: found in a storage, not taken by this cluster |
@@ -244,6 +255,7 @@ documents the same values; `values.schema.json` refuses unknown keys.
 | `serviceAccount.name` | the release fullname | Its name |
 | `serviceAccount.annotations` | `{}` | Its annotations |
 | `rbac.create` | `true` | Create the roles of the manager and the agents |
+| `rbac.hooks` | `true` | Grant the manager `create` on `pods/exec` to run the hooks pods declare; without it every hook fails |
 | `rbac.restore` | `true` | Bind the restore agent's ServiceAccount `<fullname>-agent-restore` to `cluster-admin`; without it a restore of manifests fails until you grant what it needs |
 | `metrics.enabled` | `true` | Serve metrics on port 8080 with the Service `<fullname>-metrics` |
 | `metrics.service.port` | `8080` | Port of that Service |

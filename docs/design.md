@@ -21,7 +21,7 @@ Goals, in priority order:
 5. **Distribution** — one image and one binary; Helm chart and a plain
    manifest; k3s, k3d and kubeadm clusters.
 
-Out of scope for v0.1 (see [ROADMAP.md](../ROADMAP.md)): volume snapshots through CSI, hooks in workload pods, block
+Out of scope for v0.1 (see [ROADMAP.md](../ROADMAP.md)): volume snapshots through CSI, block
 volumes, restoring etcd from inside the cluster, incremental backups.
 
 ---
@@ -325,6 +325,48 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
   (node affinity) and makes it tolerate every taint; an unused claim is
   placed by the scheduler (the volume's node affinity applies). A
   `ReadWriteOncePod` claim that is in use cannot be mounted a second time.
+- **Hooks** (manager, `internal/controller/hooks.go`, unless
+  `spec.volumes.hooks.enabled: false`): a running pod that uses selected
+  claims declares commands in annotations:
+
+  | Annotation | Default | Meaning |
+  |---|---|---|
+  | `kbo.kubebench.io/pre-backup` | none | shell command run before the pod's claims are copied |
+  | `kbo.kubebench.io/post-backup` | none | shell command run after all of them ended, whatever the outcome |
+  | `kbo.kubebench.io/hook-container` | the first container | container the commands run in |
+  | `kbo.kubebench.io/hook-timeout` | `5m` | bound of each command, a duration from `1s` to `24h` |
+  | `kbo.kubebench.io/hook-on-error` | `Fail` | a failed pre-backup hook: `Fail` marks the pod's volumes `Failed` without copying them, `Continue` copies them with a warning |
+
+  The manager runs a command as `/bin/sh -c <command>` through the
+  `pods/exec` subresource (WebSocket, SPDY as a fallback), so the
+  container needs a shell. The hooks are recorded when the run is
+  planned (`status.volumes.hooks`: pod, UID, container, claims, timeout,
+  on-error policy; per hook its phase `Pending`, `Running`, `Succeeded`,
+  `Failed` or `Skipped`, exit code, times and message); the command is
+  read from the pod when it runs and is never stored. A hook fails when
+  its exit status is not 0, when it times out (a pre-backup hook also at
+  the run's timeout) and when the pod is gone, replaced (another UID), no
+  longer running or lost the annotation. A failed hook's message holds
+  the reason and the end of its output (at most 2 KiB; the volume's
+  message at most 1 KiB) and a `Warning` Event `HookFailed` is emitted;
+  the output is never logged. Invalid annotations fail the pod's hooks
+  when the run is planned, with the policy `Fail` when `hook-on-error` is
+  the invalid one. A `Continue` failure and every failed post-backup hook
+  count as warnings of the backup; a post-backup hook never fails a
+  volume.
+- **Order of hooks**: the pre-backup hook of a pod runs once, before the
+  first Job of its claims starts; a claim's Job waits for the pre-backup
+  hooks of every pod that uses it. The post-backup hook runs once, after
+  every claim of the pod ended (copied, failed, or failed at the run's
+  timeout), also after a failed pre-backup hook, which may have done half
+  its work; it is skipped only when the pre-backup hook never started.
+  At most `parallelism` hooks of a run run at once. A run that ended
+  early, or a Backup deleted while hooks are owed, still runs the
+  post-backup hooks (the finalizer waits for them). Hooks run in the
+  background; one that was running when the manager stopped is unknown to
+  the next manager: a pre-backup hook then counts as failed (its outcome
+  is unknown), a post-backup hook runs again. Hooks should therefore be
+  idempotent.
 - **Identity** (`runAs`):
 
   | | user | capabilities added | admitted by Pod Security level |
@@ -433,7 +475,10 @@ when needed, not cached.
 2. Plan: resolve the etcd distribution, list the claims (§5.4). Record
    the plan in the status, set `InProgress`.
 3. Run: the etcd and manifests Jobs at once, the volume Jobs
-   `parallelism` at a time. A Job has `backoffLimit: 1`, an
+   `parallelism` at a time, each after the pre-backup hooks of the pods
+   that use its claim; post-backup hooks after the last copy of their
+   pod's claims (§5.4). The volume part ends when its claims and its
+   hooks ended. A Job has `backoffLimit: 1`, an
    `activeDeadlineSeconds` from the backup's timeout and
    `ttlSecondsAfterFinished` of one day; its owner is the Backup. Results
    come from the termination message of the Job's last pod; a pod that
@@ -489,7 +534,7 @@ cluster is gone.
 
 | Pod | Namespace | Kubernetes API | Storage | Privileges |
 |---|---|---|---|---|
-| manager | operator | kbo kinds, Jobs everywhere, gateway objects, read of pods, claims, volumes, namespaces, nodes | through the gateway, short-lived admin tokens | non-root, restricted |
+| manager | operator | kbo kinds, Jobs everywhere, gateway objects, read of pods, claims, volumes, namespaces, nodes, `pods/exec` for hooks | through the gateway, short-lived admin tokens | non-root, restricted |
 | gateway | operator | none | credentials or mount | non-root, restricted |
 | etcd agent | operator | none | token for one directory | user 0 without capabilities, host network, one `hostPath` (read-only) |
 | manifests agent | operator | read everything | token for one directory | non-root, restricted |
@@ -504,6 +549,12 @@ cluster is gone.
 - Whoever may create a Backup can copy every Secret and volume of the
   cluster to a storage; whoever may create a BackupStorage chooses where.
   Both are cluster-scoped kinds: grant them like `cluster-admin`.
+- Hooks: the manager may exec into any pod, but runs only the command a
+  pod's own annotations declare, in that pod, during a backup that
+  selects one of its claims. Whoever may annotate a pod can thereby have
+  a command run in it without the `pods/exec` right; it runs with the
+  pod's identity, which they control already. The chart value
+  `rbac.hooks: false` withholds `pods/exec` (every hook then fails).
 
 ## 9. Distribution and tests
 
@@ -516,6 +567,7 @@ cluster is gone.
   status subresource.
 - End-to-end tests (`test/e2e`, `make e2e`) run on k3d with an S3 server
   and an NFS server in containers: backup and restore of a workload with
-  a `local-path` volume to each destination type, the SQLite and the
+  a `local-path` volume to each destination type, hooks (order, `Fail`
+  and `Continue`), the SQLite and the
   embedded etcd datastore, schedule and retention, import into a second
   cluster.

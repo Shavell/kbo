@@ -156,7 +156,9 @@ file system on the node:
 The copy is file-level and not taken at one instant: files written
 during the copy may be caught in between. Applications that need a
 consistent state (databases) should write a dump into the volume first,
-or be stopped while their volume is copied.
+or stop writing while their volume is copied; a pre-backup and a
+post-backup hook in the pod's annotations do that from the backup itself
+([deployment.md](deployment.md#application-hooks)).
 
 ## What else could be backed up
 

@@ -305,10 +305,55 @@ usable was stored.
   `kubectl annotate pvc <claim> -n <namespace> kbo.kubebench.io/exclude=true`.
 - A backup copies files from the live file system. For a database,
   prefer a consistent dump of its own in the volume, or stop writes while
-  the volume is copied.
+  the volume is copied: [application hooks](#application-hooks) do either
+  from the backup itself.
 - The agents' Jobs stay for a day when they fail; their logs explain
   more: `kubectl -n kbo-system logs job/<job>` (the volume Jobs run in the
   claim's namespace).
+
+## Application hooks
+
+A pod can ask for a command to run in it before its volumes are copied
+and another after, for example to flush and lock a database and unlock
+it again, or to write a dump into the volume. Put the annotations on the
+pod (in a Deployment or StatefulSet: on the pod template):
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        kbo.kubebench.io/pre-backup: "pg_dump -U app app > /var/lib/postgresql/data/dump.sql"
+        kbo.kubebench.io/post-backup: "rm -f /var/lib/postgresql/data/dump.sql"
+        kbo.kubebench.io/hook-container: postgres   # default: the first container
+        kbo.kubebench.io/hook-timeout: 10m          # default: 5m
+        kbo.kubebench.io/hook-on-error: Fail        # or Continue
+```
+
+- The manager runs each command with `/bin/sh -c` in the named
+  container (it needs a shell), with the container's own user and
+  rights, through the API server's `pods/exec`. Only running pods that
+  use a claim the backup copies take part.
+- The pre-backup hook runs once before the first of the pod's claims is
+  copied; the post-backup hook once after all of them ended, also when a
+  copy failed and when the pre-backup hook failed.
+- A pre-backup hook that fails (a non-zero exit status, its timeout, the
+  pod gone) fails the pod's volumes without copying them, unless
+  `hook-on-error` is `Continue`: then they are copied and the backup
+  counts a warning. A failed post-backup hook is a warning.
+- What happened is in the Backup's status, with the exit code and the
+  end of the output of a failed hook, and in `Warning` Events
+  `HookFailed`:
+
+  ```bash
+  kubectl get backup <backup> -o jsonpath='{.status.volumes.hooks}' | jq
+  ```
+
+- Write hooks so that running them twice does no harm: when the manager
+  restarts during a post-backup hook, the hook runs again.
+- `spec.volumes.hooks.enabled: false` on a Backup skips every hook of
+  that run; the chart value `rbac.hooks: false` withholds `pods/exec`
+  from the manager, and every hook then fails.
 
 ## Schedules and retention
 

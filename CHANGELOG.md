@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Application hooks for consistent volume backups: a pod declares a
+  shell command to run before its claims are copied
+  (`kbo.kubebench.io/pre-backup`) and one to run after
+  (`kbo.kubebench.io/post-backup`, also when the copy failed), with the
+  annotations `hook-container`, `hook-timeout` and `hook-on-error`
+  (`Fail` or `Continue`). The manager runs them through `pods/exec` and
+  records each hook in `status.volumes.hooks`; `spec.volumes.hooks.enabled`
+  turns them off for a run, the chart value `rbac.hooks` for the cluster.
+
 ## [0.4.0] - 2026-12-09
 
 ### Added
