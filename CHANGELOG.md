@@ -41,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The project is described as a Kubernetes backup suite; its name is
+  kbo, the Kubernetes Backup Operator (README, chart, image labels,
+  KubeBench plugin).
 - The manifest export of more than eight namespaces first finds, with
   one paged list of the whole cluster per resource, the namespaces that
   hold objects of each resource, and lists each resource only there: an

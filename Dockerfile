@@ -42,8 +42,8 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 ARG VERSION=dev
 ARG COMMIT=none
 ARG DATE=unknown
-LABEL org.opencontainers.image.title="kbo" \
-      org.opencontainers.image.description="Kubernetes backup operator: datastore snapshots, cleaned manifests and volume data to S3-compatible storage, NFS or a volume" \
+LABEL org.opencontainers.image.title="kbo - Kubernetes Backup Operator" \
+      org.opencontainers.image.description="Kubernetes backup suite: datastore snapshots, cleaned manifests and volume data to S3-compatible storage, NFS or a volume" \
       org.opencontainers.image.source="https://github.com/Shavell/kbo" \
       org.opencontainers.image.url="https://github.com/Shavell/kbo" \
       org.opencontainers.image.documentation="https://github.com/Shavell/kbo/tree/main/docs" \

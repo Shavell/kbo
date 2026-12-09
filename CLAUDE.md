@@ -1,9 +1,10 @@
 # kbo — notes for AI assistants
 
-Kubernetes backup operator: etcd or k3s SQLite snapshots, cleaned
-manifests and file-level volume data to S3-compatible storage, NFS or a
-volume. **Go** (the version in `go.mod`), controller-runtime, client-go,
-etcd client, a pure-Go SQLite driver (no cgo). One binary `cmd/kbo` with
+kbo, the Kubernetes Backup Operator, is a Kubernetes backup suite: etcd
+or k3s SQLite snapshots, cleaned manifests and file-level volume data to
+S3-compatible storage, NFS or a volume. **Go** (the version in `go.mod`),
+controller-runtime, client-go, etcd client, a pure-Go SQLite driver (no
+cgo). One binary `cmd/kbo` with
 the commands `manager`, `gateway`, `agent <name>`, `storage` and
 `version`, in one distroless image; API in `api/v1alpha1` (group
 `kbo.kubebench.io`, all kinds cluster-scoped, category `kbo`, short names

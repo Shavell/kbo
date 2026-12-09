@@ -1,4 +1,4 @@
-# kbo
+# kbo: Kubernetes Backup Operator
 
 [![Release](https://img.shields.io/github/v/release/Shavell/kbo?sort=semver)](https://github.com/Shavell/kbo/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/github/license/Shavell/kbo)](LICENSE)
@@ -10,8 +10,8 @@
 [![CodeQL](https://github.com/Shavell/kbo/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Shavell/kbo/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Shavell/kbo/badge)](https://scorecard.dev/viewer/?uri=github.com/Shavell/kbo)
 
-kbo is a backup operator for Kubernetes. It backs up the cluster
-datastore (an etcd snapshot, or the SQLite database of a single-server k3s
+kbo (Kubernetes Backup Operator) is a Kubernetes backup suite. It backs
+up the cluster datastore (an etcd snapshot, or the SQLite database of a single-server k3s
 cluster), every object of the cluster as cleaned YAML manifests, and the
 files of PersistentVolumeClaims, to S3-compatible object storage, an NFS
 export or a volume. It runs **inside the cluster it protects**, is driven
