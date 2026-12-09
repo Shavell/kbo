@@ -166,6 +166,39 @@ metrics="$(kubectl get --raw /api/v1/namespaces/kbo-system/services/kbo-metrics:
 grep -q '^kbo_storage_ready{storage="nfs",type="NFS"} 1' <<<"$metrics" || fail "kbo_storage_ready of nfs is not 1"
 grep -q '^kbo_backup_last_success_timestamp_seconds{schedule="",storage="s3"}' <<<"$metrics" || fail "no last-success metric for s3"
 
+log "encrypted storage"
+"$work/kbo" storage keygen >"$work/age-identity.txt"
+kubectl -n kbo-system create secret generic age-keys --from-file=identity="$work/age-identity.txt" >/dev/null
+kubectl apply -f - >/dev/null <<'EOF'
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata: {name: s3-encrypted}
+spec:
+  prefix: encrypted
+  s3: {endpoint: "http://s3:7070", bucket: kbo, credentialsSecretRef: {name: s3-credentials}}
+  encryption: {secretRef: {name: age-keys}}
+EOF
+wait_for 180 phase_is backupstorage s3-encrypted Ready || fail "storage s3-encrypted is not ready"
+[[ "$(kubectl get backupstorage s3-encrypted -o jsonpath='{.status.encrypted}')" == true ]] || fail "the storage does not report encryption"
+kubectl apply -f - >/dev/null <<'EOF'
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Backup
+metadata: {name: encrypted}
+spec:
+  storageRef: {name: s3-encrypted}
+  etcd: {enabled: false}
+  manifests: {includedNamespaces: [shop]}
+  volumes: {includedNamespaces: [shop]}
+EOF
+finished backup encrypted
+enc_flags=(--s3-endpoint "http://$s3_ip:7070" --s3-bucket kbo --prefix encrypted)
+"$work/kbo" storage verify encrypted "${enc_flags[@]}" --age-identity "$work/age-identity.txt"
+! "$work/kbo" storage verify encrypted "${enc_flags[@]}" >/dev/null 2>&1 || fail "an encrypted backup was readable without the key"
+curl -sf -o "$work/stored-index" --aws-sigv4 "aws:amz:us-east-1:s3" --user "$access_key:$secret_key" \
+  "http://$s3_ip:7070/kbo/encrypted/backups/encrypted/kbo-backup.json" || fail "the stored index cannot be fetched"
+[[ "$(head -c 21 "$work/stored-index")" == "age-encryption.org/v1" ]] || fail "the stored index is not encrypted"
+! grep -q '"formatVersion"' "$work/stored-index" || fail "the stored index holds plaintext"
+
 log "restore after losing the namespace"
 kubectl delete namespace shop --wait --timeout=180s >/dev/null
 kubectl apply -f - >/dev/null <<'EOF'
@@ -173,7 +206,7 @@ apiVersion: kbo.kubebench.io/v1alpha1
 kind: Restore
 metadata: {name: shop}
 spec:
-  backupRef: {name: to-nfs}
+  backupRef: {name: encrypted}
   includedNamespaces: [shop]
 EOF
 finished restore shop

@@ -190,7 +190,9 @@ MiB parts, nothing left behind by an aborted upload) and
 `internal/store/fs` writes to a directory (NFS export or claim, mounted at
 `/storage`): every path is confined with `os.Root`, an object is written
 to a temporary file, synced and renamed, directories are `0750` and files
-`0640`.
+`0640`. With `spec.encryption`, `internal/store/crypt` wraps either of
+them: every object is stored as an age file and decrypted on reading, so
+the layout below is the same inside the encryption.
 
 ## Storage layout
 

@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
+	"github.com/Shavell/kbo/internal/store/crypt"
 )
 
 const (
@@ -83,6 +84,7 @@ func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	status := &storage.Status
 	status.ObservedGeneration = storage.Generation
 	status.Type = storage.Spec.Type()
+	status.Encrypted = storage.Spec.Encryption != nil
 	status.Target = storageTarget(&storage.Spec)
 	status.GatewayURL = r.Config.gatewayURL(storage.Name)
 
@@ -144,6 +146,25 @@ func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 func (r *StorageReconciler) ensure(ctx context.Context, storage *kbov1.BackupStorage) (*problem, error) {
 	cfg := r.Config
 	hashParts := []string{specHash(&storage.Spec)}
+
+	if enc := storage.Spec.Encryption; enc != nil {
+		var keys corev1.Secret
+		err := r.Get(ctx, types.NamespacedName{Namespace: cfg.Namespace, Name: enc.SecretRef.Name}, &keys)
+		if apierrors.IsNotFound(err) {
+			return &problem{ReasonSecretNotFound, fmt.Sprintf("Secret %s/%s with the encryption keys does not exist", cfg.Namespace, enc.SecretRef.Name)}, nil
+		} else if err != nil {
+			return nil, err
+		}
+		if _, err := crypt.ParseKeys(string(keys.Data[SecretKeyAgeIdentity]), string(keys.Data[SecretKeyAgeRecipients])); err != nil ||
+			len(keys.Data[SecretKeyAgeIdentity]) == 0 {
+			reason := fmt.Sprintf("has no key %q", SecretKeyAgeIdentity)
+			if err != nil {
+				reason = err.Error()
+			}
+			return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s with the encryption keys: %s", cfg.Namespace, enc.SecretRef.Name, reason)}, nil
+		}
+		hashParts = append(hashParts, keys.ResourceVersion)
+	}
 
 	switch {
 	case storage.Spec.S3 != nil:
@@ -413,7 +434,8 @@ func (r *StorageReconciler) storagesOfSecret(ctx context.Context, obj client.Obj
 	var requests []reconcile.Request
 	for i := range storages.Items {
 		s := &storages.Items[i]
-		uses := obj.GetName() == gatewayName(s.Name)
+		uses := obj.GetName() == gatewayName(s.Name) ||
+			(s.Spec.Encryption != nil && s.Spec.Encryption.SecretRef.Name == obj.GetName())
 		if s3 := s.Spec.S3; s3 != nil {
 			uses = uses || s3.CredentialsSecretRef.Name == obj.GetName() ||
 				(s3.CABundleSecretRef != nil && s3.CABundleSecretRef.Name == obj.GetName())

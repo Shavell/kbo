@@ -13,12 +13,14 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"filippo.io/age"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
 	"github.com/Shavell/kbo/internal/artifact"
 	"github.com/Shavell/kbo/internal/layout"
 	"github.com/Shavell/kbo/internal/store"
+	"github.com/Shavell/kbo/internal/store/crypt"
 	"github.com/Shavell/kbo/internal/store/fs"
 	"github.com/Shavell/kbo/internal/store/s3"
 )
@@ -31,6 +33,8 @@ Commands:
   list                         the backups in the storage
   show <backup>                the parts and volumes of a backup
   verify <backup>              read every chunk of a backup and check its checksums
+  keygen                       print a new age identity for an encrypted storage,
+                               with its public key as a comment
   download <backup> <part> -o <file>
                                write the verified, decompressed data of one part:
                                "etcd" (the snapshot file), "manifests" (a tar
@@ -45,12 +49,14 @@ Flags of every command:
   --s3-addressing-style <s>    Auto, Path or VirtualHosted
   --s3-ca-file <file>          PEM certificates to trust for the endpoint
   --prefix <path>              the prefix of the BackupStorage
+  --age-identity <file>        age identities of an encrypted storage
+                               (the "identity" key of its encryption Secret)
 `
 
 // storageFlags are the flags that say where the storage is.
 type storageFlags struct {
-	dir, endpoint, bucket, region, addressing, caFile, prefix string
-	output                                                    string
+	dir, endpoint, bucket, region, addressing, caFile, prefix, identity string
+	output                                                              string
 }
 
 func (f *storageFlags) register(fs *flag.FlagSet) {
@@ -61,10 +67,24 @@ func (f *storageFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.addressing, "s3-addressing-style", "", "")
 	fs.StringVar(&f.caFile, "s3-ca-file", "", "")
 	fs.StringVar(&f.prefix, "prefix", "", "")
+	fs.StringVar(&f.identity, "age-identity", "", "")
 }
 
-// open opens the storage the flags describe.
+// open opens the storage the flags describe, decrypting with the age
+// identities when they are given.
 func (f *storageFlags) open() (store.Store, error) {
+	s, err := f.openRaw()
+	if err != nil || f.identity == "" {
+		return s, err
+	}
+	keys, err := readKeys(f.identity, "")
+	if err != nil {
+		return nil, err
+	}
+	return crypt.New(s, keys)
+}
+
+func (f *storageFlags) openRaw() (store.Store, error) {
 	if err := store.ValidatePrefix(f.prefix); err != nil {
 		return nil, fmt.Errorf("--prefix: %w", err)
 	}
@@ -101,6 +121,9 @@ func runStorage(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		return nil
 	}
 	command := args[0]
+	if command == "keygen" {
+		return storageKeygen(stdout)
+	}
 	var flags storageFlags
 	fset := flag.NewFlagSet("kbo storage "+command, flag.ContinueOnError)
 	fset.SetOutput(stderr)
@@ -313,4 +336,16 @@ func formatTime(t *metav1.Time) string {
 		return "-"
 	}
 	return t.UTC().Format(time.RFC3339)
+}
+
+// storageKeygen prints a new post-quantum hybrid age identity in the
+// format of an age identity file, for the "identity" key of an encryption
+// Secret.
+func storageKeygen(stdout io.Writer) error {
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "# created: %s\n# public key: %s\n%s\n", time.Now().UTC().Format(time.RFC3339), id.Recipient(), id)
+	return nil
 }

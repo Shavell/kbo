@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Encrypted storages: with `spec.encryption`, the storage gateway
+  encrypts every object with age before it is stored and decrypts it on
+  reading. The keys are a Secret mounted into the gateway alone; extra
+  recipients allow an offline recovery key, and several identities allow
+  key rotation. Post-quantum hybrid keys are the default, classic X25519
+  keys are accepted. Objects written before encryption stay readable.
+- `kbo storage keygen` prints a new age identity, and the `kbo storage`
+  commands read encrypted storages with `--age-identity`.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added

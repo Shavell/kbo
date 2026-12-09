@@ -25,6 +25,10 @@ type Options struct {
 	// implementation's internal buffer or part size at least twice.
 	// Defaults to 3 MiB.
 	LargeSize int
+	// ListSizesStored says that List reports the sizes of the stored form
+	// of the objects (an encrypting store), so the suite does not compare
+	// them with what was written.
+	ListSizesStored bool
 }
 
 // Run runs the suite. open returns a store with nothing in it; it is called
@@ -50,7 +54,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store, opts Options) {
 		{"DeleteOfAMissingObjectIsNotAnError", testDeleteMissing},
 		{"DeletePrefixRemovesOnlyWhatIsBelow", testDeletePrefix},
 		{"DeletePrefixRefusesTheRoot", testDeletePrefixRoot},
-		{"ListReturnsOneLevel", testList},
+		{"ListReturnsOneLevel", func(t *testing.T, s store.Store) { testList(t, s, opts.ListSizesStored) }},
 		{"ListOfAMissingPrefixIsEmpty", testListMissing},
 		{"InvalidKeysAreRefused", testInvalidKeys},
 		{"ProbeLeavesNothingBehind", testProbe},
@@ -285,7 +289,7 @@ func testDeletePrefixRoot(t *testing.T, s store.Store) {
 	}
 }
 
-func testList(t *testing.T, s store.Store) {
+func testList(t *testing.T, s store.Store, storedSizes bool) {
 	for _, key := range []string{
 		"top.json",
 		"backups/b2/kbo-backup.json",
@@ -306,7 +310,7 @@ func testList(t *testing.T, s store.Store) {
 		var objects []string
 		for _, o := range listing.Objects {
 			objects = append(objects, o.Key)
-			if o.Size != 8 {
+			if !storedSizes && o.Size != 8 {
 				t.Errorf("List(%q): object %q has size %d, want 8", prefix, o.Key, o.Size)
 			}
 		}

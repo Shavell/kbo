@@ -8,7 +8,7 @@ the commands `manager`, `gateway`, `agent <name>`, `storage` and
 `version`, in one distroless image; API in `api/v1alpha1` (group
 `kbo.kubebench.io`, all kinds cluster-scoped, category `kbo`, short names
 `kbst`, `kbb`, `kbs`, `kbr`); code in `internal/` (`controller`,
-`gateway`, `agent/{etcd,manifests,volume,restore}`, `store/{fs,s3}`,
+`gateway`, `agent/{etcd,manifests,volume,restore}`, `store/{fs,s3,crypt}`,
 `artifact`, `layout`, `clean`, `filter`, `retention`); chart in
 `charts/kbo`; manifests in `deploy/kubernetes`; an external KubeBench UI
 plugin in `kubebench-plugin/` (TypeScript, Vite). Contract:

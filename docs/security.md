@@ -129,6 +129,13 @@ that backup's data.
   credentials access to the bucket and prefix of this cluster only, and
   enable the object store's own encryption at rest and versioning or
   object lock if it offers them.
+- **Encryption** (`spec.encryption`): the gateway encrypts every object
+  with age to the configured public keys before it is stored; the
+  storage, and anyone who reads it, sees only ciphertext. The identities
+  are a Secret of the operator namespace mounted into the gateway alone;
+  agents never get them. Keep a copy of an identity outside the cluster,
+  or a recovery recipient: losing every identity loses every encrypted
+  backup.
 - **NFS**: the export is mounted by the kubelet on the gateway's node,
   through a PersistentVolume kbo creates. NFS as configured here has no
   encryption or user authentication: anyone on the network path can read

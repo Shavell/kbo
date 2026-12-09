@@ -21,8 +21,7 @@ Goals, in priority order:
 5. **Distribution** — one image and one binary; Helm chart and a plain
    manifest; k3s, k3d and kubeadm clusters.
 
-Out of scope for v0.1 (see [ROADMAP.md](../ROADMAP.md)): client-side
-encryption, volume snapshots through CSI, hooks in workload pods, block
+Out of scope for v0.1 (see [ROADMAP.md](../ROADMAP.md)): volume snapshots through CSI, hooks in workload pods, block
 volumes, restoring etcd from inside the cluster, incremental backups.
 
 ---
@@ -133,6 +132,15 @@ names sort in order); the checksums are in `artifact.json`.
 ## 4. Storage gateway
 
 Package `internal/gateway`; the package comment lists the protocol.
+
+- **Encryption** (`spec.encryption`, package `internal/store/crypt`): the
+  gateway wraps its storage so that every object is stored as an age
+  file, encrypted to the recipients of the identities and the extra
+  recipients of the Secret, and decrypted with the identities on reading.
+  Sizes reported by Get and Stat are the plaintext's (Stat reads the
+  header); List reports stored sizes. Objects without the age header are
+  read as they are. The storage format of section 3 is unchanged inside
+  the encryption.
 
 - One gateway Deployment (one replica, strategy `Recreate`) and Service
   `kbo-gateway-<storage>` per BackupStorage, port 8443, TLS 1.3.

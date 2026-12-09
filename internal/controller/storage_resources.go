@@ -159,6 +159,26 @@ func (c *Config) gatewayDeployment(storage *kbov1.BackupStorage, configHash stri
 	}}
 	mounts := []corev1.VolumeMount{{Name: gatewaySecretMount, MountPath: GatewaySecretPath, ReadOnly: true}}
 
+	if enc := spec.Encryption; enc != nil {
+		env = append(env,
+			corev1.EnvVar{Name: EnvAgeIdentities, Value: EncryptionPath + "/" + SecretKeyAgeIdentity},
+			corev1.EnvVar{Name: EnvAgeRecipients, Value: EncryptionPath + "/" + SecretKeyAgeRecipients},
+		)
+		volumes = append(volumes, corev1.Volume{Name: "encryption", VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{
+				SecretName: enc.SecretRef.Name,
+				Items: []corev1.KeyToPath{
+					{Key: SecretKeyAgeIdentity, Path: SecretKeyAgeIdentity},
+					{Key: SecretKeyAgeRecipients, Path: SecretKeyAgeRecipients},
+				},
+				// "recipients" may be missing; the controller checks the rest.
+				Optional:    new(true),
+				DefaultMode: ptr.To[int32](0o440),
+			},
+		}})
+		mounts = append(mounts, corev1.VolumeMount{Name: "encryption", MountPath: EncryptionPath, ReadOnly: true})
+	}
+
 	switch {
 	case spec.S3 != nil:
 		s3 := spec.S3

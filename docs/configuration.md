@@ -44,6 +44,7 @@ Exactly one of `s3`, `nfs` and `pvc` is set.
 | `spec.prefix` | `""` | Path below the bucket, export or volume (`clusters/production`): segments of letters, digits, `.`, `_` and `-`, separated by `/`, at most 512 characters. Use one prefix per cluster when clusters share a destination |
 | `spec.readOnly` | `false` | Only read: backups found are imported and can be restored; nothing is written or deleted |
 | `spec.syncPeriod` | `10m` | How often the storage is scanned for backups to import; `0s` turns the scan off |
+| `spec.encryption.secretRef.name` | unset | A Secret of the operator namespace with the key `identity` (age identities, one per line) and optionally `recipients` (more public keys, one per line); the gateway encrypts every object to all of them ([deployment.md](deployment.md#encryption)) |
 | `spec.gateway.resources` | the chart's `gateway.resources` | Resources of the gateway container |
 | `spec.gateway.nodeSelector` | unset | Node selector of the gateway pod |
 | `spec.gateway.tolerations` | unset | Tolerations of the gateway pod |

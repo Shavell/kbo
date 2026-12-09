@@ -35,6 +35,8 @@ tar, YAML and JSON that standard tools can read without kbo.
 - **Schedules and retention** — cron schedules in a time zone, keep the
   last N, daily, weekly and monthly; failed runs never push out good
   backups.
+- **Encryption** — optional age encryption of everything a storage holds,
+  with post-quantum keys that only the storage gateway sees.
 - **Metrics and alerts** — readiness of storages, age, size and run time
   of the newest backup per schedule, failed runs; optional Prometheus
   alert rules in the chart.

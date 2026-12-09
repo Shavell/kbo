@@ -73,6 +73,8 @@ const (
 	EnvTLSKey          = "KBO_TLS_KEY"
 	EnvTokenKey        = "KBO_TOKEN_KEY"
 	EnvListen          = "KBO_LISTEN"
+	EnvAgeIdentities   = "KBO_AGE_IDENTITY_FILE"
+	EnvAgeRecipients   = "KBO_AGE_RECIPIENTS_FILE"
 )
 
 // Paths inside the pods kbo creates.
@@ -83,6 +85,8 @@ const (
 	StorageMountPath = "/storage"
 	// GatewaySecretPath is where a gateway finds its key and certificate.
 	GatewaySecretPath = "/etc/kbo/gateway"
+	// EncryptionPath is where a gateway finds its age keys.
+	EncryptionPath = "/etc/kbo/encryption"
 	// CABundlePath is where a gateway finds extra CA certificates for S3.
 	CABundlePath = "/etc/kbo/ca"
 	// EtcdTLSPath is where the datastore agent finds etcd's certificates.
@@ -102,6 +106,8 @@ const (
 	SecretKeyTLSCert         = "tls.crt"
 	SecretKeyTLSKey          = "tls.key"
 	SecretKeyCACert          = "ca.crt"
+	SecretKeyAgeIdentity     = "identity"
+	SecretKeyAgeRecipients   = "recipients"
 )
 
 // AnnotationConfigHash on a gateway's pod template changes whenever

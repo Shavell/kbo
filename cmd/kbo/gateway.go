@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	iofs "io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/Shavell/kbo/internal/controller"
 	"github.com/Shavell/kbo/internal/gateway"
 	"github.com/Shavell/kbo/internal/store"
+	"github.com/Shavell/kbo/internal/store/crypt"
 	"github.com/Shavell/kbo/internal/store/fs"
 	"github.com/Shavell/kbo/internal/store/s3"
 	"github.com/Shavell/kbo/internal/version"
@@ -49,6 +51,9 @@ func runGateway(ctx context.Context, log *slog.Logger) error {
 		return err
 	}
 
+	if backend, err = encrypted(backend); err != nil {
+		return err
+	}
 	server := &gateway.Server{Store: backend, Key: key, ReadOnly: readOnly, Log: log}
 	go server.RunProbes(ctx)
 
@@ -137,4 +142,34 @@ func openStore(ctx context.Context, readOnly bool, log *slog.Logger) (store.Stor
 	default:
 		return nil, fmt.Errorf("%s=%q: want s3 or fs", controller.EnvStoreType, kind)
 	}
+}
+
+// encrypted wraps the store in encryption when the gateway has age keys.
+func encrypted(s store.Store) (store.Store, error) {
+	identities := os.Getenv(controller.EnvAgeIdentities)
+	if identities == "" {
+		return s, nil
+	}
+	keys, err := readKeys(identities, os.Getenv(controller.EnvAgeRecipients))
+	if err != nil {
+		return nil, err
+	}
+	return crypt.New(s, keys)
+}
+
+// readKeys reads an age identity file and an optional recipients file;
+// a recipients file that does not exist counts as empty.
+func readKeys(identityFile, recipientsFile string) (crypt.Keys, error) {
+	identities, err := os.ReadFile(identityFile) //nolint:gosec // a path the operator or the administrator sets
+	if err != nil {
+		return crypt.Keys{}, fmt.Errorf("age identity: %w", err)
+	}
+	var recipients []byte
+	if recipientsFile != "" {
+		recipients, err = os.ReadFile(recipientsFile) //nolint:gosec // as above
+		if err != nil && !errors.Is(err, iofs.ErrNotExist) {
+			return crypt.Keys{}, fmt.Errorf("age recipients: %w", err)
+		}
+	}
+	return crypt.ParseKeys(string(identities), string(recipients))
 }

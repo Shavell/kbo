@@ -1594,6 +1594,10 @@ spec:
     - jsonPath: .status.phase
       name: Phase
       type: string
+    - jsonPath: .status.encrypted
+      name: Encrypted
+      priority: 1
+      type: boolean
     - jsonPath: .status.backups
       name: Backups
       type: integer
@@ -1635,6 +1639,32 @@ spec:
               BackupStorageSpec describes where backups are stored. Exactly one of s3,
               nfs and pvc is set.
             properties:
+              encryption:
+                description: |-
+                  Encryption encrypts every object before it reaches the storage. The
+                  keys stay in the storage gateway; no other pod sees them.
+                properties:
+                  secretRef:
+                    description: |-
+                      SecretRef names a Secret in the operator namespace with the key
+                      "identity": one or more age identities ("AGE-SECRET-KEY-1…", one per
+                      line, as age-keygen writes them). Objects are encrypted to each
+                      identity's public key and decrypted with any of them, so keys can be
+                      rotated by adding the new identity first. The optional key
+                      "recipients" lists more public keys ("age1…", one per line) that can
+                      decrypt every object, such as a recovery key kept offline.
+                    properties:
+                      name:
+                        description: Name of the Secret in the operator namespace.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                required:
+                - secretRef
+                type: object
               gateway:
                 description: |-
                   Gateway tunes the storage gateway pod, the only pod that holds the
@@ -1975,6 +2005,9 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              encrypted:
+                description: Encrypted says that the gateway encrypts what it stores.
+                type: boolean
               gatewayURL:
                 description: GatewayURL is the in-cluster address of the storage gateway.
                 type: string

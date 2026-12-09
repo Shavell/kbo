@@ -60,6 +60,11 @@ type BackupStorageSpec struct {
 	// +optional
 	SyncPeriod *metav1.Duration `json:"syncPeriod,omitempty"`
 
+	// Encryption encrypts every object before it reaches the storage. The
+	// keys stay in the storage gateway; no other pod sees them.
+	// +optional
+	Encryption *EncryptionSpec `json:"encryption,omitempty"`
+
 	// Gateway tunes the storage gateway pod, the only pod that holds the
 	// credentials of this storage or mounts it.
 	// +optional
@@ -151,6 +156,19 @@ type PVCStorageSpec struct {
 	ClaimName string `json:"claimName"`
 }
 
+// EncryptionSpec configures the encryption of a storage's objects with
+// age: X25519 public-key encryption with authenticated chunks.
+type EncryptionSpec struct {
+	// SecretRef names a Secret in the operator namespace with the key
+	// "identity": one or more age identities ("AGE-SECRET-KEY-1…", one per
+	// line, as age-keygen writes them). Objects are encrypted to each
+	// identity's public key and decrypted with any of them, so keys can be
+	// rotated by adding the new identity first. The optional key
+	// "recipients" lists more public keys ("age1…", one per line) that can
+	// decrypt every object, such as a recovery key kept offline.
+	SecretRef SecretReference `json:"secretRef"`
+}
+
 // GatewaySpec tunes the storage gateway pod of a BackupStorage.
 type GatewaySpec struct {
 	// Resources of the gateway container.
@@ -211,6 +229,10 @@ type BackupStorageStatus struct {
 	// +optional
 	Type StorageType `json:"type,omitempty"`
 
+	// Encrypted says that the gateway encrypts what it stores.
+	// +optional
+	Encrypted bool `json:"encrypted,omitempty"`
+
 	// Target is a display form of the destination, for example
 	// "s3://bucket/prefix" or "nfs://server/path".
 	// +optional
@@ -258,6 +280,7 @@ type BackupStorageStatus struct {
 // +kubebuilder:printcolumn:name="Type",type=string,JSONPath=`.status.type`
 // +kubebuilder:printcolumn:name="Target",type=string,JSONPath=`.status.target`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Encrypted",type=boolean,JSONPath=`.status.encrypted`,priority=1
 // +kubebuilder:printcolumn:name="Backups",type=integer,JSONPath=`.status.backups`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:printcolumn:name="Message",type=string,JSONPath=`.status.message`,priority=1

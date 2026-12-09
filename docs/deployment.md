@@ -227,6 +227,52 @@ file system (`ReadWriteMany`) lets the gateway move between nodes. The
 gateway sets `fsGroup` to its group so that it can write to volumes that
 support it. A claim that a BackupStorage uses is never itself backed up.
 
+### Encryption
+
+Any storage can encrypt what it holds. The storage gateway encrypts every
+object with age before it leaves the cluster and decrypts it on reading;
+the keys stay in the gateway pod, as the storage credentials do, and the
+storage only ever sees ciphertext. Agents and the backup format do not
+change.
+
+```bash
+kbo storage keygen >kbo-age.txt          # a post-quantum age identity, with its public key as a comment
+kubectl -n kbo-system create secret generic kbo-age --from-file=identity=kbo-age.txt
+```
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata:
+  name: s3
+spec:
+  s3:
+    endpoint: https://s3.example.com
+    bucket: backups
+    credentialsSecretRef:
+      name: s3-credentials
+  encryption:
+    secretRef:
+      name: kbo-age
+```
+
+`kubectl get backupstorage -o wide` shows `Encrypted`. Keep a copy of the
+identity outside the cluster: **without it no encrypted backup can be
+read**, by kbo or anyone else. Two ways to make that safe:
+
+- the key `recipients` of the same Secret lists more public keys, one per
+  line, that can decrypt every object; keep the matching identity of one
+  of them offline as a recovery key;
+- to change keys, add the new identity as a second line of `identity`,
+  let the backups made with the old one expire, then remove the old line.
+
+Objects written before encryption was turned on stay readable. All keys
+of one storage must be of one family: post-quantum (`AGE-SECRET-KEY-PQ-1…`,
+`age1pq1…`, what `kbo storage keygen` writes) or classic X25519
+(`AGE-SECRET-KEY-1…`, `age1…`). The `kbo storage` commands read an
+encrypted storage with `--age-identity kbo-age.txt`; every stored object is
+also an ordinary age file (`age --decrypt -i kbo-age.txt …`).
+
 ## First backup
 
 ```yaml
