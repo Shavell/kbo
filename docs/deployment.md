@@ -174,7 +174,10 @@ spec:
   (`s3:ListBucket`), read (`s3:GetObject`), write (`s3:PutObject`),
   delete (`s3:DeleteObject`) and abort multipart uploads
   (`s3:AbortMultipartUpload`). A `readOnly` storage needs list and read
-  only.
+  only. With `s3:ListBucketMultipartUploads` as well, the gateway also
+  aborts uploads that an interrupted writer left pending: those below a
+  backup that is deleted or a part that is written again, and at its
+  start those older than a day.
 - A private certificate authority goes into a Secret key named by
   `caBundleSecretRef`; `insecureSkipTLSVerify` is for tests.
 - Uploads are multipart with 16 MiB parts. Every upload in progress

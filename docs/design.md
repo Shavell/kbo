@@ -244,7 +244,10 @@ Package `internal/gateway`; the package comment lists the protocol.
   uses virtual-hosted addressing for known public endpoints and
   path-style otherwise; `Path` and `VirtualHosted` force one; multipart
   uploads with 16 MiB parts; an aborted upload leaves no object and no
-  pending multipart upload; an object that fits in one part is sent as a
+  pending multipart upload; deleting a prefix also aborts the pending
+  uploads below it, and the gateway aborts at its start those older than
+  a day (the writer died, or could not reach the server to abort them);
+  an object that fits in one part is sent as a
   single request.
 - **Files** (`internal/store/fs`): all operations are confined to the root
   directory (`os.Root`); an object is written to a temporary file, synced
