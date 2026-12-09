@@ -132,7 +132,8 @@ with the phase (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 `method`, `Snapshot` or `Live`, once its copy started; `claimUID` and
 `volumeName`; `type`, `Full` or `Incremental`; for an incremental copy its
 `parent` Backup, its `depth` in the chain and `bytesSaved`, the file
-contents not stored again),
+contents not stored again; its `files` and `bytes` count only the new and
+changed entries it stored),
 `volumes.hooks` with the hooks of every pod that uses a selected claim
 (`namespace`, `pod`, `uid`, `container`, `claims`, `timeout`, `onError`,
 and `preBackup` and `postBackup` with `phase` — `Pending`, `Running`,

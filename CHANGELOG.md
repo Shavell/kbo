@@ -21,9 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and verify every copy; `kbo storage verify` checks the chain. The data
   of a backup stays while incremental copies of other backups depend on
   it, and retention keeps the parents of the backups it keeps. Each
-  volume's status has `type`, `parent`, `depth` and `bytesSaved`.
+  volume's status has `type`, `parent`, `depth` and `bytesSaved`; the
+  KubeBench plugin's backup details and the MCP tool
+  `list_backup_contents` show them, and `list_backup_contents` lists the
+  files of an incremental copy (the whole tree) from its file index.
   Backups with incremental copies use storage format 2, which older kbo
-  versions refuse; all other backups keep format 1.
+  versions refuse; all other backups keep format 1. Do not go back to an
+  older kbo once a backup has incremental copies: it cannot restore them,
+  and its retention and `ttl` would delete parents that newer backups
+  still need.
 
 - Application hooks for consistent volume backups: a pod declares a
   shell command to run before its claims are copied
@@ -73,6 +79,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   VolumeSnapshotClasses. A cluster that serves the VolumeSnapshot API now
   backs up its CSI claims from snapshots by default; set
   `spec.volumes.snapshot: Never` to keep live copies.
+- Every volume copy, also a full one, now stores a file index next to its
+  archive (`files.jsonl.zst.*`, listed in the descriptor, counted in
+  `storedBytes`). Descriptors of full copies keep storage format 1, so
+  older kbo versions still read them.
+- Deleting a Backup whose data an incremental copy of another Backup is
+  based on waits in phase `Deleting` until that Backup is gone, and a
+  schedule's retention keeps such parents: with `keepLast: N` a schedule
+  holds up to `N + fullEvery - 1` backups. Backups without incremental
+  copies are not affected.
 
 ### Fixed
 

@@ -534,7 +534,10 @@ spec:
   retain their data too.
 - Older kbo versions cannot read backups with incremental copies (their
   index and descriptors have storage format 2) and say so; backups with
-  full copies only stay readable by them.
+  full copies only stay readable by them. Once a backup has incremental
+  copies, do not go back to an older kbo: besides not restoring them, its
+  retention and `ttl` do not know the chains and would delete parents
+  that newer backups need.
 - One-off Backups default to `mode: Never`. A one-off Backup with `Auto`
   is based on earlier one-off Backups (those of no schedule).
 
@@ -765,7 +768,9 @@ The CRDs are templates of the chart, so `helm upgrade` updates them with
 the operator. With `crds.create=false`, apply the release's
 `kbo-crds.yaml` first. Gateways restart with the new image; backups in
 the storage keep their format, and a reader refuses only a format version
-newer than its own.
+newer than its own. Going back to an older version is not supported once
+the newer one wrote a format the older cannot read (for example
+[incremental volume copies](#incremental-volume-copies)).
 
 ## Uninstall
 

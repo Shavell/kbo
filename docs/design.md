@@ -582,7 +582,9 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
     not meet (deleted, renamed, or left out with a warning now).
   The index of the copy lists the whole tree; unchanged entries keep the
   parent's checksum and layer. The Result reports the parent, the depth
-  and the content bytes not stored again (`bytesSaved`). A parent that
+  and the content bytes not stored again (`bytesSaved`); its `files` and
+  `bytes` (and so the status item's) count what the copy archived, for an
+  incremental copy the new and changed entries only. A parent that
   cannot be used (missing, of another claim, without file index, an index
   that does not read to the end with its checksum) makes the agent start
   over with a full copy and a warning that says why; the status then
