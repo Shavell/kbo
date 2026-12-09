@@ -50,10 +50,17 @@ archive itself, as a stream, through the storage's gateway:
   end (`truncated: true` then says that more entries may follow).
 - Encrypted storages are listed like others: the gateway decrypts.
 
-The gateways are only reachable inside the cluster, so the listings work
-from the in-cluster server. `--storage-contents=false` (chart value
-`mcp.storageContents: false`) leaves the tool with the parts from the
-status only.
+The listings need `--storage-contents` (chart value
+`mcp.storageContents: true`); without it, the default, the tool lists
+the parts from the status only. The gateways are only reachable inside
+the cluster, so the listings work from the in-cluster server.
+
+The tool returns names, never contents, but a reader key is not limited
+to names: whoever takes over the server's pod, or may get the Secret
+`kbo-read-access`, can read every byte of every backup, the Secrets of
+the manifest archives and the datastore snapshots included. Turn the
+listings on only where the MCP server is protected like a component that
+may read every Secret of the cluster.
 
 ## On your machine (standard input and output)
 
@@ -97,16 +104,17 @@ without it is refused with 401. The chart generates the token once and
 keeps it across upgrades, or uses `mcp.existingSecret` (key `token`).
 The server's ServiceAccount may only read kbo's kinds, and with
 `mcp.allowWrite` also create and delete Backups and Restores and patch
-BackupSchedules; with `mcp.storageContents` (the default) it may also get
-the Secret `kbo-read-access` (see above). It cannot read any other Secret
-or resource. Expose the
-Service outside the cluster only through TLS (an Ingress or a gateway).
+BackupSchedules; with `mcp.storageContents` it may also get the Secret
+`kbo-read-access` (see above). It cannot read any other Secret or
+resource. Expose the Service outside the cluster only through TLS (an
+Ingress or a gateway).
 
 ## Security
 
 An assistant with `list_backup_contents` sees the names of every object
-and file in a backup, not their contents. An assistant with the writing tools can start a restore, which writes
-objects into the cluster, and delete backups with their data. Give
+and file in a backup, not their contents (the server itself could read
+them, see above). An assistant with the writing tools can start a
+restore, which writes objects into the cluster, and delete backups with their data. Give
 `--allow-write` only to assistants whose actions you review, and prefer
 the read-only server for monitoring. Everything the tools do is visible as
 changes of kbo's objects and in the API server's audit log under the

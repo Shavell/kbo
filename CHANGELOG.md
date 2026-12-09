@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every storage gateway has a reader key that signs read tokens only. The
   operator keeps the reader keys and gateway certificates in the Secret
   `kbo-read-access`; the chart lets the MCP server get that one Secret
-  (`mcp.storageContents`, on by default).
+  (`mcp.storageContents`, off by default).
 
 ### Fixed
 

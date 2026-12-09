@@ -127,8 +127,11 @@ storage's reader key and certificate into the Secret `kbo-read-access`
 (keys `<storage>.reader-token-key` and `<storage>.tls.crt`); the MCP
 server, the only reader outside the operator, may get that one Secret and
 signs `r` tokens for the directory of the part it lists, valid for 10
-minutes. Leave `mcp.storageContents` off if no assistant should see what
-backups hold.
+minutes. The reader keys themselves are not limited to a prefix or a
+time: whoever holds them reads every backup in full, Secrets and
+datastore snapshots included. `mcp.storageContents` is therefore off by
+default; turn it on only where the MCP server is protected like a
+component that may read every Secret of the cluster.
 
 Tokens are passed to agents as environment variables of their Jobs, so
 whoever may read Pods or Jobs in the agent's namespace can see them

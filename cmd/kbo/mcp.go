@@ -39,11 +39,12 @@ can also take a backup, start a restore, suspend or resume a schedule and
 delete a backup. They act with the identity of the kubeconfig (or, in a
 pod, of its ServiceAccount).
 
-list_backup_contents also lists the objects and files inside a backup. It
-reads them through the storage's gateway with short-lived read tokens,
-signed with the reader key from the Secret kbo-read-access in the operator
-namespace; that needs get on that Secret and a network path to the
-gateways, so in practice the server must run in the cluster.
+With --storage-contents, list_backup_contents also lists the objects and
+files inside a backup. It reads them through the storage's gateway with
+short-lived read tokens, signed with the reader key from the Secret
+kbo-read-access in the operator namespace; that needs get on that Secret
+and a network path to the gateways, so in practice the server must run in
+the cluster. The reader keys read every backup in full.
 
 Flags:
 `
@@ -63,7 +64,7 @@ func runMCP(ctx context.Context, args []string, stderr io.Writer) error {
 	listen := fs.String("listen", "", "serve streamable HTTP on this address, e.g. :8090, instead of standard input and output")
 	tokenFile := fs.String("token-file", "", "file with the bearer token HTTP clients must send (default: $KBO_MCP_TOKEN)")
 	namespace := fs.String("namespace", cmp.Or(os.Getenv("POD_NAMESPACE"), "kbo-system"), "the operator namespace, with the gateways and the Secret "+controller.ReadAccessSecret)
-	storageContents := fs.Bool("storage-contents", true, "let list_backup_contents read manifest and volume archives through the gateways")
+	storageContents := fs.Bool("storage-contents", false, "let list_backup_contents read manifest and volume archives through the gateways")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

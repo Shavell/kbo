@@ -63,7 +63,7 @@ when its `deletionPolicy` is `Delete` and the operator still runs.
 | `prometheusRule.labels`, `severity`, `maxBackupAgeSeconds` | `{}`, `warning`, `93600` | Rule labels, alert severity, the age of the newest completed backup that alerts |
 | `mcp.enabled` | `false` | Run the MCP server for AI assistants (`kbo mcp` over HTTP at `/mcp`, behind a bearer token) |
 | `mcp.allowWrite` | `false` | Add the tools that take backups, start restores, suspend schedules and delete backups |
-| `mcp.storageContents` | `true` | Let `list_backup_contents` list the objects and files inside a backup, read through the gateways with read-only tokens (grants `get` on the Secret `kbo-read-access`) |
+| `mcp.storageContents` | `false` | Let `list_backup_contents` list the objects and files inside a backup, read through the gateways with read-only tokens (grants `get` on the Secret `kbo-read-access`, whose keys read every backup in full) |
 | `mcp.existingSecret` | `""` | Secret with the key `token`; empty generates one, kept across upgrades |
 | `mcp.service.port` | `8090` | Port of the MCP Service |
 | `mcp.resources` | requests 10m/32Mi, limit 128Mi | Resources of the MCP server |
