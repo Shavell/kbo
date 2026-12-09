@@ -74,7 +74,13 @@ func (e *RemoteExecutor) Exec(ctx context.Context, namespace, pod, container str
 	case ctx.Err() != nil:
 		return -1, ctx.Err()
 	}
-	return -1, fmt.Errorf("exec in pod %s/%s: %w", namespace, pod, err)
+	// A failed request names its URL, and the query of that URL holds the
+	// command: the error ends up in the Backup's status and an Event.
+	message := err.Error()
+	if query := req.URL().RawQuery; query != "" {
+		message = strings.ReplaceAll(message, query, "<options>")
+	}
+	return -1, fmt.Errorf("exec in pod %s/%s: %s", namespace, pod, message)
 }
 
 // tailBuffer keeps the last bytes written to it. Writes may come from two
