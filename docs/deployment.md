@@ -771,6 +771,11 @@ running backups and restores finish first (`kubectl get kbo`).
 | Helm | `helm upgrade kbo oci://ghcr.io/shavell/charts/kbo --version <new> -n kbo-system --reset-then-reuse-values` |
 | Manifests | `kubectl apply -f https://github.com/Shavell/kbo/releases/download/v<new>/kbo.yaml` |
 
+`--reset-then-reuse-values` needs Helm 3.14 or newer. With an older Helm,
+`--reuse-values` works as well: it keeps the defaults of the installed
+chart, and the chart treats a value that a newer chart added and the
+older one lacked (such as `rbac.hooks`) as its default.
+
 The CRDs are templates of the chart, so `helm upgrade` updates them with
 the operator. With `crds.create=false`, apply the release's
 `kbo-crds.yaml` first. Gateways restart with the new image; backups in

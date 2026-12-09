@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Chart: after `helm upgrade --reuse-values` from 0.4.0 the operator's
+  ClusterRole lacked `pods/exec`, so every backup hook failed: the old
+  chart's defaults have no `rbac.hooks`. An unset `rbac.hooks` now means
+  `true`. The upgrade documentation says that `--reset-then-reuse-values`
+  needs Helm 3.14.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added

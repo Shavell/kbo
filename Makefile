@@ -92,6 +92,10 @@ chart-lint: ## Lint and render the chart with every values file in charts/kbo/ci
 	  echo "== $$f"; helm lint charts/kbo -f $$f >/dev/null; \
 	  helm template kbo charts/kbo -n kbo-system --kube-version 1.35.0 -f $$f >/dev/null; \
 	done
+	@# "helm upgrade --reuse-values" from an older chart renders without the
+	@# values that chart did not have; their defaults must still hold.
+	helm template kbo charts/kbo -n kbo-system --kube-version 1.35.0 --set rbac.hooks=null | grep -q 'resources: \[pods/exec\]' || \
+	  { echo "rbac.hooks unset does not default to true"; exit 1; }
 	scripts/render-manifests.sh --check
 
 alert-test: ## Check the chart's alert rules and run their unit tests (test/alerts)
