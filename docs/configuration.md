@@ -215,8 +215,8 @@ Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 | Key | On | Meaning |
 |---|---|---|
 | `kbo.kubebench.io/exclude: "true"` | PersistentVolumeClaim or Namespace | Leave the claim's (or every claim's of the namespace) volume data out of every backup; the manifests are still exported |
-| `kbo.kubebench.io/pre-backup` | Pod | Shell command (`/bin/sh -c`) the manager runs in the pod before a backup copies its claims |
-| `kbo.kubebench.io/post-backup` | Pod | Shell command run after all of the pod's claims were copied or failed, also after a failed pre-backup hook |
+| `kbo.kubebench.io/pre-backup` | Pod | Shell command (`/bin/sh -c`) the manager runs in the pod before a backup copies or snapshots its claims |
+| `kbo.kubebench.io/post-backup` | Pod | Shell command run after all of the pod's claims were copied or failed (a claim read from a snapshot: once the snapshot is ready to use), also after a failed pre-backup hook |
 | `kbo.kubebench.io/hook-container` | Pod | Container the hooks run in; the first container by default |
 | `kbo.kubebench.io/hook-timeout` | Pod | Bound of each hook, `1s` to `24h`; `5m` by default |
 | `kbo.kubebench.io/hook-on-error` | Pod | `Fail` (default): a failed pre-backup hook fails the pod's volumes without copying them; `Continue`: they are copied with a warning |

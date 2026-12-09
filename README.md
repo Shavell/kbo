@@ -29,9 +29,11 @@ tar, YAML and JSON that standard tools can read without kbo.
   they can be applied to this or another cluster.
 - **Volume data** — a file-level PAX tar of each claim, of any
   provisioner, with owners, modes, times, hard links and extended
-  attributes; volumes of the `local-path` provisioner included.
-  Pre-backup and post-backup hooks in pod annotations quiesce an
-  application, or dump a database into its volume, around the copy.
+  attributes; volumes of the `local-path` provisioner included. Claims
+  of a CSI driver with snapshot support are read from a VolumeSnapshot
+  taken at one instant. Pre-backup and post-backup hooks in pod
+  annotations quiesce an application, or dump a database into its
+  volume, around the copy or the snapshot.
 - **Restore** — namespaces, claims, volume data, then workloads, in that
   order; namespace mapping; existing objects skipped or updated.
 - **Schedules and retention** — cron schedules in a time zone, keep the
