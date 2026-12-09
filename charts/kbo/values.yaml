@@ -80,6 +80,10 @@ rbac:
   # Restore of manifests then fails until you bind the ServiceAccount
   # "<fullname>-agent-restore" yourself.
   restore: true
+  # The operator may run commands in pods (pods/exec) to run the
+  # pre-backup and post-backup hooks that workload pods declare in their
+  # annotations. false leaves that right out; every hook then fails.
+  hooks: true
 
 # Prometheus metrics of the operator on the container port "metrics".
 metrics:

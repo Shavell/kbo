@@ -27,6 +27,14 @@ rules:
   - apiGroups: [""]
     resources: [pods, persistentvolumeclaims, namespaces, nodes, events]
     verbs: [get, list, watch]
+  {{- if .Values.rbac.hooks }}
+  # Hooks: the operator runs the pre-backup and post-backup commands that a
+  # pod declares in its kbo.kubebench.io/* annotations inside that pod. It
+  # never runs a command of its own choosing.
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [create]
+  {{- end }}
   # The PersistentVolume that mounts an NFS storage into its gateway.
   - apiGroups: [""]
     resources: [persistentvolumes]

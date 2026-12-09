@@ -86,7 +86,7 @@
     "rbac": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "create": { "type": "boolean" }, "restore": { "type": "boolean" } }
+      "properties": { "create": { "type": "boolean" }, "restore": { "type": "boolean" }, "hooks": { "type": "boolean" } }
     },
     "metrics": {
       "type": "object",

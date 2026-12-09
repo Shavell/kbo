@@ -52,6 +52,7 @@ when its `deletionPolicy` is `Delete` and the operator still runs.
 | `serviceAccount.name` | the release fullname | Its name |
 | `serviceAccount.annotations` | `{}` | Its annotations |
 | `rbac.create` | `true` | Create the roles of the operator and the agents |
+| `rbac.hooks` | `true` | Let the operator run the hook commands that pods declare (`pods/exec`); without it every hook fails |
 | `rbac.restore` | `true` | Bind the restore agent to `cluster-admin`; without it a restore of manifests fails until you grant what it needs |
 | `metrics.enabled` | `true` | Serve Prometheus metrics on port 8080 with a Service |
 | `metrics.service.port` | `8080` | Port of the metrics Service |
@@ -78,7 +79,7 @@ when its `deletionPolicy` is `Delete` and the operator still runs.
 
 | Account | Scope | Rights |
 |---|---|---|
-| operator | cluster | its own kinds; Jobs; read pods, claims, namespaces, nodes and events; create and delete PersistentVolumes (for NFS storages) |
+| operator | cluster | its own kinds; Jobs; read pods, claims, namespaces, nodes and events; create and delete PersistentVolumes (for NFS storages); `pods/exec` for hooks (with `rbac.hooks`) |
 | operator | its namespace | Deployments, Services, Secrets, claims (the gateways), its lease |
 | manifest agent | cluster | `get` and `list` on every resource, Secrets included |
 | restore agent | cluster | `cluster-admin` (with `rbac.restore`) |

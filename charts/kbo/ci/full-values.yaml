@@ -17,6 +17,7 @@ agents:
     limits: {memory: 4Gi}
 rbac:
   restore: false
+  hooks: false
 serviceMonitor:
   enabled: true
   labels: {release: monitoring}
