@@ -64,9 +64,15 @@ func runAgent(ctx context.Context, args []string, log *slog.Logger, stderr io.Wr
 	return 0
 }
 
+// gatewayWait bounds how long an agent waits for its gateway to be ready,
+// and gatewayPoll how often it asks.
+var gatewayWait, gatewayPoll = 3 * time.Minute, 2 * time.Second
+
 // openGateway returns the client for the gateway the agent's environment
-// names, and the directory the agent works on.
-func openGateway(tokenEnv, prefixEnv string) (*gateway.Client, string, error) {
+// names, and the directory the agent works on, once the gateway is ready:
+// a gateway restarts when its storage changes and when kbo is upgraded,
+// and an agent started meanwhile would fail on its first request.
+func openGateway(ctx context.Context, tokenEnv, prefixEnv string) (*gateway.Client, string, error) {
 	url, err := requireEnv(controller.EnvGatewayURL)
 	if err != nil {
 		return nil, "", err
@@ -81,6 +87,10 @@ func openGateway(tokenEnv, prefixEnv string) (*gateway.Client, string, error) {
 	}
 	client, err := gateway.NewClient(url, token, []byte(os.Getenv(controller.EnvGatewayCA)))
 	if err != nil {
+		return nil, "", err
+	}
+	if err := client.WaitReady(ctx, gatewayWait, gatewayPoll); err != nil {
+		client.Close()
 		return nil, "", err
 	}
 	return client, prefix, nil
@@ -134,7 +144,7 @@ func kubeClients() (discovery.DiscoveryInterface, dynamic.Interface, error) {
 }
 
 func agentEtcd(ctx context.Context, log *slog.Logger) (agent.Result, error) {
-	gw, prefix, err := openGateway(controller.EnvGatewayToken, controller.EnvPrefix)
+	gw, prefix, err := openGateway(ctx, controller.EnvGatewayToken, controller.EnvPrefix)
 	if err != nil {
 		return agent.Result{}, err
 	}
@@ -168,7 +178,7 @@ func agentEtcd(ctx context.Context, log *slog.Logger) (agent.Result, error) {
 }
 
 func agentManifests(ctx context.Context, log *slog.Logger) (agent.Result, error) {
-	gw, prefix, err := openGateway(controller.EnvGatewayToken, controller.EnvPrefix)
+	gw, prefix, err := openGateway(ctx, controller.EnvGatewayToken, controller.EnvPrefix)
 	if err != nil {
 		return agent.Result{}, err
 	}
@@ -188,7 +198,7 @@ func agentManifests(ctx context.Context, log *slog.Logger) (agent.Result, error)
 }
 
 func agentVolumeBackup(ctx context.Context, log *slog.Logger) (agent.Result, error) {
-	gw, prefix, err := openGateway(controller.EnvGatewayToken, controller.EnvPrefix)
+	gw, prefix, err := openGateway(ctx, controller.EnvGatewayToken, controller.EnvPrefix)
 	if err != nil {
 		return agent.Result{}, err
 	}
@@ -227,7 +237,7 @@ func agentVolumeBackup(ctx context.Context, log *slog.Logger) (agent.Result, err
 	}
 	if parent := os.Getenv(controller.EnvParentBackup); parent != "" {
 		// The parent's directory, readable with a token of its own.
-		pgw, parentPrefix, err := openGateway(controller.EnvParentToken, controller.EnvParentPrefix)
+		pgw, parentPrefix, err := openGateway(ctx, controller.EnvParentToken, controller.EnvParentPrefix)
 		if err != nil {
 			return agent.Result{}, err
 		}
@@ -240,7 +250,7 @@ func agentVolumeBackup(ctx context.Context, log *slog.Logger) (agent.Result, err
 }
 
 func agentVolumeRestore(ctx context.Context, log *slog.Logger) (agent.Result, error) {
-	gw, prefix, err := openGateway(controller.EnvGatewayToken, controller.EnvPrefix)
+	gw, prefix, err := openGateway(ctx, controller.EnvGatewayToken, controller.EnvPrefix)
 	if err != nil {
 		return agent.Result{}, err
 	}
@@ -294,12 +304,12 @@ func chainLayers() ([]incremental.Layer, func(), error) {
 }
 
 func agentManifestsRestore(ctx context.Context, log *slog.Logger) (agent.Result, error) {
-	source, prefix, err := openGateway(controller.EnvGatewayToken, controller.EnvPrefix)
+	source, prefix, err := openGateway(ctx, controller.EnvGatewayToken, controller.EnvPrefix)
 	if err != nil {
 		return agent.Result{}, err
 	}
 	defer source.Close()
-	report, _, err := openGateway(controller.EnvReportToken, controller.EnvReportPrefix)
+	report, _, err := openGateway(ctx, controller.EnvReportToken, controller.EnvReportPrefix)
 	if err != nil {
 		return agent.Result{}, err
 	}

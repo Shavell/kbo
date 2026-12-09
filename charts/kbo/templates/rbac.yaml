@@ -27,7 +27,9 @@ rules:
   - apiGroups: [""]
     resources: [pods, persistentvolumeclaims, namespaces, nodes, events]
     verbs: [get, list, watch]
-  {{- if .Values.rbac.hooks }}
+  {{- /* Unset counts as true: "helm upgrade --reuse-values" from a chart
+         without rbac.hooks keeps that chart's defaults, without the key. */}}
+  {{- if (hasKey .Values.rbac "hooks" | ternary .Values.rbac.hooks true) }}
   # Hooks: the operator runs the pre-backup and post-backup commands that a
   # pod declares in its kbo.kubebench.io/* annotations inside that pod. It
   # never runs a command of its own choosing. An exec over WebSocket is a

@@ -59,6 +59,7 @@ var plurals = map[string]string{
 	"ValidatingWebhookConfiguration": "validatingwebhookconfigurations",
 	"APIService":                     "apiservices",
 	"IngressClass":                   "ingressclasses",
+	"ComponentStatus":                "componentstatuses",
 	"Widget":                         "widgets",
 }
 
@@ -66,7 +67,7 @@ var plurals = map[string]string{
 // otherwise: every kind of plurals in the version the tests store.
 var defaultResources = map[string][]string{
 	"v1": {"namespaces", "persistentvolumes", "persistentvolumeclaims", "serviceaccounts", "secrets",
-		"configmaps", "limitranges", "resourcequotas", "services"},
+		"configmaps", "limitranges", "resourcequotas", "services", "componentstatuses"},
 	"apiextensions.k8s.io/v1":         {"customresourcedefinitions"},
 	"storage.k8s.io/v1":               {"storageclasses"},
 	"scheduling.k8s.io/v1":            {"priorityclasses"},

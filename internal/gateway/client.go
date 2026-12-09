@@ -206,6 +206,43 @@ func (c *Client) List(ctx context.Context, prefix string) (store.Listing, error)
 	return listing, nil
 }
 
+// WaitReady waits until the gateway answers that its storage is ready,
+// asking every interval, at most for timeout. A gateway restarts with every
+// change of its storage and with every new version of kbo, and an agent
+// that starts meanwhile would otherwise fail on its first request. The
+// error after the timeout says what the last attempt got.
+func (c *Client) WaitReady(ctx context.Context, timeout, interval time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for {
+		err := c.ready(ctx)
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the storage gateway is not ready after %s: %w", timeout, err)
+		case <-time.After(interval):
+		}
+	}
+}
+
+func (c *Client) ready(ctx context.Context) error {
+	req, err := c.request(ctx, http.MethodGet, PathReadyz)
+	if err != nil {
+		return err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return transportError(err)
+	}
+	drain(resp)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%w: gateway: %s", store.ErrUnavailable, resp.Status)
+	}
+	return nil
+}
+
 // Status returns the result of the gateway's last probe of its storage.
 // It needs a token with admin access and no prefix.
 func (c *Client) Status(ctx context.Context) (Readiness, error) {

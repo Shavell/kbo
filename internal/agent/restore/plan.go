@@ -14,6 +14,12 @@ import (
 // they belong to the cluster, not to its workloads.
 var systemNamespaces = []string{"kube-system", "kube-public", "kube-node-lease"}
 
+// neverRestored are resource types an API server serves read-only. kbo
+// 0.5.0 and older exported them; restoring them could only fail.
+var neverRestored = map[filter.Resource]bool{
+	{Resource: "componentstatuses"}: true,
+}
+
 // selection is the compiled form of what the Restore selects.
 type selection struct {
 	stage Stage
@@ -100,6 +106,9 @@ func newPlan(index layout.ManifestIndex, sel selection) *plan {
 	archived := map[string]struct{}{}    // namespaces that have a Namespace object
 	for _, e := range index.Objects {
 		res := filter.Resource{Group: e.Group, Resource: e.Resource}
+		if neverRestored[res] {
+			continue
+		}
 		if e.Namespace == "" {
 			if res == resNamespaces {
 				archived[e.Name] = struct{}{}
@@ -121,10 +130,10 @@ func newPlan(index layout.ManifestIndex, sel selection) *plan {
 	}
 
 	for _, e := range index.Objects {
-		if e.Namespace != "" {
+		res := filter.Resource{Group: e.Group, Resource: e.Resource}
+		if e.Namespace != "" || neverRestored[res] {
 			continue
 		}
-		res := filter.Resource{Group: e.Group, Resource: e.Resource}
 		_, needed := definitions[e.Name]
 		switch {
 		case res == resNamespaces:

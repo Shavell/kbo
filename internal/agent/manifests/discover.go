@@ -25,6 +25,7 @@ var neverExported = map[filter.Resource]bool{
 	{Resource: "events"}:                                                   true,
 	{Group: "events.k8s.io", Resource: "events"}:                           true,
 	{Resource: "nodes"}:                                                    true,
+	{Resource: "componentstatuses"}:                                        true,
 	{Resource: "endpoints"}:                                                true,
 	{Group: "coordination.k8s.io", Resource: "leases"}:                     true,
 	{Group: "discovery.k8s.io", Resource: "endpointslices"}:                true,

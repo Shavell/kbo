@@ -87,6 +87,8 @@ func TestTheClusterResourcesPolicySelectsTheClusterScopedObjects(t *testing.T) {
 			definitionOf("example.org", "gadgets"),
 			object("storage.k8s.io/v1", "StorageClass", "", "fast"),
 			object("rbac.authorization.k8s.io/v1", "ClusterRole", "", "reader"),
+			// Exported by kbo 0.5.0 and older; read-only in every cluster.
+			object("v1", "ComponentStatus", "", "scheduler"),
 			object("v1", "ConfigMap", "shop", "settings"),
 			object("v1", "ConfigMap", "bank", "settings"),
 			object("example.com/v1", "Widget", "shop", "first"),

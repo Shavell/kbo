@@ -319,7 +319,8 @@ and `list` every resource.
   warning with its name, not a failure.
 - **Never exported**, unless `includedResources` names the resource
   itself (a wildcard does not count): `events` (both groups), `nodes`,
-  `leases`, `endpoints`, `endpointslices`, everything of the groups
+  `componentstatuses` (read-only; also never restored from older
+  backups), `leases`, `endpoints`, `endpointslices`, everything of the groups
   `metrics.k8s.io`, `custom.metrics.k8s.io` and `external.metrics.k8s.io`,
   `csinodes`, `csistoragecapacities`, `volumeattachments`,
   `certificatesigningrequests`, `ipaddresses`, `servicecidrs`,
@@ -862,3 +863,18 @@ cluster is gone.
   snapshot API, its controller and the CSI hostpath driver and backs up a
   CSI claim from a snapshot next to a `local-path` claim read live, then
   checks that timeouts and deletions leave no VolumeSnapshot or claim.
+  `make e2e-drill` (`test/e2e/drill.sh`, about 13 minutes) is a
+  disaster-recovery drill: PostgreSQL with freeze hooks and a writer, a
+  file writer, RBAC, an Ingress and custom resources; a schedule with
+  incremental copies to an encrypted storage; the cluster deleted; a new
+  cluster imports the backups and restores everything from the newest
+  incremental backup (the rows, the files and the objects must equal the
+  final state, the database passes amcheck) and an older backup into
+  another namespace (exactly the rows written before its freeze).
+  `make e2e-upgrade` (`test/e2e/upgrade.sh`) installs an older release
+  (`KBO_UPGRADE_FROM`, default v0.4.0) built from its tag, takes backups
+  to S3 and NFS, plain and encrypted, upgrades with `helm upgrade
+  --reuse-values` during a running backup and checks the old backups,
+  the switch to incremental copies, the old binary's refusal of format 2,
+  agents waiting for a restarting gateway, metrics and the alert rules in
+  a Prometheus.

@@ -243,6 +243,7 @@ func TestExportLeavesClusterResourcesOutWhenToldTo(t *testing.T) {
 var runtimeObjects = []string{
 	namespaceShop,
 	`{apiVersion: v1, kind: Node, metadata: {name: node-1}}`,
+	`{apiVersion: v1, kind: ComponentStatus, metadata: {name: scheduler}}`,
 	`{apiVersion: v1, kind: Event, metadata: {name: started, namespace: shop}}`,
 	`{apiVersion: v1, kind: Endpoints, metadata: {name: web, namespace: shop}}`,
 	`{apiVersion: events.k8s.io/v1, kind: Event, metadata: {name: pulled, namespace: shop}}`,
@@ -282,8 +283,9 @@ func TestExportPassesOverTheResourcesThatAreNeverExported(t *testing.T) {
 		},
 		{
 			name:   "a name in any group exports the resource of every group",
-			filter: kbov1.ResourceFilter{IncludedResources: []string{"events", "nodes", "backups"}},
+			filter: kbov1.ResourceFilter{IncludedResources: []string{"events", "nodes", "backups", "componentstatuses"}},
 			want: []string{
+				"cluster/core/componentstatuses/scheduler.yaml",
 				"cluster/core/nodes/node-1.yaml",
 				"cluster/kbo.kubebench.io/backups/nightly-1.yaml",
 				"cluster/metrics.k8s.io/nodes/node-1.yaml",

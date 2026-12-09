@@ -452,6 +452,31 @@ func TestAnUnreachableGatewayIsUnavailable(t *testing.T) {
 	}
 }
 
+func TestWaitReadyWaitsForTheStorageOfARestartedGateway(t *testing.T) {
+	f := newFixture(t, nil)
+	c := f.client(AccessWrite, "backups/b1")
+	ctx := context.Background()
+
+	// Never probed: not ready.
+	err := c.WaitReady(ctx, 300*time.Millisecond, 50*time.Millisecond)
+	if !errors.Is(err, store.ErrUnavailable) || !strings.Contains(err.Error(), "not ready after") {
+		t.Fatalf("WaitReady before the first probe = %v, want ErrUnavailable after the timeout", err)
+	}
+
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		f.server.Probe(ctx)
+	}()
+	if err := c.WaitReady(ctx, 10*time.Second, 50*time.Millisecond); err != nil {
+		t.Fatalf("WaitReady while the gateway becomes ready = %v", err)
+	}
+
+	f.ts.Close()
+	if err := c.WaitReady(ctx, 200*time.Millisecond, 50*time.Millisecond); !errors.Is(err, store.ErrUnavailable) {
+		t.Fatalf("WaitReady on a stopped gateway = %v, want ErrUnavailable", err)
+	}
+}
+
 func TestTheClientTrustsOnlyTheGivenCertificate(t *testing.T) {
 	f := newFixture(t, nil)
 	other := httptest.NewTLSServer(http.NotFoundHandler())
