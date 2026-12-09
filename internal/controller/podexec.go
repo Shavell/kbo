@@ -11,12 +11,12 @@ import (
 	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
 	utilexec "k8s.io/client-go/util/exec"
+	"k8s.io/streaming/pkg/httpstream"
 )
 
 // PodExecutor runs a command in a container of a running pod. It returns
@@ -86,7 +86,7 @@ type tailBuffer struct {
 	truncated bool
 }
 
-func newTailBuffer(max int) *tailBuffer { return &tailBuffer{max: max} }
+func newTailBuffer(limit int) *tailBuffer { return &tailBuffer{max: limit} }
 
 // Write implements io.Writer; it never fails.
 func (t *tailBuffer) Write(p []byte) (int, error) {
@@ -114,11 +114,11 @@ func (t *tailBuffer) String() string {
 	return tail(string(t.buf), t.max, t.truncated)
 }
 
-// tail returns at most max bytes of the end of s (plus the "…" marker),
-// valid UTF-8, without surrounding space.
-func tail(s string, max int, truncated bool) string {
-	if len(s) > max {
-		s, truncated = s[len(s)-max:], true
+// tail returns at most limit bytes of the end of s (plus the "…"
+// marker), valid UTF-8, without surrounding space.
+func tail(s string, limit int, truncated bool) string {
+	if len(s) > limit {
+		s, truncated = s[len(s)-limit:], true
 	}
 	// A cut may have split a character: drop its continuation bytes.
 	for i := 0; i < utf8.UTFMax && i < len(s) && !utf8.RuneStart(s[0]); i++ {

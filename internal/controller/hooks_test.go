@@ -537,19 +537,19 @@ func TestTailBuffer(t *testing.T) {
 func FuzzTail(f *testing.F) {
 	f.Add([]byte("ok"), []byte("ğüş\xff"), 5)
 	f.Add([]byte{}, []byte("\x80\x80\x80abc"), 3)
-	f.Fuzz(func(t *testing.T, a, b []byte, max int) {
-		if max < 1 || max > 4096 {
+	f.Fuzz(func(t *testing.T, a, b []byte, limit int) {
+		if limit < 1 || limit > 4096 {
 			return
 		}
-		buf := newTailBuffer(max)
+		buf := newTailBuffer(limit)
 		_, _ = buf.Write(a)
 		_, _ = buf.Write(b)
 		got := buf.String()
 		if !utf8.ValidString(got) {
 			t.Fatalf("invalid UTF-8: %q", got)
 		}
-		if len(strings.TrimPrefix(got, "…")) > max {
-			t.Fatalf("kept %d bytes, max %d", len(got), max)
+		if len(strings.TrimPrefix(got, "…")) > limit {
+			t.Fatalf("kept %d bytes, limit %d", len(got), limit)
 		}
 	})
 }

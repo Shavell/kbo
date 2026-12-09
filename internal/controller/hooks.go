@@ -269,9 +269,7 @@ func (h *hookRunner) start(key hookKey, req hookRequest) bool {
 	}
 	run := &hookRun{}
 	h.runs[key] = run
-	h.wg.Add(1)
-	go func() {
-		defer h.wg.Done()
+	h.wg.Go(func() {
 		outcome := h.run(req)
 		h.mu.Lock()
 		run.done, run.outcome = true, outcome
@@ -279,7 +277,7 @@ func (h *hookRunner) start(key hookKey, req hookRequest) bool {
 		if h.notify != nil {
 			h.notify(req.Backup)
 		}
-	}()
+	})
 	return true
 }
 
