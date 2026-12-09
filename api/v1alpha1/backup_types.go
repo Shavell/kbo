@@ -227,7 +227,52 @@ type VolumesBackupSpec struct {
 	// operator's settings.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// Snapshot selects how a volume is read. IfAvailable (default) takes a
+	// CSI VolumeSnapshot of the claim, reads a temporary claim restored
+	// from it and deletes both afterwards; a claim that cannot be
+	// snapshotted (not a CSI volume, the VolumeSnapshot API not served, no
+	// VolumeSnapshotClass for its driver) is read live, as with Never.
+	// Always fails such a volume instead. Never reads every claim live,
+	// mounted next to the workload.
+	// +optional
+	// +kubebuilder:default=IfAvailable
+	Snapshot VolumeSnapshotMode `json:"snapshot,omitempty"`
+
+	// SnapshotClassName names the VolumeSnapshotClass of the snapshots. Its
+	// driver must be the claim's CSI driver; a claim of another driver
+	// cannot be snapshotted. Unset picks, per claim, the class of the
+	// claim's driver annotated as the default, else the first one by name.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	SnapshotClassName string `json:"snapshotClassName,omitempty"`
 }
+
+// VolumeSnapshotMode says whether volumes are read from a CSI snapshot.
+// +kubebuilder:validation:Enum=Never;IfAvailable;Always
+type VolumeSnapshotMode string
+
+const (
+	// VolumeSnapshotNever reads every claim live.
+	VolumeSnapshotNever VolumeSnapshotMode = "Never"
+	// VolumeSnapshotIfAvailable reads a snapshot where one can be taken and
+	// the live claim elsewhere.
+	VolumeSnapshotIfAvailable VolumeSnapshotMode = "IfAvailable"
+	// VolumeSnapshotAlways reads a snapshot of every claim and fails a
+	// claim that cannot be snapshotted.
+	VolumeSnapshotAlways VolumeSnapshotMode = "Always"
+)
+
+// VolumeBackupMethod says how a volume was read.
+// +kubebuilder:validation:Enum=Snapshot;Live
+type VolumeBackupMethod string
+
+const (
+	// VolumeMethodSnapshot: from a claim restored from a CSI VolumeSnapshot.
+	VolumeMethodSnapshot VolumeBackupMethod = "Snapshot"
+	// VolumeMethodLive: from the claim itself, while the workload may write.
+	VolumeMethodLive VolumeBackupMethod = "Live"
+)
 
 // BackupPhase is the state of a Backup.
 // +kubebuilder:validation:Enum=Pending;InProgress;Completed;PartiallyFailed;Failed;Deleting
@@ -365,6 +410,11 @@ type VolumeBackupStatus struct {
 	// Message explains a failed or skipped volume.
 	// +optional
 	Message string `json:"message,omitempty"`
+
+	// Method says how the volume is read: Snapshot or Live. It is set when
+	// the copy starts.
+	// +optional
+	Method VolumeBackupMethod `json:"method,omitempty"`
 
 	// Node the volume was read on.
 	// +optional
@@ -572,6 +622,14 @@ func (s *VolumesBackupSpec) ParallelismOrDefault() int {
 		return DefaultVolumeParallelism
 	}
 	return int(*s.Parallelism)
+}
+
+// SnapshotOrDefault returns the configured snapshot mode, IfAvailable when unset.
+func (s *VolumesBackupSpec) SnapshotOrDefault() VolumeSnapshotMode {
+	if s.Snapshot == "" {
+		return VolumeSnapshotIfAvailable
+	}
+	return s.Snapshot
 }
 
 // RunAsOrDefault returns the configured identity selection, Auto when unset.
