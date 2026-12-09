@@ -9,7 +9,11 @@
 #      copy; check the data with "kbo storage download" and "verify", and
 #      that no VolumeSnapshot or temporary claim is left;
 #   3. snapshot Always fails the local-path claim and copies the other;
-#   4. with the snapshot controller stopped, a run that times out and a
+#   4. hooks with a snapshot: the pre-backup hook writes a marker into the
+#      CSI claim before its snapshot is taken, the post-backup hook removes
+#      it again once the snapshot is ready; the backup holds the marker,
+#      the live claim no longer does;
+#   5. with the snapshot controller stopped, a run that times out and a
 #      Backup deleted while its snapshot waits both leave nothing behind.
 #
 # Usage: test/e2e/snapshots.sh [--keep]
@@ -17,6 +21,9 @@
 # names start with the prefix (KBO_E2E_PREFIX, default kbo-e2e-snap); the
 # default kubeconfig is never used.
 set -Eeuo pipefail
+# Every kubectl and helm call uses the kubeconfig of the throwaway cluster,
+# never one inherited from the caller.
+unset KUBECONFIG
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 prefix="${KBO_E2E_PREFIX:-kbo-e2e-snap}"
@@ -218,6 +225,29 @@ got="$(finished always)"
 [[ "$(item always local-data message)" == *"cannot snapshot"* ]] ||
   fail "always: local-data says '$(item always local-data message)'"
 check_volume always csi-data "$want_csi"
+wait_for 120 no_leftovers || fail "left behind: $(leftovers | tr '\n' ' ')"
+
+log "hooks with a snapshot: the pre-backup marker is in the backup, the post-backup hook ran"
+app_pod="$(kubectl -n snap get pods -l app=app -o jsonpath='{.items[0].metadata.name}')"
+kubectl -n snap annotate pod "$app_pod" \
+  'kbo.kubebench.io/pre-backup=echo frozen > /csi/pre-marker && sync' \
+  'kbo.kubebench.io/post-backup=rm -f /csi/pre-marker && date > /tmp/post-ran' >/dev/null
+backup hooks IfAvailable
+got="$(finished hooks)"
+[[ "$got" == Completed ]] || { kubectl get backup hooks -o yaml; fail "backup hooks is $got"; }
+[[ "$(item hooks csi-data method)" == Snapshot ]] || fail "hooks: csi-data was read by $(item hooks csi-data method), want Snapshot"
+# hook <field>: a field of the hooks of the workload pod.
+hook() { kubectl get backup hooks -o jsonpath="{.status.volumes.hooks[?(@.pod==\"$app_pod\")].$1}"; }
+[[ "$(hook preBackup.phase)" == Succeeded ]] || fail "hooks: the pre-backup hook is '$(hook preBackup.phase)': $(hook preBackup.message)"
+[[ "$(hook postBackup.phase)" == Succeeded ]] || fail "hooks: the post-backup hook is '$(hook postBackup.phase)': $(hook postBackup.message)"
+[[ "$(hook postBackup.startTime)" < "$(hook preBackup.completionTime)" ]] &&
+  fail "hooks: the post-backup hook started before the pre-backup hook ended"
+check_volume hooks csi-data "$want_csi"
+[[ "$(cat "$work/out/pre-marker" 2>/dev/null)" == frozen ]] ||
+  fail "hooks: the snapshot was taken without the pre-backup hook's marker"
+kubectl -n snap exec "$app_pod" -- test -s /tmp/post-ran || fail "hooks: the post-backup hook did not run"
+kubectl -n snap exec "$app_pod" -- test ! -e /csi/pre-marker || fail "hooks: the post-backup hook did not remove the marker"
+kubectl -n snap annotate pod "$app_pod" kbo.kubebench.io/pre-backup- kbo.kubebench.io/post-backup- >/dev/null
 wait_for 120 no_leftovers || fail "left behind: $(leftovers | tr '\n' ' ')"
 
 log "no snapshot controller: a timeout and a deletion leave nothing behind"
