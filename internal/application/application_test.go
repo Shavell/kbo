@@ -41,6 +41,8 @@ var served = []Resource{
 	{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes", Kind: "HTTPRoute", Namespaced: true},
 	{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers", Kind: "HorizontalPodAutoscaler", Namespaced: true},
 	{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets", Kind: "PodDisruptionBudget", Namespaced: true},
+	{Group: "scheduling.k8s.io", Version: "v1", Resource: "priorityclasses", Kind: "PriorityClass"},
+	{Group: "node.k8s.io", Version: "v1", Resource: "runtimeclasses", Kind: "RuntimeClass"},
 }
 
 func newSource(t *testing.T, resources []Resource, objects ...string) Source {
@@ -222,6 +224,8 @@ func TestWorkloadClosure(t *testing.T) {
 			"clusterrolebindings.rbac.authorization.k8s.io web-reader",
 			"clusterroles.rbac.authorization.k8s.io reader",
 			"clusterroles.rbac.authorization.k8s.io view",
+			"namespaces edge",
+			"namespaces shop",
 			"persistentvolumes pv-data",
 		))
 		if !slices.Equal(got, want) {
@@ -396,7 +400,8 @@ func TestReleaseClosure(t *testing.T) {
 	})
 	t.Run("with cluster resources", func(t *testing.T) {
 		got := refs(t, resolveOne(t, src, webRelease, true))
-		want := sortedStrings(append(slices.Clone(namespaced), "clusterroles.rbac.authorization.k8s.io web"))
+		want := sortedStrings(append(slices.Clone(namespaced), "clusterroles.rbac.authorization.k8s.io web",
+			"namespaces monitoring", "namespaces shop"))
 		if !slices.Equal(got, want) {
 			t.Fatalf("closure\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
@@ -407,7 +412,7 @@ func TestReleaseFoundByItsStorageAlone(t *testing.T) {
 	src := newSource(t, served,
 		`{apiVersion: v1, kind: Secret, type: helm.sh/release.v1, metadata: {name: sh.helm.release.v1.empty.v1, namespace: shop, labels: {owner: helm, name: empty}}}`)
 	got := refs(t, resolveOne(t, src, kbov1.Application{HelmRelease: &kbov1.HelmReleaseReference{Namespace: "shop", Name: "empty"}}, true))
-	if want := []string{"secrets shop/sh.helm.release.v1.empty.v1"}; !slices.Equal(got, want) {
+	if want := []string{"namespaces shop", "secrets shop/sh.helm.release.v1.empty.v1"}; !slices.Equal(got, want) {
 		t.Fatalf("closure %q, want %q", got, want)
 	}
 }
@@ -493,4 +498,72 @@ func TestTheClaimsOfAClosureFollowFromWorkloadsAndClaimsAlone(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestClosureHoldsWhatARestoreElsewhereNeeds covers what a restore into
+// another cluster, or after the namespace is gone, needs besides the
+// objects of the namespace: the Namespace objects themselves (labels such
+// as the Pod Security level), RoleBindings in other namespaces that bind
+// the ServiceAccount, and the PriorityClass and RuntimeClass of the pods.
+// The roles and bindings every cluster makes itself are left out: a
+// restored copy would overwrite what every other application relies on.
+func TestClosureHoldsWhatARestoreElsewhereNeeds(t *testing.T) {
+	src := newSource(t, served,
+		`apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: shop}
+spec:
+  template:
+    spec:
+      serviceAccountName: web
+      priorityClassName: high
+      runtimeClassName: sandboxed
+      containers: [{name: web, image: nginx}]`,
+		`{apiVersion: apps/v1, kind: DaemonSet, metadata: {name: agent, namespace: ops}, spec: {template: {spec: {priorityClassName: system-node-critical, containers: [{name: a, image: x}]}}}}`,
+		`{apiVersion: v1, kind: Namespace, metadata: {name: shop, labels: {pod-security.kubernetes.io/enforce: restricted}}}`,
+		`{apiVersion: v1, kind: Namespace, metadata: {name: config}}`,
+		`{apiVersion: rbac.authorization.k8s.io/v1, kind: RoleBinding, metadata: {name: web-reader, namespace: config},
+		  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: reader}, subjects: [{kind: ServiceAccount, name: web, namespace: shop}]}`,
+		`{apiVersion: rbac.authorization.k8s.io/v1, kind: RoleBinding, metadata: {name: local, namespace: config},
+		  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: reader}, subjects: [{kind: ServiceAccount, name: web}]}`,
+		`{apiVersion: rbac.authorization.k8s.io/v1, kind: RoleBinding, metadata: {name: view, namespace: shop},
+		  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}, subjects: [{kind: ServiceAccount, name: web}]}`,
+		`{apiVersion: rbac.authorization.k8s.io/v1, kind: ClusterRole, metadata: {name: view, labels: {kubernetes.io/bootstrapping: rbac-defaults}}}`,
+		`{apiVersion: rbac.authorization.k8s.io/v1, kind: ClusterRoleBinding, metadata: {name: "system:web", labels: {kubernetes.io/bootstrapping: rbac-defaults}},
+		  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:web"}, subjects: [{kind: ServiceAccount, name: web, namespace: shop}]}`,
+		`{apiVersion: scheduling.k8s.io/v1, kind: PriorityClass, metadata: {name: high}, value: 1000}`,
+		`{apiVersion: node.k8s.io/v1, kind: RuntimeClass, metadata: {name: sandboxed}, handler: runsc}`,
+	)
+	namespaced := []string{
+		"serviceaccounts shop/web",
+		"deployments.apps shop/web",
+		"rolebindings.rbac.authorization.k8s.io config/web-reader",
+		"rolebindings.rbac.authorization.k8s.io shop/view",
+		"roles.rbac.authorization.k8s.io config/reader",
+	}
+	t.Run("without cluster resources", func(t *testing.T) {
+		got := refs(t, resolveOne(t, src, webApp, false))
+		if want := sortedStrings(namespaced); !slices.Equal(got, want) {
+			t.Fatalf("closure\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	})
+	t.Run("with cluster resources", func(t *testing.T) {
+		got := refs(t, resolveOne(t, src, webApp, true))
+		want := sortedStrings(append(slices.Clone(namespaced),
+			"namespaces config",
+			"namespaces shop",
+			"priorityclasses.scheduling.k8s.io high",
+			"runtimeclasses.node.k8s.io sandboxed",
+		))
+		if !slices.Equal(got, want) {
+			t.Fatalf("closure\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	})
+	t.Run("a reserved PriorityClass", func(t *testing.T) {
+		got := refs(t, resolveOne(t, src, kbov1.Application{Kind: kbov1.WorkloadDaemonSet, Namespace: "ops", Name: "agent"}, true))
+		want := sortedStrings([]string{"namespaces ops", "serviceaccounts ops/default", "daemonsets.apps ops/agent"})
+		if !slices.Equal(got, want) {
+			t.Fatalf("closure %q, want %q", got, want)
+		}
+	})
 }

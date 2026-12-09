@@ -702,7 +702,7 @@ closures**:
   `imagePullSecrets`, of containers, init containers and ephemeral
   containers; for a CronJob the template of its `jobTemplate`); its
   ServiceAccount (`default` when none is named) and that account's
-  `imagePullSecrets`; the RoleBindings of its namespace with the account
+  `imagePullSecrets`; the RoleBindings of any namespace with the account
   as a subject and the Roles they refer to; the claims its pods mount, and
   for a StatefulSet the existing claims of its `volumeClaimTemplates`
   (`<template>-<statefulset>-<ordinal>`, whatever the number of
@@ -715,9 +715,18 @@ closures**:
   whose selector matches its pod labels (an empty selector matches every
   pod). With `includeClusterResources` (default true) also the
   ClusterRoleBindings with the account as a subject, the ClusterRoles of
-  these and of the RoleBindings, and the PersistentVolumes of its claims.
-  Never Pods, ReplicaSets, ControllerRevisions, Endpoints, EndpointSlices,
-  Events or Leases.
+  these and of the RoleBindings, the PersistentVolumes of its claims, and
+  the PriorityClass (unless a reserved `system-` one) and RuntimeClass of
+  its pod template. Never Pods, ReplicaSets, ControllerRevisions,
+  Endpoints, EndpointSlices, Events or Leases, and never the roles and
+  bindings the API server makes itself (label
+  `kubernetes.io/bootstrapping: rbac-defaults`, such as `cluster-admin`,
+  `edit`, `view` and `system:*`): every application shares them, and a
+  restored copy would overwrite them for all.
+- **Namespaces**: with `includeClusterResources` the closure of every
+  application also holds the Namespace objects of the namespaces its
+  objects are in, so that a restore recreates them with their labels and
+  annotations (for example the Pod Security level).
 - **Closure of a Helm release**: every object, in any namespace, whose
   annotations `meta.helm.sh/release-name` and
   `meta.helm.sh/release-namespace` name the release (cluster-scoped ones
@@ -768,8 +777,9 @@ closures**:
   the application).
 - **Restore**: nothing is special about the restore of an application
   backup: its filters and `namespaceMapping` work as for any backup, and
-  the namespaces of the closure are created without a Namespace object
-  (Namespace objects are not part of a closure). A `namespaceMapping`
+  the Namespace objects of the closure are restored like any other (an
+  application backup without `includeClusterResources` has none, and its
+  namespaces are created bare). A `namespaceMapping`
   that would move the storage of a Helm release (a Secret or ConfigMap
   `sh.helm.release.v1.*` the filters select) to another namespace is
   refused before anything is applied: Helm keeps the namespace inside the

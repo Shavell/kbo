@@ -16,7 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ConfigMaps, Secrets, ServiceAccount, RBAC, claims, Services, Ingresses,
   HTTPRoutes, autoscalers, disruption budgets and network policies; for a
   release every annotated object, its storage Secrets and the closure of
-  its workloads. The filters still apply on top; a missing application
+  its workloads; with cluster resources also the Namespace objects,
+  PriorityClasses and RuntimeClasses they use, but never the roles the
+  API server makes itself. The filters still apply on top; a missing application
   fails the part; `status.applications` says what each application
   resolved to. The operator may now `get` and `list` Deployments,
   StatefulSets, DaemonSets and CronJobs to find their claims.

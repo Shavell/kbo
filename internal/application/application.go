@@ -192,6 +192,20 @@ var (
 	grHTTPRoutes          = schema.GroupResource{Group: "gateway.networking.k8s.io", Resource: "httproutes"}
 	grAutoscalers         = schema.GroupResource{Group: "autoscaling", Resource: "horizontalpodautoscalers"}
 	grDisruptionBudgets   = schema.GroupResource{Group: "policy", Resource: "poddisruptionbudgets"}
+	grNamespaces          = schema.GroupResource{Resource: "namespaces"}
+	grPriorityClasses     = schema.GroupResource{Group: "scheduling.k8s.io", Resource: "priorityclasses"}
+	grRuntimeClasses      = schema.GroupResource{Group: "node.k8s.io", Resource: "runtimeclasses"}
+)
+
+// Objects every cluster makes by itself are shared by every application
+// and never part of a closure: a restored copy of one would overwrite what
+// the cluster maintains for all of them.
+const (
+	// labelBootstrapping marks the roles and bindings the API server makes.
+	labelBootstrapping = "kubernetes.io/bootstrapping"
+	// reservedPriorityClassPrefix starts the names of the PriorityClasses
+	// the API server makes; no other PriorityClass may use it.
+	reservedPriorityClassPrefix = "system-"
 )
 
 // Resolve computes the closure of every application. An error means the
@@ -231,6 +245,14 @@ func Resolve(ctx context.Context, src Source, apps []kbov1.Application, opts Opt
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", app, err)
+		}
+		if opts.ClusterResources {
+			// The Namespace objects carry what the objects in them depend
+			// on, such as the Pod Security level in their labels; without
+			// them a restore creates the namespaces bare.
+			for ref := range c.Objects {
+				r.add(&c, grNamespaces, "", ref.Namespace)
+			}
 		}
 		out.Closures = append(out.Closures, c)
 	}
@@ -351,6 +373,14 @@ func (r *resolver) workload(ctx context.Context, c *Closure, kind kbov1.Workload
 	if err := r.bindings(ctx, c, ns, account); err != nil {
 		return err
 	}
+	if r.opts.ClusterResources {
+		if name := spec.PriorityClassName; !strings.HasPrefix(name, reservedPriorityClassPrefix) {
+			r.add(c, grPriorityClasses, "", name)
+		}
+		if spec.RuntimeClassName != nil {
+			r.add(c, grRuntimeClasses, "", *spec.RuntimeClassName)
+		}
+	}
 
 	// Claims: the ones the pods mount, and for a StatefulSet the ones its
 	// claim templates made.
@@ -448,9 +478,10 @@ func (r *resolver) podReferences(c *Closure, ns string, spec *corev1.PodSpec) {
 	}
 }
 
-// bindings adds the RoleBindings of the namespace that bind the
+// bindings adds the RoleBindings of every namespace that bind the
 // ServiceAccount, with their Roles, and with ClusterResources the
-// ClusterRoleBindings that bind it, with their ClusterRoles.
+// ClusterRoleBindings that bind it, with their ClusterRoles. Roles and
+// bindings the API server makes itself are left out.
 func (r *resolver) bindings(ctx context.Context, c *Closure, ns, account string) error {
 	bound := func(obj *unstructured.Unstructured) bool {
 		subjects, _, _ := unstructured.NestedSlice(obj.Object, "subjects")
@@ -468,22 +499,26 @@ func (r *resolver) bindings(ctx context.Context, c *Closure, ns, account string)
 		}
 		return false
 	}
-	roleBindings, err := r.list(ctx, grRoleBindings, ns)
+	// A RoleBinding in another namespace may grant the ServiceAccount
+	// access there.
+	roleBindings, err := r.list(ctx, grRoleBindings, "")
 	if err != nil {
 		return err
 	}
 	for _, b := range roleBindings {
-		if !bound(b) {
+		if !bound(b) || isBootstrap(b) {
 			continue
 		}
-		r.add(c, grRoleBindings, ns, b.GetName())
+		r.add(c, grRoleBindings, b.GetNamespace(), b.GetName())
 		kind, _, _ := unstructured.NestedString(b.Object, "roleRef", "kind")
 		name, _, _ := unstructured.NestedString(b.Object, "roleRef", "name")
 		switch {
 		case kind == "Role":
-			r.add(c, grRoles, ns, name)
+			r.add(c, grRoles, b.GetNamespace(), name)
 		case kind == "ClusterRole" && r.opts.ClusterResources:
-			r.add(c, grClusterRoles, "", name)
+			if err := r.clusterRole(ctx, c, name); err != nil {
+				return err
+			}
 		}
 	}
 	if !r.opts.ClusterResources {
@@ -494,15 +529,38 @@ func (r *resolver) bindings(ctx context.Context, c *Closure, ns, account string)
 		return err
 	}
 	for _, b := range clusterBindings {
-		if !bound(b) {
+		if !bound(b) || isBootstrap(b) {
 			continue
 		}
 		r.add(c, grClusterRoleBindings, "", b.GetName())
 		if name, _, _ := unstructured.NestedString(b.Object, "roleRef", "name"); name != "" {
-			r.add(c, grClusterRoles, "", name)
+			if err := r.clusterRole(ctx, c, name); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// clusterRole adds the ClusterRole a binding refers to, unless the API
+// server made it (cluster-admin, admin, edit, view, system:*).
+func (r *resolver) clusterRole(ctx context.Context, c *Closure, name string) error {
+	if res, ok := r.resources[grClusterRoles]; ok {
+		role, err := r.src.Get(ctx, res, "", name)
+		if err != nil {
+			return err
+		}
+		if role != nil && isBootstrap(role) {
+			return nil
+		}
+	}
+	r.add(c, grClusterRoles, "", name)
+	return nil
+}
+
+// isBootstrap reports whether the API server made a role or binding.
+func isBootstrap(obj *unstructured.Unstructured) bool {
+	return obj.GetLabels()[labelBootstrapping] == "rbac-defaults"
 }
 
 // traffic adds the Services that select the workload's pods, the Ingresses

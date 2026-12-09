@@ -68,11 +68,12 @@ closures of the applications: a workload with what it needs to run, or
 every object of a Helm release with its storage Secrets and the closure
 of its workloads ([configuration.md](configuration.md#applications),
 [design.md](design.md) §5.6). The rules below still apply to the objects
-of a closure, and so do the filters. A closure holds no Namespace
-object: a restore creates the namespaces of the objects bare (without
-labels or annotations). It holds no CustomResourceDefinition installed
-from a chart's `crds/` directory either: those carry no Helm
-annotations. `status.applications` of the Backup says what each
+of a closure, and so do the filters. With `includeClusterResources` a
+closure holds the Namespace objects of the namespaces its objects are
+in; without, it holds none, and a restore creates these namespaces bare
+(without labels or annotations). A closure holds no
+CustomResourceDefinition installed from a chart's `crds/` directory:
+those carry no Helm annotations. `status.applications` of the Backup says what each
 application resolved to.
 
 ### Never exported

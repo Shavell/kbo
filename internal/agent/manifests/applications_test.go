@@ -68,6 +68,13 @@ func TestExportOfApplications(t *testing.T) {
 		{
 			name:   "a workload",
 			apps:   []kbov1.Application{webDeploymentApp},
+			want:   append([]string{"cluster/core/namespaces/shop.yaml"}, workload...),
+			counts: []string{"ConfigMap=1, Deployment=1, Namespace=1, Secret=1, Service=1"},
+		},
+		{
+			name:   "a workload without cluster resources",
+			apps:   []kbov1.Application{webDeploymentApp},
+			spec:   kbov1.ManifestsBackupSpec{IncludeClusterResources: new(false)},
 			want:   workload,
 			counts: []string{"ConfigMap=1, Deployment=1, Secret=1, Service=1"},
 		},
@@ -75,6 +82,7 @@ func TestExportOfApplications(t *testing.T) {
 			name: "a Helm release",
 			apps: []kbov1.Application{webReleaseApp},
 			want: []string{
+				"cluster/core/namespaces/shop.yaml",
 				"cluster/rbac.authorization.k8s.io/clusterroles/web.yaml",
 				"namespaces/shop/apps/deployments/web.yaml",
 				"namespaces/shop/core/configmaps/web-config.yaml",
@@ -83,7 +91,7 @@ func TestExportOfApplications(t *testing.T) {
 				"namespaces/shop/core/services/web.yaml",
 				"index.json",
 			},
-			counts: []string{"ClusterRole=1, ConfigMap=1, Deployment=1, Secret=2, Service=1"},
+			counts: []string{"ClusterRole=1, ConfigMap=1, Deployment=1, Namespace=1, Secret=2, Service=1"},
 		},
 		{
 			name: "a Helm release without cluster resources",
@@ -111,11 +119,12 @@ func TestExportOfApplications(t *testing.T) {
 			apps: []kbov1.Application{webDeploymentApp},
 			spec: kbov1.ManifestsBackupSpec{ResourceFilter: kbov1.ResourceFilter{ExcludedResources: []string{"secrets", "deployments.apps"}}},
 			want: []string{
+				"cluster/core/namespaces/shop.yaml",
 				"namespaces/shop/core/configmaps/web-config.yaml",
 				"namespaces/shop/core/services/web.yaml",
 				"index.json",
 			},
-			counts: []string{"ConfigMap=1, Service=1"},
+			counts: []string{"ConfigMap=1, Namespace=1, Service=1"},
 		},
 		{
 			name:   "the label selector still applies",

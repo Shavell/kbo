@@ -177,15 +177,20 @@ The closure of a workload is the object, the ConfigMaps and Secrets its
 pods use (volumes, projected volumes, `envFrom`, `env` references and
 `imagePullSecrets`, of every container, init and ephemeral ones
 included; a CronJob's job template), its ServiceAccount with that
-account's `imagePullSecrets`, the Roles and RoleBindings of its namespace
+account's `imagePullSecrets`, the Roles and RoleBindings of any namespace
 bound to the account, the claims it mounts (for a StatefulSet also the
 existing claims of its `volumeClaimTemplates`), the Services that select
 its pods with the Ingresses and HTTPRoutes routing to them, and the
 HorizontalPodAutoscalers, PodDisruptionBudgets and NetworkPolicies that
 target it. With `includeClusterResources` also the ClusterRoles and
-ClusterRoleBindings bound to its account and the PersistentVolumes of its
-claims. Pods, ReplicaSets, Endpoints, EndpointSlices and Events never
-are.
+ClusterRoleBindings bound to its account, the PersistentVolumes of its
+claims, its PriorityClass and RuntimeClass, and the Namespace objects of
+every namespace the closure has objects in (with their labels, such as
+the Pod Security level). Pods, ReplicaSets, Endpoints, EndpointSlices
+and Events never are, nor the roles and bindings the API server makes
+itself (`cluster-admin`, `edit`, `view`, `system:*`, labelled
+`kubernetes.io/bootstrapping: rbac-defaults`) or the reserved `system-`
+PriorityClasses: every application shares them.
 
 The closure of a Helm release is every object annotated
 `meta.helm.sh/release-name: <name>` and
