@@ -32,6 +32,8 @@ env:
   ACTIONLINT_VERSION: v1.7.12
   GOVULNCHECK_VERSION: v1.10.0
   K3D_VERSION: v5.9.0
+  # SHA-256 of k3d-linux-amd64 of K3D_VERSION (its checksums.txt); change both together.
+  K3D_SHA256: 06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0
 
 jobs:
   go:
@@ -172,6 +174,7 @@ jobs:
       - name: Install k3d
         run: |
           curl -fsSL -o k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+          echo "${K3D_SHA256}  k3d" | sha256sum -c -
           sudo install -m 0755 k3d /usr/local/bin/k3d
           # The NFS test server is the kernel's.
           sudo modprobe nfsd
@@ -196,6 +199,7 @@ jobs:
       - name: Install k3d
         run: |
           curl -fsSL -o k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+          echo "${K3D_SHA256}  k3d" | sha256sum -c -
           sudo install -m 0755 k3d /usr/local/bin/k3d
       - name: Datastore restore procedures
         run: make e2e-datastore
@@ -218,6 +222,7 @@ jobs:
       - name: Install k3d
         run: |
           curl -fsSL -o k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+          echo "${K3D_SHA256}  k3d" | sha256sum -c -
           sudo install -m 0755 k3d /usr/local/bin/k3d
       - name: Volume snapshots with the CSI hostpath driver
         run: make e2e-snapshots
@@ -240,6 +245,7 @@ jobs:
       - name: Install k3d
         run: |
           curl -fsSL -o k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+          echo "${K3D_SHA256}  k3d" | sha256sum -c -
           sudo install -m 0755 k3d /usr/local/bin/k3d
       - name: Incremental volume copies
         run: make e2e-incremental
