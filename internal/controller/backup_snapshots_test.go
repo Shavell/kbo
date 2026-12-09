@@ -427,6 +427,41 @@ func TestSnapshotTimeoutAndDeletionLeaveNothing(t *testing.T) {
 	}
 }
 
+// A snapshot requested by a reconcile whose status update was lost, and
+// given up for a live copy at the next one, is still removed when the run
+// finishes: no item says Snapshot then.
+func TestSnapshotOfALostStatusIsRemovedAtTheEnd(t *testing.T) {
+	ctx := context.Background()
+	e := newSnapshotEnv(t, kbov1.VolumeSnapshotIfAvailable, true, snapshotClass("default", testDriver, true))
+	lost := e.backup.Status.DeepCopy()
+	e.step(false)
+	if e.snapshot() == nil {
+		t.Fatal("no snapshot was requested")
+	}
+	// The status update is lost, and the class goes before the next pass.
+	e.backup.Status = *lost
+	if err := e.c.Delete(ctx, snapshotClass("default", testDriver, true)); err != nil {
+		t.Fatal(err)
+	}
+	if item := e.step(false); item.Method != kbov1.VolumeMethodLive {
+		t.Fatalf("method %s, want Live", item.Method)
+	}
+	if !mayHaveSnapshots(e.backup) {
+		t.Fatal("the run's clean-up would be skipped")
+	}
+	if err := e.r.removeSnapshots(ctx, e.backup); err != nil {
+		t.Fatal(err)
+	}
+	if e.snapshot() != nil {
+		t.Fatal("the snapshot of the lost status was left behind")
+	}
+
+	e.backup.Spec.Volumes.Snapshot = kbov1.VolumeSnapshotNever
+	if mayHaveSnapshots(e.backup) {
+		t.Fatal("a run that never snapshots looks for snapshots")
+	}
+}
+
 func TestPickSnapshotClass(t *testing.T) {
 	classes := []unstructured.Unstructured{
 		*snapshotClass("b", testDriver, false),

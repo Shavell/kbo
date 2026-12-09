@@ -367,9 +367,10 @@ func ownedBy(obj metav1.Object, uid types.UID) bool {
 	return owner != nil && owner.UID == uid
 }
 
-// usesSnapshots reports whether any volume of a run was read from a snapshot.
-func usesSnapshots(status *kbov1.BackupStatus) bool {
-	return status.Volumes != nil && slices.ContainsFunc(status.Volumes.Items, func(v kbov1.VolumeBackupStatus) bool {
-		return v.Method == kbov1.VolumeMethodSnapshot
-	})
+// mayHaveSnapshots reports whether a run may have created VolumeSnapshots
+// or temporary claims. It does not go by the volumes' methods: a snapshot
+// requested by a reconcile whose status update was lost, and then given up
+// for a live copy, has no item with the Snapshot method.
+func mayHaveSnapshots(backup *kbov1.Backup) bool {
+	return backup.Status.Volumes != nil && backup.Spec.Volumes.SnapshotOrDefault() != kbov1.VolumeSnapshotNever
 }

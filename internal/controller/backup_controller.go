@@ -281,7 +281,7 @@ func partsFinished(status *kbov1.BackupStatus) bool {
 // The index is written before the status says the run is over: when the
 // write fails the run stays in progress and finish is tried again.
 func (r *BackupReconciler) finish(ctx context.Context, backup *kbov1.Backup) error {
-	if usesSnapshots(&backup.Status) {
+	if mayHaveSnapshots(backup) {
 		if err := r.removeSnapshots(ctx, backup); err != nil {
 			return err
 		}
