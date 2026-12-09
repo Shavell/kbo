@@ -31,7 +31,7 @@ PROMTOOL       := go run github.com/prometheus/prometheus/cmd/promtool@v0.316.0
 
 SHELL_SCRIPTS := $(wildcard scripts/*.sh test/e2e/*.sh test/e2e/nfs-server/*.sh)
 
-.PHONY: help version generate build test test-race fuzz lint vuln chart-lint alert-test manifests image e2e e2e-datastore e2e-snapshots clean
+.PHONY: help version generate build test test-race fuzz lint vuln chart-lint alert-test manifests image e2e e2e-datastore e2e-snapshots e2e-incremental clean
 
 ##@ General
 
@@ -109,6 +109,9 @@ e2e-datastore: ## Run the datastore restore procedures (SQLite, embedded etcd) o
 
 e2e-snapshots: ## Run the volume snapshot test with the CSI hostpath driver on k3d
 	test/e2e/snapshots.sh
+
+e2e-incremental: ## Run the incremental volume copy test (schedule, chain, retention) on k3d
+	test/e2e/incremental.sh
 
 clean: ## Remove build outputs
 	go clean -cache -testcache >/dev/null 2>&1 || true
