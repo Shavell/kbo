@@ -714,8 +714,9 @@ cached.
 7. **Chains** (the rule that keeps incremental copies restorable): a
    Backup's data is not deleted while another Backup object of the same
    storage depends on it, that is lists it as the `parent` of a volume
-   copy that is not `Failed` or `Skipped` (a copy in progress included).
-   Its deletion then waits in phase `Deleting` with the message
+   copy that is not `Failed` or `Skipped` (a copy in progress included),
+   unless that Backup's run is `Failed` (it holds no data, whatever its
+   copies were left at when the run ended early). Its deletion then waits in phase `Deleting` with the message
    `incremental volume copies of Backup <names> are based on this
    backup's data; it is deleted when they are gone` and a `DeletionWaits`
    Event, and goes on when the last dependent object is gone (a deleted
