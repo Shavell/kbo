@@ -152,6 +152,26 @@ func TestListStoragesAndBackups(t *testing.T) {
 	}
 }
 
+func TestGetBackupWithHooks(t *testing.T) {
+	b := backup("hooked", "s3", kbov1.BackupCompleted, t0, nil)
+	done := metav1.NewTime(t0.Add(time.Minute))
+	code := int32(0)
+	b.Status.Volumes = &kbov1.VolumesBackupStatus{Phase: kbov1.ComponentCompleted, Total: 1, Completed: 1,
+		Items: []kbov1.VolumeBackupStatus{{Namespace: "shop", Name: "data", Phase: kbov1.ComponentCompleted}},
+		Hooks: []kbov1.PodHooksStatus{{Namespace: "shop", Pod: "web", Claims: []string{"data"},
+			Timeout:   &metav1.Duration{Duration: time.Minute},
+			PreBackup: &kbov1.HookStatus{Phase: kbov1.HookSucceeded, ExitCode: &code, StartTime: &done, CompletionTime: &done}}},
+	}
+	s, _ := connect(t, false, b)
+	var details BackupDetails
+	if msg := call(t, s, "get_backup", map[string]any{"name": "hooked"}, &details); msg != "" {
+		t.Fatal(msg)
+	}
+	if hooks := details.Volumes.Hooks; len(hooks) != 1 || hooks[0].PreBackup.Phase != kbov1.HookSucceeded || !hooks[0].PreBackup.CompletionTime.Equal(&done) {
+		t.Fatalf("hooks = %+v", details.Volumes.Hooks)
+	}
+}
+
 func TestGetBackupOfAMissingName(t *testing.T) {
 	s, _ := connect(t, false)
 	if msg := call(t, s, "get_backup", map[string]any{"name": "nope"}, nil); !strings.Contains(msg, `Backup "nope" does not exist`) {

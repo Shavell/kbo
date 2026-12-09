@@ -7,7 +7,11 @@
 package mcpserver
 
 import (
+	"reflect"
+
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -32,6 +36,19 @@ the background: create it, then poll get_backup or get_restore until its
 phase is Completed, PartiallyFailed or Failed. Never delete a backup or
 start a restore unless the user asked for it explicitly.`
 
+// outputSchema returns the JSON schema of a tool's result. Times of the
+// API are strings in RFC 3339 form, durations strings such as "5m0s".
+func outputSchema[T any]() *jsonschema.Schema {
+	schema, err := jsonschema.For[T](&jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{
+		reflect.TypeFor[metav1.Time]():     {Type: "string", Format: "date-time"},
+		reflect.TypeFor[metav1.Duration](): {Type: "string"},
+	}})
+	if err != nil {
+		panic(err) // a programming error: the type cannot be described
+	}
+	return schema
+}
+
 // New returns the MCP server with kbo's tools.
 func New(opts Options) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "kbo", Title: "kbo backups", Version: opts.Version},
@@ -44,7 +61,8 @@ func New(opts Options) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "list_backups", Title: "List backups", Annotations: read,
 		Description: "Lists the Backups, newest first, optionally only those of one storage, one schedule or one phase."}, t.listBackups)
 	mcp.AddTool(s, &mcp.Tool{Name: "get_backup", Title: "Describe a backup", Annotations: read,
-		Description: "Describes one Backup: its phase, size, parts (datastore, manifests, volumes) and the result of every volume."}, t.getBackup)
+		OutputSchema: outputSchema[BackupDetails](),
+		Description: "Describes one Backup: its phase, size, parts (datastore, manifests, volumes), the result of every volume and the hooks of the pods that use them."}, t.getBackup)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_schedules", Title: "List backup schedules", Annotations: read,
 		Description: "Lists the BackupSchedules with their cron schedule, retention, last backup and next run."}, t.listSchedules)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_restores", Title: "List restores", Annotations: read,
