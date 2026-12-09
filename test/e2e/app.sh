@@ -122,6 +122,9 @@ wait_for 180 bash -c "[[ \$(kubectl --kubeconfig '$kc' get backupstorage s3 -o j
 
 log "applications"
 h install shop "$e2e/app-chart" -n shop --create-namespace --wait --timeout 300s >/dev/null
+# A label of the namespace the release depends on: it comes back with the
+# Namespace object of the closure.
+k label namespace shop pod-security.kubernetes.io/warn=baseline >/dev/null
 k apply -f "$e2e/app-workloads.yaml" >/dev/null
 k -n shop rollout status deploy/unrelated --timeout=180s >/dev/null
 k -n db rollout status statefulset/db --timeout=300s >/dev/null
@@ -136,7 +139,7 @@ finished backup app-release
 k get backup app-release -o jsonpath='{.status.applications}' | jq .
 [[ "$(claims app-release)" == "shop/shop-data" ]] || fail "app-release copied the claims $(claims app-release), want shop/shop-data"
 objects="$(k get backup app-release -o jsonpath='{.status.applications[0].objects}')"
-for kind in ConfigMap=1 Deployment=1 PersistentVolumeClaim=1 Secret=2 Service=1; do
+for kind in ConfigMap=1 Deployment=1 Namespace=1 PersistentVolumeClaim=1 Secret=2 Service=1; do
   [[ ", $objects," == *", $kind,"* ]] || fail "app-release stored $objects, want $kind"
 done
 [[ "$(k get backup app-release -o jsonpath='{.status.applications[0].claims}')" == 1 ]] || fail "app-release does not record its claim"
@@ -156,6 +159,8 @@ k -n shop rollout status deploy/shop-web --timeout=180s >/dev/null
 [[ "$(k -n shop exec deploy/shop-web -- printenv message)" == hello ]] || fail "the ConfigMap is not restored"
 [[ "$(k -n shop exec deploy/shop-web -- printenv token)" == app-token ]] || fail "the Secret is not restored"
 k -n shop get service shop-web >/dev/null || fail "the Service is not restored"
+[[ "$(k get namespace shop -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/warn}')" == baseline ]] ||
+  fail "the namespace is restored without its labels"
 if k -n shop get deployment unrelated >/dev/null 2>&1 || k -n shop get configmap unrelated >/dev/null 2>&1; then
   fail "the restore brought back what is not part of the release"
 fi
