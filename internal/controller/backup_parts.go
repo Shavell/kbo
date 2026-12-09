@@ -197,12 +197,20 @@ func (r *BackupReconciler) stepManifests(ctx context.Context, backup *kbov1.Back
 		if err != nil {
 			return err
 		}
+		env := append(gatewayEnv(access, token, prefix), corev1.EnvVar{Name: EnvSpec, Value: string(spec)})
+		if len(backup.Spec.Applications) > 0 {
+			apps, err := json.Marshal(backup.Spec.Applications)
+			if err != nil {
+				return err
+			}
+			env = append(env, corev1.EnvVar{Name: EnvApplications, Value: string(apps)})
+		}
 		tmp, tmpMount := tmpVolume("tmp", "/tmp")
 		job, err := cfg.buildJob(r.Scheme, agentJob{
 			Name: key.Name, Namespace: key.Namespace, Role: RoleManifests, Owner: backup,
 			Labels:         backupLabels(backup),
 			Command:        RoleManifests,
-			Env:            append(gatewayEnv(access, token, prefix), corev1.EnvVar{Name: EnvSpec, Value: string(spec)}),
+			Env:            env,
 			Volumes:        []corev1.Volume{tmp},
 			Mounts:         []corev1.VolumeMount{tmpMount},
 			Pod:            restrictedPod(),
@@ -234,6 +242,11 @@ func (r *BackupReconciler) stepManifests(ctx context.Context, backup *kbov1.Back
 		part.Phase, part.Message = kbov1.ComponentCompleted, ""
 		part.Objects, part.Namespaces, part.ResourceTypes = res.Objects, res.Namespaces, res.ResourceTypes
 		part.StoredBytes, part.Warnings = res.StoredBytes, res.Warnings
+		for i := range backup.Status.Applications {
+			if i < len(res.Applications) {
+				backup.Status.Applications[i].Objects = clipTo(res.Applications[i], 1024)
+			}
+		}
 	}
 	return nil
 }

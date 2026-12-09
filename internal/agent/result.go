@@ -69,6 +69,10 @@ type Result struct {
 	Updated        int32 `json:"updated,omitempty"`
 	SkippedObjects int32 `json:"skippedObjects,omitempty"`
 	Failed         int32 `json:"failed,omitempty"`
+
+	// Manifest export of applications: for each entry of
+	// spec.applications, the stored objects of its closure per kind.
+	Applications []string `json:"applications,omitempty"`
 }
 
 // Failure returns the Result of an agent that failed with err.
@@ -108,6 +112,10 @@ func ParseResult(message string) (Result, error) {
 	}
 	return r, nil
 }
+
+// Truncate cuts s to at most n bytes without splitting a UTF-8 sequence,
+// marking a cut with "…".
+func Truncate(s string, n int) string { return truncate(s, n) }
 
 // truncate cuts s to at most n bytes without splitting a UTF-8 sequence.
 func truncate(s string, n int) string {

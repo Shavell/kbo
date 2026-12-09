@@ -81,7 +81,7 @@ spec:
 		StoredBytes:   a.descriptor.StoredBytes,
 		Bytes:         a.descriptor.Bytes,
 	}
-	if result != wantResult {
+	if !reflect.DeepEqual(result, wantResult) {
 		t.Errorf("Export = %+v, want %+v", result, wantResult)
 	}
 	if result.StoredBytes == 0 || result.Bytes == 0 {

@@ -38,6 +38,9 @@ const (
 	EnvGatewayToken = "KBO_GATEWAY_TOKEN"
 	EnvPrefix       = "KBO_PREFIX"
 	EnvSpec         = "KBO_SPEC"
+	// EnvApplications holds spec.applications of a Backup as JSON, for
+	// the manifests agent.
+	EnvApplications = "KBO_APPLICATIONS"
 	EnvChunkSize    = "KBO_CHUNK_SIZE"
 	EnvNodeName     = "KBO_NODE_NAME"
 	EnvReportToken  = "KBO_REPORT_TOKEN"

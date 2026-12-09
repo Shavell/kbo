@@ -19,13 +19,43 @@ import (
 	"github.com/Shavell/kbo/internal/layout"
 )
 
+// applicationVolumes is what the volume plan of a Backup with
+// applications says of them.
+type applicationVolumes struct {
+	// Failure explains why the volumes part fails before it starts: an
+	// application is missing.
+	Failure string
+	// Claims is the number of planned claims of each application.
+	Claims []int32
+}
+
 // planVolumes lists the claims the run copies (docs/design.md §5.4): one
 // status item per selected claim, Pending or with the reason it is left out.
-func (r *BackupReconciler) planVolumes(ctx context.Context, backup *kbov1.Backup) ([]kbov1.VolumeBackupStatus, error) {
+// With applications, only the claims of their closures are selected
+// (§5.5), and apps says what each application got.
+func (r *BackupReconciler) planVolumes(ctx context.Context, backup *kbov1.Backup) ([]kbov1.VolumeBackupStatus, *applicationVolumes, error) {
 	spec := &backup.Spec.Volumes
+	var apps *applicationVolumes
+	var perApp []map[string]bool
+	var inClosure map[string]bool
+	if len(backup.Spec.Applications) > 0 {
+		claims, failure, err := r.applicationClaims(ctx, backup)
+		if err != nil {
+			return nil, nil, err
+		}
+		if failure != "" {
+			return nil, &applicationVolumes{Failure: failure}, nil
+		}
+		perApp, inClosure = claims, map[string]bool{}
+		for _, set := range claims {
+			for key := range set {
+				inClosure[key] = true
+			}
+		}
+	}
 	var namespaces corev1.NamespaceList
 	if err := r.Reader.List(ctx, &namespaces); err != nil {
-		return nil, fmt.Errorf("list namespaces: %w", err)
+		return nil, nil, fmt.Errorf("list namespaces: %w", err)
 	}
 	excluded := map[string]bool{}
 	for _, ns := range namespaces.Items {
@@ -36,7 +66,7 @@ func (r *BackupReconciler) planVolumes(ctx context.Context, backup *kbov1.Backup
 	// A claim that is a backup destination is never backed up into itself.
 	var storages kbov1.BackupStorageList
 	if err := r.List(ctx, &storages); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	destinations := map[string]bool{}
 	for _, s := range storages.Items {
@@ -49,20 +79,21 @@ func (r *BackupReconciler) planVolumes(ctx context.Context, backup *kbov1.Backup
 	if spec.LabelSelector != nil {
 		selector, err := metav1.LabelSelectorAsSelector(spec.LabelSelector)
 		if err != nil {
-			return nil, fmt.Errorf("spec.volumes.labelSelector: %w", err)
+			return nil, nil, fmt.Errorf("spec.volumes.labelSelector: %w", err)
 		}
 		opts = append(opts, client.MatchingLabelsSelector{Selector: selector})
 	}
 	var claims corev1.PersistentVolumeClaimList
 	if err := r.Reader.List(ctx, &claims, opts...); err != nil {
-		return nil, fmt.Errorf("list claims: %w", err)
+		return nil, nil, fmt.Errorf("list claims: %w", err)
 	}
 	selected := filter.Namespaces(spec.NamespaceFilter)
 	var items []kbov1.VolumeBackupStatus
 	for i := range claims.Items {
 		claim := &claims.Items[i]
 		switch {
-		case !selected(claim.Namespace), excluded[claim.Namespace],
+		case inClosure != nil && !inClosure[claim.Namespace+"/"+claim.Name],
+			!selected(claim.Namespace), excluded[claim.Namespace],
 			claim.Annotations[kbov1.AnnotationExclude] == "true",
 			claim.Namespace == r.Config.Namespace && destinations[claim.Name]:
 			continue
@@ -87,7 +118,17 @@ func (r *BackupReconciler) planVolumes(ctx context.Context, backup *kbov1.Backup
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
-	return items, nil
+	if perApp != nil {
+		apps = &applicationVolumes{Claims: make([]int32, len(perApp))}
+		for i, set := range perApp {
+			for _, item := range items {
+				if set[item.Namespace+"/"+item.Name] {
+					apps.Claims[i]++
+				}
+			}
+		}
+	}
+	return items, apps, nil
 }
 
 // countVolumes derives the totals and the phase of the volume part from

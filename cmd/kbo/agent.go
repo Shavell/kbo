@@ -187,6 +187,11 @@ func agentManifests(ctx context.Context, log *slog.Logger) (agent.Result, error)
 	if err := decodeSpec(&opts.Spec); err != nil {
 		return agent.Result{}, err
 	}
+	if raw := os.Getenv(controller.EnvApplications); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &opts.Applications); err != nil {
+			return agent.Result{}, fmt.Errorf("%s: %w", controller.EnvApplications, err)
+		}
+	}
 	if opts.Artifact, err = artifactOptions(); err != nil {
 		return agent.Result{}, err
 	}

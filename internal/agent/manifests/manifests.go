@@ -24,6 +24,7 @@ import (
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
 	"github.com/Shavell/kbo/internal/agent"
+	"github.com/Shavell/kbo/internal/application"
 	"github.com/Shavell/kbo/internal/artifact"
 	"github.com/Shavell/kbo/internal/clean"
 	"github.com/Shavell/kbo/internal/filter"
@@ -35,6 +36,9 @@ import (
 type Options struct {
 	// Spec holds the filters and the cleanup settings.
 	Spec kbov1.ManifestsBackupSpec
+	// Applications limit the export to their closures (spec.applications
+	// of the Backup); the filters of Spec still apply.
+	Applications []kbov1.Application
 	// Version is the kbo version, for the descriptor.
 	Version string
 	// Artifact tunes the artifact writer.
@@ -61,7 +65,7 @@ func Export(ctx context.Context, disco discovery.DiscoveryInterface, dyn dynamic
 		err = fmt.Errorf("start the manifests artifact: %w", err)
 		return agent.Failure(err), err
 	}
-	descriptor, err := export(ctx, disco, dyn, w, opts, log)
+	descriptor, apps, err := export(ctx, disco, dyn, w, opts, log)
 	if err != nil {
 		w.Abort()
 		return agent.Failure(err), err
@@ -78,6 +82,7 @@ func Export(ctx context.Context, disco discovery.DiscoveryInterface, dyn dynamic
 		Objects:       int32(details.Objects),
 		Namespaces:    int32(details.Namespaces),
 		ResourceTypes: int32(details.ResourceTypes),
+		Applications:  apps,
 	}, nil
 }
 
@@ -93,18 +98,48 @@ type exporter struct {
 
 	archive *archive
 	report  *report
+
+	// closure holds the objects of the applications' closures and the
+	// indexes of the applications each belongs to; nil without
+	// applications. kinds counts the stored objects of each application
+	// per kind.
+	closure map[application.Ref][]int
+	kinds   []map[string]int
+	// closureNamespaces are the namespaces of the closures' objects.
+	closureNamespaces map[string]bool
+}
+
+// inClosure reports whether an object may be exported: every object
+// without applications, else only the objects of their closures.
+func (e *exporter) inClosure(r resource, namespace, name string) bool {
+	if e.closure == nil {
+		return true
+	}
+	_, ok := e.closure[application.Ref{Group: r.Group, Resource: r.Resource.Resource, Namespace: namespace, Name: name}]
+	return ok
+}
+
+// counted records a stored object in the counts of its applications.
+func (e *exporter) counted(f file) {
+	if e.closure == nil {
+		return
+	}
+	ref := application.Ref{Group: f.entry.Group, Resource: f.entry.Resource, Namespace: f.entry.Namespace, Name: f.entry.Name}
+	for _, i := range e.closure[ref] {
+		e.kinds[i][f.entry.Kind]++
+	}
 }
 
 // export writes the archive into w and commits the artifact. Every error
 // it returns is fatal; what merely costs a part of the export goes to the
 // report.
-func export(ctx context.Context, disco discovery.DiscoveryInterface, dyn dynamic.Interface, w *artifact.Writer, opts Options, log *slog.Logger) (layout.Artifact, error) {
+func export(ctx context.Context, disco discovery.DiscoveryInterface, dyn dynamic.Interface, w *artifact.Writer, opts Options, log *slog.Logger) (layout.Artifact, []string, error) {
 	// One time for every entry, cut to what a tar header holds without an
 	// extended record.
 	start := time.Now().UTC().Truncate(time.Second)
 	selector, err := selectorString(opts.Spec.LabelSelector)
 	if err != nil {
-		return layout.Artifact{}, err
+		return layout.Artifact{}, nil, err
 	}
 	cleanup := opts.Spec.Cleanup
 	e := &exporter{
@@ -130,9 +165,14 @@ func export(ctx context.Context, disco discovery.DiscoveryInterface, dyn dynamic
 	} else {
 		index.KubernetesVersion = info.GitVersion
 	}
-	resources, err := discover(ctx, server, opts.Spec, e.report)
+	resources, readable, err := discover(ctx, server, opts.Spec, e.report)
 	if err != nil {
-		return layout.Artifact{}, err
+		return layout.Artifact{}, nil, err
+	}
+	if len(opts.Applications) > 0 {
+		if resources, err = e.resolve(ctx, opts, resources, readable, log); err != nil {
+			return layout.Artifact{}, nil, err
+		}
 	}
 	log.Info("exporting manifests", "resourceTypes", len(resources), "cleaned", e.cleaned,
 		"kubernetesVersion", index.KubernetesVersion)
@@ -148,19 +188,23 @@ func export(ctx context.Context, disco discovery.DiscoveryInterface, dyn dynamic
 	// "cluster/..." sorts before "namespaces/...".
 	for _, r := range clusterScoped {
 		if err := e.exportResource(ctx, r, ""); err != nil {
-			return layout.Artifact{}, err
+			return layout.Artifact{}, nil, err
 		}
 	}
 	if len(namespaced) > 0 {
 		if err := e.exportNamespaces(ctx, namespaced); err != nil {
-			return layout.Artifact{}, err
+			return layout.Artifact{}, nil, err
 		}
+	}
+	apps, err := e.applicationCounts(opts.Applications)
+	if err != nil {
+		return layout.Artifact{}, nil, err
 	}
 
 	index.Failed = e.report.failures()
 	details, err := e.archive.close(index)
 	if err != nil {
-		return layout.Artifact{}, fmt.Errorf("write the manifest archive: %w", err)
+		return layout.Artifact{}, nil, fmt.Errorf("write the manifest archive: %w", err)
 	}
 	descriptor, err := w.Commit(layout.Artifact{
 		Kind:         layout.KindManifests,
@@ -171,9 +215,9 @@ func export(ctx context.Context, disco discovery.DiscoveryInterface, dyn dynamic
 		Manifests:    &details,
 	})
 	if err != nil {
-		return layout.Artifact{}, fmt.Errorf("store the manifests artifact: %w", err)
+		return layout.Artifact{}, nil, fmt.Errorf("store the manifests artifact: %w", err)
 	}
-	return descriptor, nil
+	return descriptor, apps, nil
 }
 
 // exportNamespaces exports the namespaced resources, namespace by
@@ -184,6 +228,19 @@ func (e *exporter) exportNamespaces(ctx context.Context, resources []resource) e
 	namespaces, err := e.selectedNamespaces(ctx)
 	if err != nil {
 		return err
+	}
+	if e.closure != nil {
+		// Only the namespaces of the closures, and every type of their
+		// objects is listed there: no need to ask which have objects.
+		namespaces = slices.DeleteFunc(namespaces, func(ns string) bool { return !e.closureNamespaces[ns] })
+		for _, namespace := range namespaces {
+			for _, r := range resources {
+				if err := e.exportResource(ctx, r, namespace); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
 	// Each resource type is listed once per namespace. With more than one
 	// namespace it pays to ask first which types have objects at all: most
@@ -220,6 +277,9 @@ func (e *exporter) exportNamespaces(ctx context.Context, resources []resource) e
 func (e *exporter) exportResource(ctx context.Context, r resource, namespace string) error {
 	var files []file
 	err := e.list(ctx, r, namespace, e.selector, func(obj *unstructured.Unstructured) {
+		if !e.inClosure(r, namespace, obj.GetName()) {
+			return
+		}
 		if f, ok := e.render(r, namespace, obj); ok {
 			files = append(files, f)
 		}
@@ -242,6 +302,7 @@ func (e *exporter) exportResource(ctx context.Context, r resource, namespace str
 		if err := e.archive.add(f); err != nil {
 			return fmt.Errorf("write the manifest archive: %w", err)
 		}
+		e.counted(f)
 	}
 	return nil
 }

@@ -143,7 +143,7 @@ func newHookFixture(t *testing.T, parallelism int32, objects ...client.Object) *
 // plan plans the volumes and hooks like the start of a run.
 func (f *hookFixture) plan() {
 	f.t.Helper()
-	items, err := f.r.planVolumes(context.Background(), f.backup)
+	items, _, err := f.r.planVolumes(context.Background(), f.backup)
 	if err != nil {
 		f.t.Fatal(err)
 	}

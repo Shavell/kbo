@@ -27,6 +27,14 @@ rules:
   - apiGroups: [""]
     resources: [pods, persistentvolumeclaims, namespaces, nodes, events]
     verbs: [get, list, watch]
+  # The claims of a Backup's applications follow from their workloads: the
+  # pod templates and claim templates. Nothing else of a workload is read.
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets]
+    verbs: [get, list]
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    verbs: [get, list]
   {{- /* Unset counts as true: "helm upgrade --reuse-values" from a chart
          without rbac.hooks keeps that chart's defaults, without the key. */}}
   {{- if (hasKey .Values.rbac "hooks" | ternary .Values.rbac.hooks true) }}

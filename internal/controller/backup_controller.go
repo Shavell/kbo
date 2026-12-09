@@ -68,6 +68,8 @@ type BackupReconciler struct {
 }
 
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets;daemonsets,verbs=get;list
+// +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=get;list
 // +kubebuilder:rbac:groups="",resources=pods;persistentvolumeclaims;persistentvolumes;namespaces;nodes;events,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods/exec,verbs=get;create
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
@@ -266,21 +268,35 @@ func (r *BackupReconciler) start(ctx context.Context, backup *kbov1.Backup) erro
 		return err
 	}
 	var volumes *kbov1.VolumesBackupStatus
+	applications := applicationStatus(&backup.Spec)
 	if backup.Spec.VolumesEnabled() {
-		items, err := r.planVolumes(ctx, backup)
+		items, apps, err := r.planVolumes(ctx, backup)
 		if err != nil {
 			return err
 		}
-		if err := r.planIncremental(ctx, backup, items); err != nil {
-			return err
-		}
-		volumes = &kbov1.VolumesBackupStatus{Phase: kbov1.ComponentPending, Items: items}
-		if backup.Spec.Volumes.HooksEnabled() {
-			if volumes.Hooks, err = r.planHooks(ctx, items); err != nil {
+		switch {
+		case apps != nil && apps.Failure != "":
+			volumes = &kbov1.VolumesBackupStatus{Phase: kbov1.ComponentFailed, Message: apps.Failure}
+		default:
+			if err := r.planIncremental(ctx, backup, items); err != nil {
 				return err
 			}
+			volumes = &kbov1.VolumesBackupStatus{Phase: kbov1.ComponentPending, Items: items}
+			if backup.Spec.Volumes.HooksEnabled() {
+				if volumes.Hooks, err = r.planHooks(ctx, items); err != nil {
+					return err
+				}
+			}
+			countVolumes(volumes)
+			if apps != nil {
+				for i := range applications {
+					applications[i].Claims = &apps.Claims[i]
+				}
+				if len(items) == 0 {
+					volumes.Message = "the closures of the applications hold no PersistentVolumeClaim the filters select"
+				}
+			}
 		}
-		countVolumes(volumes)
 	}
 
 	now := metav1.NewTime(r.Config.now())
@@ -296,8 +312,9 @@ func (r *BackupReconciler) start(ctx context.Context, backup *kbov1.Backup) erro
 			KubernetesVersion: r.KubernetesVersion,
 			Distribution:      clusterDistribution(nodes.Items),
 		},
-		Volumes:    volumes,
-		Conditions: runConditions(backup.Generation, now, false, false, false, ""),
+		Volumes:      volumes,
+		Applications: applications,
+		Conditions:   runConditions(backup.Generation, now, false, false, false, ""),
 	}
 	if backup.Spec.EtcdEnabled() {
 		status.Etcd = &kbov1.EtcdBackupStatus{Phase: kbov1.ComponentPending}
@@ -366,8 +383,11 @@ func (r *BackupReconciler) finish(ctx context.Context, backup *kbov1.Backup) err
 			final.Warnings += v.Items[i].Warnings
 		}
 		final.Warnings += hookWarnings(v)
-		if v.Failed > 0 {
+		switch {
+		case v.Failed > 0:
 			messages = append(messages, fmt.Sprintf("volumes: %d of %d failed", v.Failed, v.Total))
+		case v.Phase == kbov1.ComponentFailed && v.Message != "":
+			messages = append(messages, "volumes: "+v.Message)
 		}
 	}
 	completed, partiallyFailed, failed := summarize(parts...)

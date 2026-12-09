@@ -74,7 +74,11 @@ func (r resource) dir() string {
 // discover returns the resource types to export, sorted by the directory
 // of their files. A group whose discovery fails is reported and costs only
 // its own resources; any other discovery error is returned.
-func discover(ctx context.Context, disco discovery.DiscoveryInterfaceWithContext, spec kbov1.ManifestsBackupSpec, rep *report) ([]resource, error) {
+//
+// readable are every type that can be listed and read, whatever the
+// filters say, except the ones that are never exported: the types the
+// closures of applications are looked for in.
+func discover(ctx context.Context, disco discovery.DiscoveryInterfaceWithContext, spec kbov1.ManifestsBackupSpec, rep *report) (resources, readable []resource, err error) {
 	// The function, not the method of the interface: it is what the
 	// method of a real client calls, and it works on every implementation.
 	lists, err := discovery.ServerPreferredResourcesWithContext(ctx, disco)
@@ -83,12 +87,11 @@ func discover(ctx context.Context, disco discovery.DiscoveryInterfaceWithContext
 	case errors.As(err, &failedGroups):
 		reportFailedGroups(failedGroups, spec.ResourceFilter, rep)
 	case err != nil:
-		return nil, fmt.Errorf("discover the resources of the cluster: %w", err)
+		return nil, nil, fmt.Errorf("discover the resources of the cluster: %w", err)
 	}
 
 	isSelected := filter.Resources(spec.ResourceFilter)
 	clusterResources := spec.IncludeClusterResources == nil || *spec.IncludeClusterResources
-	var resources []resource
 	for _, list := range lists {
 		gv, err := schema.ParseGroupVersion(list.GroupVersion)
 		if err != nil || gv.Version == "" {
@@ -101,6 +104,10 @@ func discover(ctx context.Context, disco discovery.DiscoveryInterfaceWithContext
 				version:    gv.Version,
 				kind:       api.Kind,
 				namespaced: api.Namespaced,
+			}
+			if !strings.Contains(api.Name, "/") && slices.Contains(api.Verbs, "list") && slices.Contains(api.Verbs, "get") &&
+				!isNeverExported(r.Resource) && safeSegment(api.Name) && (gv.Group == "" || safeSegment(gv.Group)) {
+				readable = append(readable, r)
 			}
 			switch {
 			case strings.Contains(api.Name, "/"):
@@ -117,7 +124,7 @@ func discover(ctx context.Context, disco discovery.DiscoveryInterfaceWithContext
 		}
 	}
 	slices.SortFunc(resources, func(a, b resource) int { return strings.Compare(a.dir(), b.dir()) })
-	return resources, nil
+	return resources, readable, nil
 }
 
 func isNeverExported(r filter.Resource) bool {
