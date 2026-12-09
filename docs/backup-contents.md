@@ -196,7 +196,8 @@ archive.
 
 What is stored again: a new file, a changed file (contents, size,
 modification time, mode, owner or extended attributes; a file whose change
-time or inode differs is compared by checksum first), a renamed file under
+time or inode differs, or that changed within three seconds before the
+previous copy read it, is compared by checksum first), a renamed file under
 its new name, a directory whose own attributes changed, a symbolic link
 with a new target and every name of a file with several names whose
 contents changed. What is not: everything else; the index records it with

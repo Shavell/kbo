@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"syscall"
+	"time"
 
 	"github.com/Shavell/kbo/internal/layout"
 )
@@ -28,7 +29,10 @@ type archiver struct {
 	tw        *tar.Writer
 	warn      *warnings
 	afterStat func(rel string)
-	index     *fileIndex
+	// now is the clock that tells recently changed files; nil is the
+	// system's.
+	now   func() time.Time
+	index *fileIndex
 	// content says that every file whose metadata matches its parent's
 	// entry is read and its checksum compared (ChangeDetectionContent).
 	hashAll bool
@@ -55,6 +59,19 @@ type archiver struct {
 	// leaves to its parents.
 	unchangedEntries int64
 	unchangedBytes   int64
+}
+
+// racyWindow is how long before it is examined a file's change makes its
+// metadata unfit to vouch for its contents (see regular). It exceeds the
+// coarsest change times of the file systems volumes use (one second), with
+// room for the read itself.
+const racyWindow = 3 * time.Second
+
+func (a *archiver) clock() time.Time {
+	if a.now != nil {
+		return a.now()
+	}
+	return time.Now()
 }
 
 // stat returns the system's description of a file. Package os fills it in
@@ -316,6 +333,7 @@ func (a *archiver) open(d *dir, name, rel string, info fs.FileInfo) *os.File {
 // reports whether the file is in the tree the copy stands for and whether
 // it is in this archive.
 func (a *archiver) regular(d *dir, name, rel string, info fs.FileInfo) (stored, emitted bool, err error) {
+	examined := a.clock()
 	f := a.open(d, name, rel, info)
 	if f == nil {
 		return false, false, nil
@@ -324,6 +342,14 @@ func (a *archiver) regular(d *dir, name, rel string, info fs.FileInfo) (stored, 
 	records := a.readXattrs(d, name, rel)
 	e := indexEntry(info, rel, layout.FileTypeFile)
 	e.Xattrs = xattrDigest(records)
+	// A file that changed less than racyWindow before it was examined may
+	// change again within the same tick of the file system's clock, after
+	// it is read, and keep its change time. Its metadata then cannot vouch
+	// for its contents: the entry gets no inode number, so that the next
+	// copy reads the file and compares its checksum.
+	if e.CTime > examined.Add(-racyWindow).UnixNano() {
+		e.Inode = 0
+	}
 	prev, err := a.index.previous(e.Path, e.Type)
 	if err != nil {
 		return false, false, err
@@ -350,7 +376,7 @@ func (a *archiver) unchangedFile(f *os.File, e, prev *layout.FileEntry) bool {
 	if !sameAttributes(e, prev) {
 		return false
 	}
-	if !a.hashAll && e.CTime == prev.CTime && e.Inode == prev.Inode {
+	if !a.hashAll && prev.Inode != 0 && e.CTime == prev.CTime && e.Inode == prev.Inode {
 		return true
 	}
 	// Reading for the comparison is quiet: a file that cannot be read is

@@ -60,7 +60,10 @@ type FileEntry struct {
 	// nanoseconds since the epoch.
 	MTime int64
 	CTime int64
-	// Inode and Links are the inode number and link count.
+	// Inode and Links are the inode number and link count. Inode is 0
+	// for a regular file that changed so shortly before it was read that
+	// its metadata cannot vouch for its contents: the next copy compares
+	// its checksum.
 	Inode uint64
 	Links uint64
 	// Link is the target of a symbolic link, or the first name of a hard

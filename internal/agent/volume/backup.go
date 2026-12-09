@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/Shavell/kbo/internal/agent"
 	"github.com/Shavell/kbo/internal/artifact"
@@ -39,6 +40,8 @@ type BackupOptions struct {
 	// is opened, with its path in the volume. Tests change the tree there,
 	// the way a workload does while its volume is read.
 	afterStat func(rel string)
+	// now replaces the clock that tells recently changed files.
+	now func() time.Time
 }
 
 // Backup archives the tree below Source as the volume artifact in the
@@ -117,6 +120,7 @@ func backup(ctx context.Context, s store.Store, prefix string, src *dir, opts Ba
 		tw:        tar.NewWriter(w),
 		warn:      &warnings{log: log},
 		afterStat: opts.afterStat,
+		now:       opts.now,
 		index:     index,
 		hashAll:   opts.ChangeDetection == ChangeDetectionContent,
 		links:     make(map[inode]string),

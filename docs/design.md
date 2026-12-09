@@ -148,7 +148,9 @@ kbo-probe/<random>                                written and removed by probes
   it holds, the names of a directory in byte order), the root `.` first:
   `path`, `type` (`dir`, `file`, `symlink`, `hardlink`, `fifo`), `size`,
   `mode` (07777 bits), `uid`, `gid`, `mtime` and `ctime` (nanoseconds),
-  `inode`, `nlink`, `link` (target of a symbolic link, first name of a
+  `inode` (absent for a regular file that changed less than three seconds
+  before it was read: the next copy compares it by checksum, see §5.4),
+  `nlink`, `link` (target of a symbolic link, first name of a
   hard link), `sha256` of a regular file's contents, `xattrs` (SHA-256 of
   the archived extended attributes), `layer` (the depth of the copy whose
   archive holds the entry: 0 for the full copy). A path or link that is
@@ -568,7 +570,13 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
     time and inode do too. When those match but the change time or the
     inode differ (a tool that set the time back, a volume restored from a
     snapshot), the file is read and its SHA-256 compared: the
-    modification time alone is never trusted. `changeDetection: Content`
+    modification time alone is never trusted. A file whose change time
+    is less than three seconds before the agent examined it is recorded
+    without an inode: file systems keep change times in ticks (up to a
+    second), so a write right after the read could leave the change time
+    as it was, and the next copy reads such an entry and compares its
+    checksum (the clock of the agent's node against the file system's,
+    which for NFS is the server's). `changeDetection: Content`
     reads and compares every file whose metadata matches;
   - directories, symbolic links and FIFOs are unchanged when their
     metadata and link target are; a directory whose own attributes did
