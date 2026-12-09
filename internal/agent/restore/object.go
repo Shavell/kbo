@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
+	"github.com/Shavell/kbo/internal/application"
 	"github.com/Shavell/kbo/internal/filter"
 	"github.com/Shavell/kbo/internal/layout"
 )
@@ -152,6 +153,13 @@ func (m namespaceMapping) rewrite(e layout.ManifestEntry, obj, metadata map[stri
 	}
 	if namespace, _ := metadata["namespace"].(string); namespace != "" {
 		metadata["namespace"] = m.target(namespace)
+	}
+	// An object of a Helm release names the namespace of its release; it
+	// moves with the release's namespace.
+	if annotations, _ := metadata["annotations"].(map[string]any); annotations != nil {
+		if namespace, _ := annotations[application.AnnotationReleaseNamespace].(string); namespace != "" {
+			annotations[application.AnnotationReleaseNamespace] = m.target(namespace)
+		}
 	}
 	switch (filter.Resource{Group: e.Group, Resource: e.Resource}) {
 	case resNamespaces:

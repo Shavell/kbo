@@ -190,6 +190,9 @@ func (r *runner) run(ctx context.Context) (agent.Result, error) {
 	if err != nil {
 		return agent.Failure(err), err
 	}
+	if err := checkReleaseMapping(index, r.sel, r.mapping); err != nil {
+		return agent.Failure(err), err
+	}
 	r.plan = newPlan(index, r.sel)
 	r.log.Info("planned the restore", "archived", len(index.Objects), "candidates", len(r.plan.items),
 		"namespacesWithoutObject", len(r.plan.bareNamespaces))
