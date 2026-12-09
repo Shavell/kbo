@@ -166,13 +166,10 @@ func (t *tools) listBackupContents(ctx context.Context, _ *mcp.CallToolRequest, 
 		case !storedPhase(item.Phase):
 			return nil, BackupContents{}, fmt.Errorf("volume %s of Backup %s was not stored (%s)", in.Volume, b.Name, item.Phase)
 		}
-		listing, err := t.readArtifact(ctx, b.Spec.StorageRef.Name, layout.VolumePrefix(b.Name, namespace, claim), func(r io.Reader) (any, error) {
-			return listVolumeFiles(r, in.PathPrefix, limit)
-		})
+		files, err := t.listVolume(ctx, b.Spec.StorageRef.Name, layout.VolumePrefix(b.Name, namespace, claim), in.PathPrefix, limit)
 		if err != nil {
 			return nil, BackupContents{}, fmt.Errorf("volume %s of Backup %s: %w", in.Volume, b.Name, err)
 		}
-		files := listing.(FileListing)
 		files.Volume = in.Volume
 		out.Files = &files
 	}
@@ -193,6 +190,70 @@ func (t *tools) readArtifact(ctx context.Context, storage, prefix string, list f
 	}
 	defer rc.Close()
 	return list(rc)
+}
+
+// listVolume lists the files of the copy of a volume in prefix: from its
+// file index, which lists the whole tree also for an incremental copy, or,
+// for a copy without one, from its archive.
+func (t *tools) listVolume(ctx context.Context, storage, prefix, pathPrefix string, limit int) (FileListing, error) {
+	s, release, err := t.open(ctx, storage, prefix)
+	if err != nil {
+		return FileListing{}, err
+	}
+	defer release()
+	desc, err := artifact.ReadDescriptor(ctx, s, prefix)
+	if err != nil {
+		return FileListing{}, err
+	}
+	if v := desc.Volume; v != nil && v.Files != nil {
+		rc, err := artifact.OpenStream(ctx, s, prefix, *v.Files)
+		if err != nil {
+			return FileListing{}, err
+		}
+		defer rc.Close()
+		return listIndexFiles(rc, v.Depth(), pathPrefix, limit)
+	}
+	_, rc, err := artifact.Open(ctx, s, prefix)
+	if err != nil {
+		return FileListing{}, err
+	}
+	defer rc.Close()
+	return listVolumeFiles(rc, pathPrefix, limit)
+}
+
+// listIndexFiles lists the entries of a file index (layout.FileEntry
+// lines) whose path starts with prefix, at most limit of them.
+func listIndexFiles(index io.Reader, depth int, prefix string, limit int) (FileListing, error) {
+	listing := FileListing{Files: []VolumeFile{}}
+	prefix = strings.TrimPrefix(strings.TrimPrefix(prefix, "./"), "/")
+	r := layout.NewFileIndexReader(index, depth)
+	for {
+		e, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return FileListing{}, err
+		}
+		if prefix != "" && !strings.HasPrefix(e.Path, prefix) {
+			continue
+		}
+		if len(listing.Files) == limit {
+			listing.Truncated = true
+			return listing, nil
+		}
+		listing.Files = append(listing.Files, VolumeFile{
+			Path: clip(e.Path), Type: e.Type, Size: e.Size, Mode: fmt.Sprintf("%04o", e.Mode),
+			UID: int(e.UID), GID: int(e.GID), Link: clip(e.Link),
+			Modified: time.Unix(0, e.MTime).UTC().Format(time.RFC3339),
+		})
+	}
+	// The whole index was read: read the rest of the stream too, so that
+	// its checksum is verified.
+	if _, err := io.Copy(io.Discard, index); err != nil {
+		return FileListing{}, err
+	}
+	return listing, nil
 }
 
 // storedPhase reports whether a part in this phase has stored data.
