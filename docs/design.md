@@ -163,9 +163,10 @@ Package `internal/gateway`; the package comment lists the protocol.
   access `r`. The manager copies every storage's reader key and
   certificate into the shared Secret `kbo-read-access` of the operator
   namespace (keys `<storage>.reader-token-key`, `<storage>.tls.crt`;
-  entries are removed with the storage). Readers outside the operator (the
-  MCP server's `list_backup_contents`) get only that Secret and sign `r`
-  tokens limited to one artifact directory and at most one hour.
+  entries are removed with the storage, the Secret with the last one).
+  Readers outside the operator (the MCP server's `list_backup_contents`)
+  get only that Secret and sign `r` tokens limited to one artifact
+  directory and at most one hour.
 - A `PUT` carries the SHA-256 of its body as the trailer `X-Kbo-Sha256`;
   the gateway commits the object only when the bytes it received match.
 - `/readyz` is the pod's readiness probe: 200 when the last storage probe

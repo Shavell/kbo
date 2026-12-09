@@ -7,9 +7,13 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/Shavell/kbo/internal/gateway"
 )
@@ -86,6 +90,51 @@ func TestReadAccessSecretFollowsTheGatewaySecrets(t *testing.T) {
 	if _, err := OpenReader(ctx, c, "kbo-system", "s3", "backups/b1", "test", now, now.Add(time.Minute)); err == nil ||
 		!strings.Contains(err.Error(), "no entry for storage s3") {
 		t.Errorf("reader of a removed storage: %v", err)
+	}
+
+	// The last storage takes the Secret with it.
+	if err := r.removeReadAccess(ctx, "nfs"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "kbo-system", Name: ReadAccessSecret}, &secret); !apierrors.IsNotFound(err) {
+		t.Fatalf("read access secret after the last storage: %v (keys %v)", err, keysOf(secret.Data))
+	}
+	if err := r.removeReadAccess(ctx, "nfs"); err != nil {
+		t.Fatalf("removing from a missing secret: %v", err)
+	}
+}
+
+func TestEnsureReadAccessRetriesWhenTheCacheMissesTheSecret(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	existing := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "kbo-system", Name: ReadAccessSecret},
+		Data:       map[string][]byte{"other.reader-token-key": []byte("k")},
+	}
+	// A cache that has not seen the Secret yet: the first Get misses it.
+	missed := false
+	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build(), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.Secret); ok && !missed {
+				missed = true
+				return apierrors.NewNotFound(corev1.Resource("secrets"), key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	r := &StorageReconciler{Client: c, Scheme: scheme, Config: &Config{Namespace: "kbo-system"}}
+	data := map[string][]byte{SecretKeyReaderTokenKey: []byte("reader"), SecretKeyTLSCert: []byte("cert")}
+	if err := r.ensureReadAccess(context.Background(), "s3", data); err != nil {
+		t.Fatal(err)
+	}
+	var secret corev1.Secret
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "kbo-system", Name: ReadAccessSecret}, &secret); err != nil {
+		t.Fatal(err)
+	}
+	if len(secret.Data) != 3 || string(secret.Data["s3.tls.crt"]) != "cert" {
+		t.Fatalf("read access secret has the keys %v", keysOf(secret.Data))
 	}
 }
 

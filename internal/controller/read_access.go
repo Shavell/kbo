@@ -33,12 +33,13 @@ func readAccessKeys(storage string) (key, cert string) {
 // ensureReadAccess puts the reader key and certificate from the gateway
 // Secret data of a storage into the read access Secret. The Secret is
 // shared by all storages, so it is changed with retries on conflicts and
-// has no owner.
+// has no owner. Two storages reconciled at once (or a cache that has not
+// seen the Secret yet) may both try to create it; the loser retries.
 func (r *StorageReconciler) ensureReadAccess(ctx context.Context, storage string, gatewayData map[string][]byte) error {
 	keyName, certName := readAccessKeys(storage)
 	key, cert := gatewayData[SecretKeyReaderTokenKey], gatewayData[SecretKeyTLSCert]
 	name := types.NamespacedName{Namespace: r.Config.Namespace, Name: ReadAccessSecret}
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	return retry.OnError(retry.DefaultRetry, conflictOrExists, func() error {
 		var secret corev1.Secret
 		err := r.Get(ctx, name, &secret)
 		if apierrors.IsNotFound(err) {
@@ -47,10 +48,7 @@ func (r *StorageReconciler) ensureReadAccess(ctx context.Context, storage string
 				Type:       corev1.SecretTypeOpaque,
 				Data:       map[string][]byte{keyName: key, certName: cert},
 			}
-			if err := r.Create(ctx, &secret); err != nil {
-				return fmt.Errorf("create the read access secret: %w", err)
-			}
-			return nil
+			return r.Create(ctx, &secret)
 		}
 		if err != nil {
 			return err
@@ -67,13 +65,19 @@ func (r *StorageReconciler) ensureReadAccess(ctx context.Context, storage string
 }
 
 // removeReadAccess deletes the entries of a storage from the read access
-// Secret.
+// Secret, and the Secret once no storage has entries left. It reads the
+// Secret from the API server: a cache that has not seen the entries just
+// added would leave them behind for good.
 func (r *StorageReconciler) removeReadAccess(ctx context.Context, storage string) error {
 	keyName, certName := readAccessKeys(storage)
 	name := types.NamespacedName{Namespace: r.Config.Namespace, Name: ReadAccessSecret}
+	reader := client.Reader(r.Client)
+	if r.Reader != nil {
+		reader = r.Reader
+	}
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var secret corev1.Secret
-		if err := r.Get(ctx, name, &secret); err != nil {
+		if err := reader.Get(ctx, name, &secret); err != nil {
 			return client.IgnoreNotFound(err)
 		}
 		_, hasKey := secret.Data[keyName]
@@ -83,8 +87,19 @@ func (r *StorageReconciler) removeReadAccess(ctx context.Context, storage string
 		}
 		delete(secret.Data, keyName)
 		delete(secret.Data, certName)
+		if len(secret.Data) == 0 {
+			// Only this version: a storage that added its entries
+			// meanwhile makes the deletion fail with a conflict.
+			err := r.Delete(ctx, &secret, client.Preconditions{UID: &secret.UID, ResourceVersion: &secret.ResourceVersion})
+			return client.IgnoreNotFound(err)
+		}
 		return r.Update(ctx, &secret)
 	})
+}
+
+// conflictOrExists reports the errors of a write that lost a race.
+func conflictOrExists(err error) bool {
+	return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
 }
 
 // ReadAccessTokenLifetime bounds the lifetime of a read token signed with
