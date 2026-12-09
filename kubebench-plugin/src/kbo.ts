@@ -234,9 +234,12 @@ export function restoreFromForm(form: RestoreForm): KboObject {
   }
 }
 
-/** Whether a name can be an object name (a DNS subdomain). */
+/**
+ * Whether a name can name a Backup or Restore: a DNS subdomain of at most
+ * 63 characters, as the CRDs' rules require.
+ */
 export function validName(name: string): boolean {
-  return name.length > 0 && name.length <= 253 && /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/.test(name)
+  return name.length > 0 && name.length <= 63 && /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/.test(name)
 }
 
 /** Whether a namespace name is valid. */

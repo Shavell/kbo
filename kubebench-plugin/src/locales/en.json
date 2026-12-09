@@ -99,7 +99,7 @@
     "open": "Open",
     "name": "Name",
     "nameHelp": "Leave it empty for the generated name shown.",
-    "nameInvalid": "Use lowercase letters, digits, \"-\" and \".\" only, starting and ending with a letter or digit.",
+    "nameInvalid": "Use at most 63 lowercase letters, digits, \"-\" and \".\", starting and ending with a letter or digit.",
     "namespaces": "Namespaces",
     "namespacesPlaceholder": "all namespaces",
     "namespacesInvalid": "Not a namespace name or pattern: {{names}}"

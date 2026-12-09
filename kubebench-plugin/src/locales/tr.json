@@ -99,7 +99,7 @@
     "open": "Aç",
     "name": "Ad",
     "nameHelp": "Gösterilen üretilmiş adı kullanmak için boş bırakabilirsiniz.",
-    "nameInvalid": "Yalnızca küçük harf, rakam, \"-\" ve \".\" kullanın; ad bir harf ya da rakamla başlayıp bitmelidir.",
+    "nameInvalid": "Yalnızca küçük harf, rakam, \"-\" ve \".\" kullanın (en fazla 63 karakter); ad bir harf ya da rakamla başlayıp bitmelidir.",
     "namespaces": "Namespace'ler",
     "namespacesPlaceholder": "tüm namespace'ler",
     "namespacesInvalid": "Geçerli bir namespace adı ya da deseni değil: {{names}}"

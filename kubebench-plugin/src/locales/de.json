@@ -99,7 +99,7 @@
     "open": "Öffnen",
     "name": "Name",
     "nameHelp": "Lassen Sie das Feld leer, um den angezeigten erzeugten Namen zu verwenden.",
-    "nameInvalid": "Verwenden Sie nur Kleinbuchstaben, Ziffern, „-“ und „.“; der Name muss mit einem Buchstaben oder einer Ziffer beginnen und enden.",
+    "nameInvalid": "Verwenden Sie nur Kleinbuchstaben, Ziffern, „-“ und „.“ (höchstens 63 Zeichen); der Name muss mit einem Buchstaben oder einer Ziffer beginnen und enden.",
     "namespaces": "Namespaces",
     "namespacesPlaceholder": "alle Namespaces",
     "namespacesInvalid": "Kein Namespace-Name oder -Muster: {{names}}"
