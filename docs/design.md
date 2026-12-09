@@ -315,7 +315,8 @@ and `list` every resource.
   warning with its name, not a failure.
 - **Never exported**, unless `includedResources` names the resource
   itself (a wildcard does not count): `events` (both groups), `nodes`,
-  `leases`, `endpoints`, `endpointslices`, everything of the groups
+  `componentstatuses` (read-only; also never restored from older
+  backups), `leases`, `endpoints`, `endpointslices`, everything of the groups
   `metrics.k8s.io`, `custom.metrics.k8s.io` and `external.metrics.k8s.io`,
   `csinodes`, `csistoragecapacities`, `volumeattachments`,
   `certificatesigningrequests`, `ipaddresses`, `servicecidrs`,

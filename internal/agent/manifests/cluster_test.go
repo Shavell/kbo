@@ -38,6 +38,7 @@ var served = []*metav1.APIResourceList{
 		{Name: "namespaces", Kind: "Namespace", Verbs: readVerbs},
 		{Name: "namespaces/status", Kind: "Namespace", Verbs: metav1.Verbs{"get", "patch", "update"}},
 		{Name: "nodes", Kind: "Node", Verbs: readVerbs},
+		{Name: "componentstatuses", Kind: "ComponentStatus", Verbs: metav1.Verbs{"get", "list"}},
 		{Name: "persistentvolumes", Kind: "PersistentVolume", Verbs: readVerbs},
 		{Name: "bindings", Kind: "Binding", Namespaced: true, Verbs: metav1.Verbs{"create"}},
 		{Name: "configmaps", Kind: "ConfigMap", Namespaced: true, Verbs: readVerbs},

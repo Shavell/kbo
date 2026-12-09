@@ -72,6 +72,7 @@ other cluster or at any other time. They are exported only when
 |---|---|
 | `events` (core and `events.k8s.io`) | history, not state |
 | `nodes` | registered by each kubelet |
+| `componentstatuses` | health of the control plane, computed on every read; the API server refuses to create them, and a restore leaves them out of older backups too |
 | `leases` | leader election and node heartbeats |
 | `endpoints`, `endpointslices` | computed from Services and Pods |
 | everything of `metrics.k8s.io`, `custom.metrics.k8s.io`, `external.metrics.k8s.io` | measurements |

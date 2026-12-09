@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   chart's defaults have no `rbac.hooks`. An unset `rbac.hooks` now means
   `true`. The upgrade documentation says that `--reset-then-reuse-values`
   needs Helm 3.14.
+- A restore with `clusterResources: All` was `PartiallyFailed` on every
+  cluster: backups held the read-only `componentstatuses`, which the API
+  server refuses to create. They are no longer exported, and restores
+  leave them out of older backups.
 
 ## [0.5.0] - 2026-12-09
 
