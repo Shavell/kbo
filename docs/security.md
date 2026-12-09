@@ -71,8 +71,10 @@ change a pod's annotations (or its Deployment's template) can therefore
 have a command run in that pod without holding `pods/exec` themselves —
 in a pod whose image and identity they already control. The command is
 not stored; its output is not logged, but the end of a failed hook's
-output (at most 2 KiB) is in the Backup's status: hooks should not print
-secrets. To turn hooks off for the whole cluster, install the chart with
+output (at most 2 KiB) is in the Backup's status, which every reader of
+Backups sees, which the backup's `index.json` in the storage keeps and
+which a Backup imported from that storage into another cluster carries:
+hooks should not print secrets. To turn hooks off for the whole cluster, install the chart with
 `rbac.hooks=false`.
 
 ### Volume agents
