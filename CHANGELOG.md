@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The operator takes an agent's result only from a pod its Job controls.
+  Before, any pod in the agent's namespace labelled with the Job's name
+  could report the result, so whoever may create pods next to a claim
+  could make a failed volume copy look completed.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added

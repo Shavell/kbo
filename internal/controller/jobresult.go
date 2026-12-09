@@ -39,6 +39,10 @@ func readJob(ctx context.Context, reader client.Reader, job *batchv1.Job, now ti
 		client.MatchingLabels{batchv1.JobNameLabel: job.Name}); err != nil {
 		return jobOutcome{}, fmt.Errorf("list pods of job %s/%s: %w", job.Namespace, job.Name, err)
 	}
+	// Whoever may create pods in the namespace can give a pod the Job's
+	// name label and any termination message: only the pods the Job
+	// controls speak for it.
+	pods.Items = slices.DeleteFunc(pods.Items, func(p corev1.Pod) bool { return !ownedBy(&p, job.UID) })
 	// Newest first: the last attempt speaks for the Job.
 	slices.SortFunc(pods.Items, func(a, b corev1.Pod) int {
 		return b.CreationTimestamp.Compare(a.CreationTimestamp.Time)

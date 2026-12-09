@@ -190,8 +190,9 @@ func (e *snapshotEnv) finishJob(result string) {
 		e.t.Fatal(err)
 	}
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "app", Name: job.Name + "-x", Labels: map[string]string{batchv1.JobNameLabel: job.Name}},
-		Spec:       corev1.PodSpec{NodeName: "node-2"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "app", Name: job.Name + "-x", Labels: map[string]string{batchv1.JobNameLabel: job.Name},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))}},
+		Spec: corev1.PodSpec{NodeName: "node-2"},
 		Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{{
 			Name: agentContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: result}},
 		}}},
