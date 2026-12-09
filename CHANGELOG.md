@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cluster: backups held the read-only `componentstatuses`, which the API
   server refuses to create. They are no longer exported, and restores
   leave them out of older backups.
+- An agent that starts while its storage gateway restarts (on an upgrade
+  of kbo or a change of the storage) waits up to 3 minutes for the gateway
+  to be ready instead of failing its part of the backup or restore.
 
 ## [0.5.0] - 2026-12-09
 
