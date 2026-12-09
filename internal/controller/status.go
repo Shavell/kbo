@@ -1,7 +1,7 @@
 package controller
 
 import (
-	"unicode/utf8"
+	"encoding/json"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -20,16 +20,60 @@ const (
 	ReasonPending         = "Pending"
 )
 
+// statusBudget is the size the status of a Backup may have when it is
+// stored. etcd stores objects of at most 1.5 MiB (by default); the rest is
+// for metadata, spec and managed fields.
+const statusBudget = 1 << 20
+
+// shortStatusMessage bounds the messages of volumes and hooks of a status
+// that would exceed statusBudget with their full messages.
+const shortStatusMessage = 128
+
 // clip cuts a message to what a status holds, on a character boundary.
-func clip(message string) string {
-	if len(message) <= maxStatusMessage {
-		return message
+func clip(message string) string { return clipTo(message, maxStatusMessage) }
+
+// statusSize is the size of a Backup status as JSON.
+func statusSize(status *kbov1.BackupStatus) int {
+	data, err := json.Marshal(status)
+	if err != nil {
+		return 0
 	}
-	cut := maxStatusMessage - len("…")
-	for cut > 0 && !utf8.RuneStart(message[cut]) {
-		cut--
+	return len(data)
+}
+
+// fitStatus shortens the messages of the volumes and hooks of a status
+// that exceeds statusBudget, so that the API server still stores it. Every
+// item stays: a restore reads its volumes from the status. A run whose
+// items alone exceed the budget is refused when it is planned
+// (planFits).
+func fitStatus(status *kbov1.BackupStatus) {
+	v := status.Volumes
+	if v == nil || statusSize(status) <= statusBudget {
+		return
 	}
-	return message[:cut] + "…"
+	for i := range v.Items {
+		v.Items[i].Message = clipTo(v.Items[i].Message, shortStatusMessage)
+	}
+	for i := range v.Hooks {
+		for _, h := range []*kbov1.HookStatus{v.Hooks[i].PreBackup, v.Hooks[i].PostBackup} {
+			if h != nil {
+				h.Message = clipTo(h.Message, shortStatusMessage)
+			}
+		}
+	}
+}
+
+// planFits reports whether the planned status of a run leaves room for
+// the messages its volumes and hooks may get: about the size of a short
+// message and the counters per volume, two short messages and times per
+// pod with hooks.
+func planFits(status *kbov1.BackupStatus) bool {
+	v := status.Volumes
+	if v == nil {
+		return true
+	}
+	room := len(v.Items)*(shortStatusMessage+256) + len(v.Hooks)*2*(shortStatusMessage+128)
+	return statusSize(status)+room <= statusBudget
 }
 
 // runConditions returns the Complete and Failed conditions of a run (a

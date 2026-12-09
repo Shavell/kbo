@@ -94,6 +94,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	before := backup.Status.DeepCopy()
 	result, runErr := r.run(ctx, &backup)
 	if !equality.Semantic.DeepEqual(before, &backup.Status) {
+		fitStatus(&backup.Status)
 		if err := r.Status().Update(ctx, &backup); err != nil {
 			if apierrors.IsConflict(err) {
 				return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -284,6 +285,14 @@ func (r *BackupReconciler) start(ctx context.Context, backup *kbov1.Backup) erro
 	if backup.Spec.TTL != nil && backup.Spec.TTL.Duration > 0 {
 		expires := metav1.NewTime(now.Add(backup.Spec.TTL.Duration))
 		status.ExpiresAt = &expires
+	}
+	if !planFits(status) {
+		// The API server would refuse every update of this status: fail
+		// now, with the counts only, instead of retrying for ever.
+		status.Volumes.Items, status.Volumes.Hooks = nil, nil
+		status.Volumes.Phase = kbov1.ComponentFailed
+		r.fail(backup, fmt.Sprintf("the run selects %d volumes: their status would exceed the size of an object the API server stores; "+
+			"select fewer volumes per Backup (spec.volumes namespaces or labelSelector)", status.Volumes.Total))
 	}
 	return nil
 }
@@ -563,6 +572,7 @@ func (r *BackupReconciler) settleHooksAndSave(ctx context.Context, backup *kbov1
 	before := backup.Status.DeepCopy()
 	waits := r.settleHooks(backup)
 	if !equality.Semantic.DeepEqual(before, &backup.Status) {
+		fitStatus(&backup.Status)
 		if err := r.Status().Update(ctx, backup); err != nil {
 			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 				return ctrl.Result{RequeueAfter: time.Second}, true, nil
