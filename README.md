@@ -33,7 +33,9 @@ tar, YAML and JSON that standard tools can read without kbo.
   of a CSI driver with snapshot support are read from a VolumeSnapshot
   taken at one instant. Pre-backup and post-backup hooks in pod
   annotations quiesce an application, or dump a database into its
-  volume, around the copy or the snapshot.
+  volume, around the copy or the snapshot. Optional incremental copies
+  store only the files that changed since the previous copy of a claim,
+  with a full copy at least every `fullEvery` runs.
 - **Restore** — namespaces, claims, volume data, then workloads, in that
   order; namespace mapping; existing objects skipped or updated.
 - **Schedules and retention** — cron schedules in a time zone, keep the
