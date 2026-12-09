@@ -18,7 +18,8 @@
 # Usage: test/e2e/incremental.sh [--keep]
 # Needs: docker, k3d, kubectl, helm, go, jq, curl. Nothing outside the names
 # prefixed "kbo-inc" (KBO_E2E_PREFIX) is created or touched; every kubectl
-# and helm call names the kubeconfig of the test cluster.
+# and helm call names the kubeconfig of the test cluster. KBO_E2E_API_PORT
+# pins the host port of the API server.
 
 set -Eeuo pipefail
 
@@ -148,7 +149,9 @@ export AWS_ACCESS_KEY_ID=$access_key AWS_SECRET_ACCESS_KEY=$secret_key
 storage_flags=(--s3-endpoint "http://$s3_ip:7070" --s3-bucket kbo --prefix inc)
 
 log "cluster"
-k3d cluster create "$prefix-a" --image "$k3s_image" --servers 1 --agents 0 --no-lb --network "$network" \
+port_args=()
+[[ -n "${KBO_E2E_API_PORT:-}" ]] && port_args=(--api-port "127.0.0.1:$KBO_E2E_API_PORT")
+k3d cluster create "$prefix-a" --image "$k3s_image" --servers 1 --agents 0 --no-lb --network "$network" "${port_args[@]}" \
   --kubeconfig-update-default=false --kubeconfig-switch-context=false --wait --timeout 300s >/dev/null
 k3d kubeconfig get "$prefix-a" >"$kc"
 chmod 600 "$kc"

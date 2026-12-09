@@ -13,11 +13,13 @@
 #      status from the storage instead of failing or deleting its data.
 #
 # Usage: test/e2e/datastore-restore.sh [--keep]
-# Needs: docker, k3d, kubectl, helm, go. Creates only objects named kbo-dsr*.
+# Needs: docker, k3d, kubectl, helm, go. Creates only objects whose names
+# start with the prefix (KBO_E2E_PREFIX, default kbo-dsr). KBO_E2E_API_PORT
+# pins the API server ports of the clusters to it and the next port.
 set -Eeuo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-prefix=kbo-dsr
+prefix="${KBO_E2E_PREFIX:-kbo-dsr}"
 network=$prefix
 work="$(mktemp -d)"
 keep=0
@@ -75,8 +77,11 @@ storage_flags=(--s3-endpoint "http://$s3_ip:7070" --s3-bucket kbo)
 # directory and k3s drop-in configuration directory are on the host.
 cluster() {
   local name=$1; shift
+  local port_args=() offset=0
+  [[ $name == etcd ]] && offset=1
+  [[ -n "${KBO_E2E_API_PORT:-}" ]] && port_args=(--api-port "127.0.0.1:$((KBO_E2E_API_PORT + offset))")
   mkdir -p "$work/$name/db" "$work/$name/conf"
-  k3d cluster create "$prefix-$name" --image "$k3s_image" --servers 1 --agents 0 --no-lb --network "$network" \
+  k3d cluster create "$prefix-$name" --image "$k3s_image" --servers 1 --agents 0 --no-lb --network "$network" "${port_args[@]}" \
     -v "$work/$name/db:/var/lib/rancher/k3s/server/db@server:0" \
     -v "$work/$name/conf:/etc/rancher/k3s/config.yaml.d@server:0" \
     --kubeconfig-update-default=false --kubeconfig-switch-context=false --wait --timeout 300s "$@" >/dev/null

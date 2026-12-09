@@ -19,7 +19,8 @@
 # Usage: test/e2e/snapshots.sh [--keep]
 # Needs: docker, k3d, kubectl, helm, go, curl. Creates only objects whose
 # names start with the prefix (KBO_E2E_PREFIX, default kbo-e2e-snap); the
-# default kubeconfig is never used.
+# default kubeconfig is never used. KBO_E2E_API_PORT pins the host port of
+# the API server.
 set -Eeuo pipefail
 # Every kubectl and helm call uses the kubeconfig of the throwaway cluster,
 # never one inherited from the caller.
@@ -113,7 +114,9 @@ wait_for 60 curl -sf -o /dev/null --aws-sigv4 "aws:amz:us-east-1:s3" --user "$ac
 export AWS_ACCESS_KEY_ID=$access_key AWS_SECRET_ACCESS_KEY=$secret_key
 storage_flags=(--s3-endpoint "http://$s3_ip:7070" --s3-bucket kbo --prefix snap)
 
-k3d cluster create "$cluster" --image "$k3s_image" --servers 1 --agents 0 --no-lb --network "$network" \
+port_args=()
+[[ -n "${KBO_E2E_API_PORT:-}" ]] && port_args=(--api-port "127.0.0.1:$KBO_E2E_API_PORT")
+k3d cluster create "$cluster" --image "$k3s_image" --servers 1 --agents 0 --no-lb --network "$network" "${port_args[@]}" \
   --kubeconfig-update-default=false --kubeconfig-switch-context=false --wait --timeout 300s >/dev/null
 k3d kubeconfig get "$cluster" >"$work/kubeconfig"
 chmod 600 "$work/kubeconfig"

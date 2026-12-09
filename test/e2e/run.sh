@@ -15,7 +15,8 @@
 # Needs: docker, k3d, kubectl, helm, go, jq. The NFS server loads the host's
 # nfsd kernel module (it runs privileged). Nothing outside the names
 # prefixed "kbo-e2e" (KBO_E2E_PREFIX) is created or touched; the default
-# kubeconfig is never used.
+# kubeconfig is never used. KBO_E2E_API_PORT pins the API server ports of
+# the clusters to it and the next port.
 set -Eeuo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -97,7 +98,11 @@ export AWS_ACCESS_KEY_ID=$access_key AWS_SECRET_ACCESS_KEY=$secret_key
 # cluster <name> [k3s args...]: creates a cluster and installs the chart.
 cluster() {
   local name=$1; shift
-  k3d cluster create "$prefix-$name" --image "$k3s_image" --servers 1 --agents 1 --no-lb --network "$network" \
+  local port_args=() offset=0
+  # KBO_E2E_API_PORT pins the API server of cluster a to it, b to the next.
+  [[ $name == b ]] && offset=1
+  [[ -n "${KBO_E2E_API_PORT:-}" ]] && port_args=(--api-port "127.0.0.1:$((KBO_E2E_API_PORT + offset))")
+  k3d cluster create "$prefix-$name" --image "$k3s_image" --servers 1 --agents 1 --no-lb --network "$network" "${port_args[@]}" \
     --kubeconfig-update-default=false --kubeconfig-switch-context=false --wait --timeout 300s "$@" >/dev/null
   k3d kubeconfig get "$prefix-$name" >"$work/$name.kubeconfig"
   k3d image import "$image" -c "$prefix-$name" >/dev/null
