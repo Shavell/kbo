@@ -515,9 +515,14 @@ spec:
   and change time, inode, mode, owner, extended attributes). A file whose
   change time or inode differs while the rest matches (a volume restored
   from a snapshot, a tool that sets times back) is read and compared by
-  checksum, so its unchanged contents are not stored again.
+  checksum, so its unchanged contents are not stored again. So is a file
+  that changed within three seconds before the previous copy read it (or
+  before its snapshot was taken): a write in the same tick of the file
+  system's clock could have left its times as they were.
   `changeDetection: Content` compares every file by checksum, which reads
-  the whole volume each time. A changed file is stored whole.
+  the whole volume each time; use it for workloads that write files
+  through shared memory mappings, whose times the kernel may update late.
+  A changed file is stored whole.
 - Hooks and snapshots work as for full copies: an incremental copy reads
   the temporary claim of a snapshot like a live claim.
 - **Restore** needs nothing special: the operator finds the chain from

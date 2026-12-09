@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same claim (same storage, same schedule, same claim UID and
   PersistentVolume): new and changed entries plus a list of deletions.
   Unchanged files are recognized by their metadata, and by checksum where
-  the change time or inode differs (`changeDetection: Content` compares
+  the change time or inode differs or the file changed within seconds
+  before the earlier copy read it (`changeDetection: Content` compares
   every file). A schedule's `spec.fullEvery` (default 7) bounds the
   chains. Every volume copy now has a file index. Restores and
   `kbo storage download` merge the chain into the whole tree in one pass
