@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -208,6 +209,32 @@ func TestCreateBackupOfSomeNamespaces(t *testing.T) {
 	}
 }
 
+func TestCreateBackupOfApplications(t *testing.T) {
+	s, c := connect(t, true, storage)
+	var created Created
+	apps := []map[string]any{
+		{"kind": "Deployment", "namespace": "shop", "name": "web"},
+		{"helmRelease": true, "namespace": "shop", "name": "store"},
+	}
+	if msg := call(t, s, "create_backup", map[string]any{"storage": "s3", "name": "apps", "applications": apps}, &created); msg != "" {
+		t.Fatal(msg)
+	}
+	var b kbov1.Backup
+	if err := c.Get(context.Background(), types.NamespacedName{Name: created.Name}, &b); err != nil {
+		t.Fatal(err)
+	}
+	want := []kbov1.Application{
+		{Kind: kbov1.WorkloadDeployment, Namespace: "shop", Name: "web"},
+		{HelmRelease: &kbov1.HelmReleaseReference{Namespace: "shop", Name: "store"}},
+	}
+	if !reflect.DeepEqual(b.Spec.Applications, want) {
+		t.Errorf("applications = %+v", b.Spec.Applications)
+	}
+	if b.Spec.EtcdEnabled() {
+		t.Error("a backup of applications includes the datastore of the whole cluster")
+	}
+}
+
 func TestCreateBackupRefusals(t *testing.T) {
 	readOnly := storage.DeepCopy()
 	readOnly.Name, readOnly.Spec.ReadOnly = "archive", true
@@ -216,6 +243,9 @@ func TestCreateBackupRefusals(t *testing.T) {
 		"a missing storage":   {"storage": "nope"},
 		"a read-only storage": {"storage": "archive"},
 		"a bad ttl":           {"storage": "s3", "ttl": "forever"},
+		"an unknown kind":     {"storage": "s3", "applications": []map[string]any{{"kind": "Pod", "namespace": "shop", "name": "web"}}},
+		"a release with kind": {"storage": "s3", "applications": []map[string]any{{"kind": "Deployment", "helmRelease": true, "namespace": "shop", "name": "web"}}},
+		"no name":             {"storage": "s3", "applications": []map[string]any{{"kind": "Deployment", "namespace": "shop"}}},
 	} {
 		if msg := call(t, s, "create_backup", args, nil); msg == "" {
 			t.Errorf("%s: create_backup succeeded", name)

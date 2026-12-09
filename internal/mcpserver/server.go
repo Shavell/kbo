@@ -86,7 +86,8 @@ func New(opts Options) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "create_backup", Title: "Take a backup",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false), OpenWorldHint: new(false)},
 		Description: "Creates a Backup to a storage. By default it holds the datastore, every object and every volume; " +
-			"namespaces and parts can be narrowed. Returns the Backup's name; poll get_backup for the result."}, t.createBackup)
+			"namespaces and parts can be narrowed, and applications limit it to workloads or Helm releases and what they need. " +
+			"Returns the Backup's name; poll get_backup for the result."}, t.createBackup)
 	mcp.AddTool(s, &mcp.Tool{Name: "create_restore", Title: "Restore a backup",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(false)},
 		Description: "Creates a Restore of a completed Backup into this cluster: namespaces, claims, volume data, then " +

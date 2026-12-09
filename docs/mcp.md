@@ -18,7 +18,7 @@ operator then does the work.
 | `list_schedules` | | BackupSchedules with schedule, time zone, retention, last and next run |
 | `list_restores` | | Restores, newest first |
 | `get_restore` | | One Restore: objects created, updated, skipped and failed, every volume |
-| `create_backup` | yes | A Backup to a storage; optional `namespaces` (then without the datastore unless `datastore: true`), `datastore`, `manifests`, `volumes`, `ttl` |
+| `create_backup` | yes | A Backup to a storage; optional `namespaces` (then without the datastore unless `datastore: true`), `datastore`, `manifests`, `volumes`, `ttl`, `applications` (each `{kind, namespace, name}` of a workload or `{helmRelease: true, namespace, name}`; then without the datastore unless `datastore: true`) |
 | `create_restore` | yes | A Restore of a completed Backup; optional `namespaces`, `namespaceMapping`, `existingResourcePolicy` (`Skip` or `Update`), `volumes` |
 | `set_schedule_suspended` | yes | Suspends or resumes a BackupSchedule |
 | `delete_backup` | yes | Deletes a Backup (and its data unless its `deletionPolicy` is `Retain`); `confirm` must repeat the name |

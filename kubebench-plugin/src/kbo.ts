@@ -207,6 +207,36 @@ export function invalidNamespaces(namespaces: string[], patterns: boolean): stri
   return namespaces.filter((ns) => ns.length > 63 || !valid.test(ns))
 }
 
+/** The kinds of applications a backup can be limited to. */
+export const APPLICATION_KINDS = ['Deployment', 'StatefulSet', 'DaemonSet', 'CronJob', 'Job', 'HelmRelease'] as const
+export type ApplicationKind = (typeof APPLICATION_KINDS)[number]
+
+/** One application: a workload, or with kind HelmRelease a Helm release. */
+export interface ApplicationRef {
+  kind: ApplicationKind
+  namespace: string
+  name: string
+}
+
+/**
+ * Reads "namespace/name" for an application; undefined when it is not a
+ * valid namespace and name (a release name has at most 53 characters).
+ */
+export function parseApplication(kind: ApplicationKind, text: string): ApplicationRef | undefined {
+  const [namespace, name, ...rest] = text.trim().split('/')
+  const max = kind === 'HelmRelease' ? 53 : 253
+  if (rest.length || !namespace || !name || !validNamespace(namespace) || name.length > max) return undefined
+  if (!/^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/.test(name)) return undefined
+  return { kind, namespace, name }
+}
+
+/** The entry of spec.applications for an application. */
+export function applicationSpec(app: ApplicationRef): Record<string, unknown> {
+  return app.kind === 'HelmRelease'
+    ? { helmRelease: { namespace: app.namespace, name: app.name } }
+    : { kind: app.kind, namespace: app.namespace, name: app.name }
+}
+
 /** What the "New backup" form asks for. */
 export interface BackupForm {
   name: string
@@ -217,6 +247,8 @@ export interface BackupForm {
   volumes: boolean
   /** Hours to keep the backup; 0 or less keeps it until it is deleted. */
   ttlHours: number
+  /** Limits the backup to one application and what it needs. */
+  application?: ApplicationRef
 }
 
 /** The Backup object a form describes. */
@@ -227,6 +259,7 @@ export function backupFromForm(form: BackupForm): KboObject {
     manifests: { enabled: form.manifests, ...(form.namespaces.length ? { includedNamespaces: form.namespaces } : {}) },
     volumes: { enabled: form.volumes, ...(form.namespaces.length ? { includedNamespaces: form.namespaces } : {}) },
   }
+  if (form.application) spec.applications = [applicationSpec(form.application)]
   // Spelled as the operator encodes durations, so that the stored spec
   // equals what the operator reads back.
   if (form.ttlHours > 0) spec.ttl = `${form.ttlHours}h0m0s`

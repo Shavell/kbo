@@ -6,6 +6,8 @@
 import { useState } from 'react'
 import { Checkbox, Field, FormStack } from './form'
 import {
+  APPLICATION_KINDS,
+  type ApplicationKind,
   applyObject,
   backupFromForm,
   generatedName,
@@ -14,6 +16,7 @@ import {
   listObjects,
   openBackup,
   openList,
+  parseApplication,
   PLUGIN_ID,
   restorable,
   restoreFromForm,
@@ -56,6 +59,8 @@ export function NewBackupDialog({ storage, onClose }: { storage?: string; onClos
   const [name, setName] = useState('')
   const [chosen, setChosen] = useState(storage ?? '')
   const [namespacesText, setNamespacesText] = useState('')
+  const [appKind, setAppKind] = useState<ApplicationKind | ''>('')
+  const [appText, setAppText] = useState('')
   const [datastore, setDatastore] = useState<boolean | null>(null)
   const [manifests, setManifests] = useState(true)
   const [volumes, setVolumes] = useState(true)
@@ -68,9 +73,11 @@ export function NewBackupDialog({ storage, onClose }: { storage?: string; onClos
   const usable = items.filter((s) => !storageBlocked(s, t))
   const selected = chosen || (usable.length === 1 ? usable[0].metadata.name : '')
   const namespaces = splitNamespaces(namespacesText)
+  const application = appKind ? parseApplication(appKind, appText) : undefined
   // A datastore snapshot always holds the whole cluster: it is left out of
-  // a backup of some namespaces unless the user asks for it.
-  const withDatastore = datastore ?? namespaces.length === 0
+  // a backup of some namespaces or of an application unless the user asks
+  // for it.
+  const withDatastore = datastore ?? (namespaces.length === 0 && !appKind)
   const ttlNumber = ttl.trim() === '' ? 0 : Number(ttl)
   const generated = generatedName(selected || 'backup')
 
@@ -80,6 +87,7 @@ export function NewBackupDialog({ storage, onClose }: { storage?: string; onClos
     namespaces: invalidNamespaces(namespaces, true).length
       ? t('form.namespacesInvalid', { names: invalidNamespaces(namespaces, true).join(', ') })
       : undefined,
+    application: appKind && !application ? t('backupForm.applicationInvalid') : undefined,
     parts: !withDatastore && !manifests && !volumes ? t('backupForm.noParts') : undefined,
     ttl: !Number.isInteger(ttlNumber) || ttlNumber < 0 ? t('backupForm.ttlInvalid') : undefined,
   }
@@ -101,6 +109,7 @@ export function NewBackupDialog({ storage, onClose }: { storage?: string; onClos
           manifests,
           volumes,
           ttlHours: ttlNumber * (ttlUnit === 'd' ? 24 : 1),
+          application,
         }),
       )
     } catch (error) {
@@ -162,6 +171,34 @@ export function NewBackupDialog({ storage, onClose }: { storage?: string; onClos
               disabled={busy}
               onChange={(event) => setNamespacesText(event.target.value)}
             />
+          )}
+        </Field>
+        <Field label={t('backupForm.application')} help={t('backupForm.applicationHelp')} error={shown(errors.application)}>
+          {(a11y) => (
+            <div className="kb-input-group">
+              <select
+                className="kb-select"
+                aria-label={t('backupForm.applicationKind')}
+                value={appKind}
+                disabled={busy}
+                onChange={(event) => setAppKind(event.target.value as ApplicationKind | '')}
+              >
+                <option value="">{t('backupForm.applicationNone')}</option>
+                {APPLICATION_KINDS.map((kind) => (
+                  <option key={kind} value={kind}>
+                    {kind === 'HelmRelease' ? t('backupForm.helmRelease') : kind}
+                  </option>
+                ))}
+              </select>
+              <input
+                {...a11y}
+                className="kb-input kb-input--mono"
+                value={appText}
+                placeholder={t('backupForm.applicationPlaceholder')}
+                disabled={busy || !appKind}
+                onChange={(event) => setAppText(event.target.value)}
+              />
+            </div>
           )}
         </Field>
         <div role="group" aria-label={t('backupForm.parts')} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

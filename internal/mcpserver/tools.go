@@ -247,6 +247,34 @@ type CreateBackupInput struct {
 	Manifests  *bool    `json:"manifests,omitempty" jsonschema:"include the objects as manifests (default true)"`
 	Volumes    *bool    `json:"volumes,omitempty" jsonschema:"include volume data (default true)"`
 	TTL        string   `json:"ttl,omitempty" jsonschema:"how long to keep the backup, e.g. 720h; empty means no expiry"`
+	// Applications limit the backup to applications and what they need.
+	Applications []ApplicationInput `json:"applications,omitempty" jsonschema:"only these applications and what they need to run (ConfigMaps, Secrets, ServiceAccount, RBAC, claims, Services, routes...); the namespaces still narrow them; the datastore snapshot is left out unless datastore is true"`
+}
+
+// ApplicationInput names one application: a workload, or a Helm release.
+type ApplicationInput struct {
+	Kind        string `json:"kind,omitempty" jsonschema:"a workload's kind: Deployment, StatefulSet, DaemonSet, CronJob or Job; empty for a Helm release"`
+	Namespace   string `json:"namespace" jsonschema:"the namespace of the workload, or the namespace the Helm release was installed in"`
+	Name        string `json:"name" jsonschema:"the name of the workload or of the Helm release"`
+	HelmRelease bool   `json:"helmRelease,omitempty" jsonschema:"true when namespace and name are a Helm release"`
+}
+
+// application returns the API form of an application.
+func (a ApplicationInput) application() (kbov1.Application, error) {
+	switch {
+	case a.Namespace == "" || a.Name == "":
+		return kbov1.Application{}, errors.New("an application needs a namespace and a name")
+	case a.HelmRelease && a.Kind != "":
+		return kbov1.Application{}, fmt.Errorf("application %s/%s: a Helm release has no kind", a.Namespace, a.Name)
+	case a.HelmRelease:
+		return kbov1.Application{HelmRelease: &kbov1.HelmReleaseReference{Namespace: a.Namespace, Name: a.Name}}, nil
+	}
+	switch kind := kbov1.WorkloadKind(a.Kind); kind {
+	case kbov1.WorkloadDeployment, kbov1.WorkloadStatefulSet, kbov1.WorkloadDaemonSet, kbov1.WorkloadCronJob, kbov1.WorkloadJob:
+		return kbov1.Application{Kind: kind, Namespace: a.Namespace, Name: a.Name}, nil
+	}
+	return kbov1.Application{}, fmt.Errorf("application %s/%s: kind %q is not Deployment, StatefulSet, DaemonSet, CronJob or Job; set helmRelease for a Helm release",
+		a.Namespace, a.Name, a.Kind)
 }
 
 // Created names the object a tool created.
@@ -275,6 +303,16 @@ func (t *tools) createBackup(ctx context.Context, _ *mcp.CallToolRequest, in Cre
 		if in.Datastore == nil {
 			b.Spec.Etcd.Enabled = new(false)
 		}
+	}
+	for _, a := range in.Applications {
+		app, err := a.application()
+		if err != nil {
+			return nil, Created{}, err
+		}
+		b.Spec.Applications = append(b.Spec.Applications, app)
+	}
+	if len(in.Applications) > 0 && in.Datastore == nil {
+		b.Spec.Etcd.Enabled = new(false)
 	}
 	if in.TTL != "" {
 		d, err := time.ParseDuration(in.TTL)
