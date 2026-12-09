@@ -736,8 +736,11 @@ EOF
     fail "schedule $s does not complete a run after the fault"
   sleep 360
   kubectl patch backupschedule "$s" --type merge -p '{"spec":{"suspend":true}}' >/dev/null
+  # Retention prunes after the last run ended; what it keeps must verify.
+  wait_for 900 bash -c "! kubectl get backups -l kbo.kubebench.io/schedule=$s -o jsonpath='{.items[*].status.phase}' | grep -q InProgress" ||
+    fail "a run of schedule $s does not end"
+  sleep 20
   for b in $(kubectl get backups -l "kbo.kubebench.io/schedule=$s" -o jsonpath='{.items[*].metadata.name}'); do
-    wait_final backup "$b" 900
     if [[ "$(phase backup "$b")" =~ Completed|PartiallyFailed ]]; then
       kbo_s3 verify "$b" >/dev/null || fail "kept backup $b of schedule $s does not verify"
     fi
