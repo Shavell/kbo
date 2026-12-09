@@ -21,7 +21,7 @@ const (
 // Application names one application a Backup is limited to: a workload
 // (kind, namespace and name) or a Helm release (helmRelease). The backup
 // holds the application's closure: the object and what it needs to run
-// (docs/design.md §5.5).
+// (docs/design.md §5.6).
 // +kubebuilder:validation:XValidation:rule="has(self.helmRelease) || (has(self.kind) && has(self.namespace) && has(self.name))",message="an application is a workload (kind, namespace and name) or a helmRelease"
 // +kubebuilder:validation:XValidation:rule="!has(self.helmRelease) || (!has(self.kind) && !has(self.namespace) && !has(self.name))",message="a helmRelease application has no kind, namespace or name of its own"
 type Application struct {

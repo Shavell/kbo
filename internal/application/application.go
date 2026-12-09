@@ -1,6 +1,6 @@
 // Package application resolves the applications of a Backup
 // (spec.applications) to their closures: the objects an application is
-// made of and needs to run (docs/design.md §5.5).
+// made of and needs to run (docs/design.md §5.6).
 //
 // The closure is computed from what a Source can read. The manifest agent
 // reads every resource type and gets the whole closure; the operator

@@ -32,7 +32,7 @@ type applicationVolumes struct {
 // planVolumes lists the claims the run copies (docs/design.md §5.4): one
 // status item per selected claim, Pending or with the reason it is left out.
 // With applications, only the claims of their closures are selected
-// (§5.5), and apps says what each application got.
+// (§5.6), and apps says what each application got.
 func (r *BackupReconciler) planVolumes(ctx context.Context, backup *kbov1.Backup) ([]kbov1.VolumeBackupStatus, *applicationVolumes, error) {
 	spec := &backup.Spec.Volumes
 	var apps *applicationVolumes

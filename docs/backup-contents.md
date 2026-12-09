@@ -61,6 +61,20 @@ cleaning was applied, the resource types that failed, and the cluster's
 Kubernetes version. A Namespace object is exported only together with
 its contents, that is when the namespace filter selects it.
 
+### Applications
+
+With `spec.applications` the manifests and volumes parts hold only the
+closures of the applications: a workload with what it needs to run, or
+every object of a Helm release with its storage Secrets and the closure
+of its workloads ([configuration.md](configuration.md#applications),
+[design.md](design.md) §5.6). The rules below still apply to the objects
+of a closure, and so do the filters. A closure holds no Namespace
+object: a restore creates the namespaces of the objects bare (without
+labels or annotations). It holds no CustomResourceDefinition installed
+from a chart's `crds/` directory either: those carry no Helm
+annotations. `status.applications` of the Backup says what each
+application resolved to.
+
 ### Never exported
 
 These resource types describe the running cluster rather than what was

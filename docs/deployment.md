@@ -326,6 +326,61 @@ usable was stored.
   more: `kubectl -n kbo-system logs job/<job>` (the volume Jobs run in the
   claim's namespace).
 
+## Back up one application
+
+A Backup can be limited to applications: a workload with what it needs
+to run, or a Helm release with everything it installed and its release
+history ([configuration.md](configuration.md#applications)).
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Backup
+metadata:
+  name: shop-before-upgrade
+spec:
+  storageRef:
+    name: s3
+  etcd:
+    enabled: false          # a datastore snapshot always holds the whole cluster
+  applications:
+    - helmRelease: {namespace: shop, name: shop}
+```
+
+```bash
+kubectl apply -f shop-before-upgrade.yaml
+kubectl wait backup/shop-before-upgrade --for=condition=Complete --timeout=1h
+kubectl get backup shop-before-upgrade -o jsonpath='{.status.applications}'
+# [{"application":"HelmRelease shop/shop","claims":1,
+#   "objects":"ConfigMap=1, Deployment=1, PersistentVolume=1, PersistentVolumeClaim=1, Secret=2, Service=1, ServiceAccount=1"}]
+```
+
+A workload is named by kind, namespace and name; a StatefulSet brings the
+claims of all its replicas:
+
+```yaml
+spec:
+  storageRef:
+    name: s3
+  etcd:
+    enabled: false
+  applications:
+    - {kind: StatefulSet, namespace: db, name: postgres}
+    - {kind: CronJob, namespace: db, name: vacuum}
+```
+
+The filters still narrow the selection: with
+`manifests.excludedResources: [secrets]` the Secrets of the applications
+are left out, with `volumes.enabled: false` their claims. A schedule
+takes applications in its template like any other field.
+
+To restore, delete nothing by hand beyond what is broken and create a
+Restore of the backup as usual (see [Restore](#restore)); for a release,
+`helm list`, `helm upgrade` and `helm rollback` work afterwards because
+its storage Secrets are restored with it. A `namespaceMapping` that
+would move a release's storage to another namespace is refused: Helm
+keeps the namespace inside the release. Restore such a release into its
+own namespace, for example in another cluster.
+
 ## Application hooks
 
 A pod can ask for a command to run in it before its volumes are copied
@@ -619,8 +674,12 @@ spec:
 ```
 
 The objects' namespace, the namespace of RoleBinding and
-ClusterRoleBinding subjects and the `claimRef` of a PersistentVolume are
-rewritten.
+ClusterRoleBinding subjects, the `claimRef` of a PersistentVolume and the
+annotation `meta.helm.sh/release-namespace` are rewritten. A mapping that
+would move the storage Secrets of a Helm release
+(`sh.helm.release.v1.*`) is refused before anything is restored: Helm
+keeps the release's namespace inside them, so the release would not work
+in the new namespace.
 
 ### Into another cluster
 

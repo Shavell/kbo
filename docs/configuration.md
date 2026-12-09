@@ -88,6 +88,7 @@ The spec cannot be changed after the Backup was created.
 | `spec.ttl` | unset (no expiry) | How long the backup is kept, counted from its start; then the Backup object is deleted, and with it the data (see `deletionPolicy`) |
 | `spec.timeout` | `6h` | Bound of the whole run; Jobs still running then are stopped and their parts fail |
 | `spec.deletionPolicy` | `Delete` | `Delete` removes the stored data with the object; `Retain` keeps it (it is imported again at the next scan, with `Retain`, unless its expiry has passed) |
+| `spec.applications` | unset (no limit) | Up to 16 applications; the manifests and volumes parts store only their closures, and the filters below still apply ([Applications](#applications)) |
 | `spec.etcd.enabled` | `true` | Include the datastore snapshot |
 | `spec.etcd.distribution` | `Auto` | `Auto`, `K3s`, `RKE2`, `Kubeadm` or `External`. `Auto` detects k3s and RKE2 by the kubelet version and kubeadm by the etcd static Pod, and skips the snapshot with a warning when none matches (a managed control plane); with any other value a datastore that cannot be reached fails the part |
 | `spec.etcd.nodeSelector` | the distribution's control-plane label | Nodes the snapshot pod may run on |
@@ -126,7 +127,9 @@ not count.
 Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 `Failed`, `Deleting`), `message`, `startTime`, `completionTime`,
 `expiresAt`, `path`, `storedBytes`, `size`, `warnings`, `formatVersion`,
-`version` (of kbo), `cluster` (`uid` of `kube-system`,
+`version` (of kbo), `applications` (one entry per entry of
+`spec.applications`: `application`, `objects` stored per kind, `claims`
+planned), `cluster` (`uid` of `kube-system`,
 `kubernetesVersion`, `distribution`), `etcd`, `manifests` and `volumes`
 with the phase (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 `Failed`, `Skipped`), counters and sizes of each part and each claim (with
@@ -159,6 +162,73 @@ spec:
   volumes:
     includedNamespaces: [shop]
     runAs: Workload
+```
+
+#### Applications
+
+An entry of `spec.applications` is either a workload or a Helm release:
+
+| Field | Meaning |
+|---|---|
+| `kind`, `namespace`, `name` | A workload: `kind` is `Deployment`, `StatefulSet`, `DaemonSet`, `CronJob` or `Job` |
+| `helmRelease.namespace`, `helmRelease.name` | A Helm release: the namespace it was installed in and its name; then `kind`, `namespace` and `name` are not set |
+
+The closure of a workload is the object, the ConfigMaps and Secrets its
+pods use (volumes, projected volumes, `envFrom`, `env` references and
+`imagePullSecrets`, of every container, init and ephemeral ones
+included; a CronJob's job template), its ServiceAccount with that
+account's `imagePullSecrets`, the Roles and RoleBindings of its namespace
+bound to the account, the claims it mounts (for a StatefulSet also the
+existing claims of its `volumeClaimTemplates`), the Services that select
+its pods with the Ingresses and HTTPRoutes routing to them, and the
+HorizontalPodAutoscalers, PodDisruptionBudgets and NetworkPolicies that
+target it. With `includeClusterResources` also the ClusterRoles and
+ClusterRoleBindings bound to its account and the PersistentVolumes of its
+claims. Pods, ReplicaSets, Endpoints, EndpointSlices and Events never
+are.
+
+The closure of a Helm release is every object annotated
+`meta.helm.sh/release-name: <name>` and
+`meta.helm.sh/release-namespace: <namespace>`, in any namespace
+(cluster-scoped ones with `includeClusterResources`), the release's
+storage Secrets (type `helm.sh/release.v1`, labels `owner=helm` and
+`name=<release>`, every revision), and the closure of each workload of
+the release. CustomResourceDefinitions that a chart installs from its
+`crds/` directory carry no Helm annotations and are not part of it:
+back them up with a second Backup that includes
+`customresourcedefinitions.apiextensions.k8s.io`, or keep the chart.
+
+How applications combine with the filters: the backup stores the
+objects that are **both** in the union of the closures **and** selected
+by the filters of their part. `spec.manifests` filters (namespaces,
+resource types, label selector, `includeClusterResources`) decide which
+objects of the closures are exported; `spec.volumes` filters (namespaces,
+label selector, the `kbo.kubebench.io/exclude` annotation) decide which
+claims of the closures are copied. The closures themselves are computed
+without the filters: excluding `deployments.apps` still exports the
+ConfigMaps of the Deployment, only not the Deployment.
+`spec.etcd` is not affected: an application backup normally sets
+`etcd.enabled: false`, because a datastore snapshot always holds the
+whole cluster.
+
+A missing application (a workload that does not exist, a release with no
+storage Secret and no annotated object) fails the parts with a message
+that names it, and so does a selection the filters leave empty; nothing
+is backed up silently empty.
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Backup
+metadata:
+  name: shop-release
+spec:
+  storageRef:
+    name: s3
+  etcd:
+    enabled: false
+  applications:
+    - helmRelease: {namespace: shop, name: shop}
+    - {kind: StatefulSet, namespace: db, name: postgres}
 ```
 
 ### BackupSchedule

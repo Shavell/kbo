@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Application backups: `spec.applications` of a Backup (and of a
+  BackupSchedule's template) limits the manifests and volumes parts to
+  the closures of up to 16 workloads (Deployment, StatefulSet,
+  DaemonSet, CronJob, Job) or Helm releases: the object with its
+  ConfigMaps, Secrets, ServiceAccount, RBAC, claims, Services, Ingresses,
+  HTTPRoutes, autoscalers, disruption budgets and network policies; for a
+  release every annotated object, its storage Secrets and the closure of
+  its workloads. The filters still apply on top; a missing application
+  fails the part; `status.applications` says what each application
+  resolved to. The operator may now `get` and `list` Deployments,
+  StatefulSets, DaemonSets and CronJobs to find their claims.
+- A restore whose namespace mapping would move the storage of a Helm
+  release is refused; moved objects get their
+  `meta.helm.sh/release-namespace` annotation rewritten.
+- KubeBench plugin: the "New backup" form can limit a backup to one
+  application. MCP server: `create_backup` accepts `applications`.
+- `make e2e-app`: backs up a Helm release of a local chart and a
+  StatefulSet, deletes their namespaces and restores them; the release
+  is listed and upgraded by Helm afterwards.
 - `make e2e-drill`: a disaster-recovery drill on k3d. PostgreSQL with
   freeze hooks and a writer, a file writer and their objects are backed
   up by an incremental schedule to an encrypted storage; the cluster is

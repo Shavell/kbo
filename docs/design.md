@@ -355,7 +355,8 @@ and `list` every resource.
   and temporary claims of a run in progress, §5.4).
 - Filters: namespaces (`*` patterns), resource types
   (`<resource>.<group>`, `<resource>`, `*.<group>`, `*`), label selector,
-  `includeClusterResources`.
+  `includeClusterResources`; with `spec.applications` only the objects of
+  their closures (§5.6).
 - **Cleaning** (`internal/clean`, on unless `cleanup.enabled: false`), a
   superset of what a "neat" manifest view removes:
   - metadata: `uid`, `resourceVersion`, `generation`, `creationTimestamp`,
@@ -675,13 +676,106 @@ objects needs it); the binding exists only when the chart value
 - Every object is cleaned again (§5.3) whatever the backup did, gets the
   label `kbo.kubebench.io/restore: <restore>`, and with a namespace
   mapping its `metadata.namespace`, the `namespace` of RoleBinding and
-  ClusterRoleBinding subjects and of a PersistentVolume's `claimRef` are
-  rewritten.
+  ClusterRoleBinding subjects, of a PersistentVolume's `claimRef` and
+  the annotation `meta.helm.sh/release-namespace` are rewritten. A
+  mapping that would move the storage of a Helm release is refused
+  (§5.6).
 - **Existing objects**: `Skip` leaves them; `Update` applies the backed-up
   object with server-side apply (field manager `kbo`, forced).
 - A refused object is counted as failed with the API server's message and
   does not stop the run. The report (`layout.Report`) lists the outcome
   per object, failures first, at most 20 000 entries.
+
+### 5.6 Applications
+
+Package `internal/application`. `spec.applications` of a Backup (and of
+a BackupSchedule's template) names up to 16 applications; each is a
+workload (`kind`: `Deployment`, `StatefulSet`, `DaemonSet`, `CronJob` or
+`Job`, with `namespace` and `name`) or a Helm release
+(`helmRelease: {namespace, name}`), never both (CEL). With applications
+the manifests and volumes parts store only the **union of their
+closures**:
+
+- **Closure of a workload**: the object; the ConfigMaps and Secrets its
+  pod template names (volumes, projected volumes, CSI
+  `nodePublishSecretRef`, `envFrom`, `env[].valueFrom`,
+  `imagePullSecrets`, of containers, init containers and ephemeral
+  containers; for a CronJob the template of its `jobTemplate`); its
+  ServiceAccount (`default` when none is named) and that account's
+  `imagePullSecrets`; the RoleBindings of its namespace with the account
+  as a subject and the Roles they refer to; the claims its pods mount, and
+  for a StatefulSet the existing claims of its `volumeClaimTemplates`
+  (`<template>-<statefulset>-<ordinal>`, whatever the number of
+  replicas); the Services of its namespace whose non-empty selector
+  matches the labels of its pod template, the Ingresses of the namespace
+  that route to one of them (with their TLS Secrets) and the HTTPRoutes of
+  any namespace whose `backendRefs` name one of them, when these APIs are
+  served; the HorizontalPodAutoscalers whose `scaleTargetRef` is the
+  workload; the PodDisruptionBudgets and NetworkPolicies of the namespace
+  whose selector matches its pod labels (an empty selector matches every
+  pod). With `includeClusterResources` (default true) also the
+  ClusterRoleBindings with the account as a subject, the ClusterRoles of
+  these and of the RoleBindings, and the PersistentVolumes of its claims.
+  Never Pods, ReplicaSets, ControllerRevisions, Endpoints, EndpointSlices,
+  Events or Leases.
+- **Closure of a Helm release**: every object, in any namespace, whose
+  annotations `meta.helm.sh/release-name` and
+  `meta.helm.sh/release-namespace` name the release (cluster-scoped ones
+  only with `includeClusterResources`); the release's storage in its
+  namespace: the Secrets labelled `owner=helm,name=<release>` of type
+  `helm.sh/release.v1` (and ConfigMaps with these labels, for the
+  ConfigMap driver), every revision, so that `helm list`, `upgrade` and
+  `rollback` work after a restore; and the closure of every workload of
+  the release. CustomResourceDefinitions installed from a chart's
+  `crds/` directory carry no Helm annotations and are not part of it.
+  A resource type that cannot be listed while looking for the release's
+  objects is a warning.
+- **Filters**: the closure is computed from the cluster as it is, without
+  the filters; then the filters of each part decide what of it is stored.
+  An object of the union is exported only when the manifests part would
+  export it without applications too (namespace filter, resource filter
+  with its never-exported types, label selector,
+  `includeClusterResources`, the objects left out of §5.3); a claim of
+  the union is copied only when the volumes part would select it without
+  applications (§5.4: namespace filter, label selector, exclusion
+  annotations, bound, not a backup destination). Applications only ever
+  narrow a selection. The datastore part is not affected: an application
+  backup normally sets `etcd.enabled: false`.
+- **Who reads what**: the manifests agent resolves the whole closure with
+  its own permissions (`KBO_APPLICATIONS`: the applications as JSON),
+  listing every readable type once for Helm releases. The manager reads
+  only workloads and claims (it may `get` and `list` Deployments,
+  StatefulSets, DaemonSets, Jobs and CronJobs) and plans exactly the
+  claims of the union: the claims of a closure follow from workloads and
+  claims alone, so both arrive at the same claims, and hooks, snapshots
+  and incremental copies work on them as on any other selection. The
+  resolution is deterministic: the same cluster gives the same closure.
+- **Missing applications**: a workload that does not exist, or a release
+  with neither a storage Secret nor an annotated object, fails the
+  manifests part with a message naming it. The manager fails the volumes
+  part for a missing workload; a release of which it sees no workload and
+  no claim fails it only when the manifests part is off (the manager may
+  not read Secrets; the manifests part decides whether the release
+  exists). An export that stores no object of the applications at all
+  (the filters left nothing) fails too; an application of which nothing
+  is stored is a warning. A volumes part without a claim in the union
+  completes with a message saying so.
+- **Status**: `status.applications` has one entry per application, in the
+  order of the spec: `application` (`Deployment shop/web`,
+  `HelmRelease shop/web`), `objects` (stored objects per kind, for
+  example `ConfigMap=1, Deployment=1, Secret=2`, from the manifests
+  agent, cut to 150 bytes in its result) and `claims` (planned claims of
+  the application).
+- **Restore**: nothing is special about the restore of an application
+  backup: its filters and `namespaceMapping` work as for any backup, and
+  the namespaces of the closure are created without a Namespace object
+  (Namespace objects are not part of a closure). A `namespaceMapping`
+  that would move the storage of a Helm release (a Secret or ConfigMap
+  `sh.helm.release.v1.*` the filters select) to another namespace is
+  refused before anything is applied: Helm keeps the namespace inside the
+  release record and in the manifests of every revision. Objects that
+  move get their `meta.helm.sh/release-namespace` annotation rewritten
+  to the new namespace.
 
 ## 6. Controllers
 
@@ -717,7 +811,8 @@ cached.
 1. New: resolve the storage. Missing or not ready: `Pending` with the
    reason, retried. Read-only storage: `Failed`. An index with the same
    name already in the storage: `Failed` (nothing is overwritten).
-2. Plan: resolve the etcd distribution, list the claims (§5.4) with their
+2. Plan: resolve the etcd distribution, list the claims (§5.4; with
+   applications only those of their closures, §5.6) with their
    UID and PersistentVolume, choose the parent of each incremental copy
    (§5.4). Record the plan in the status, set `InProgress`. The status
    lists every volume and must fit in one object (etcd stores at most
