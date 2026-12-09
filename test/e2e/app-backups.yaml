@@ -1,0 +1,19 @@
+# The application backups of test/e2e/app.sh: the Helm release "shop" and
+# the StatefulSet "db". Neither takes a datastore snapshot.
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Backup
+metadata: {name: app-release}
+spec:
+  storageRef: {name: s3}
+  etcd: {enabled: false}
+  applications:
+    - helmRelease: {namespace: shop, name: shop}
+---
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Backup
+metadata: {name: app-sts}
+spec:
+  storageRef: {name: s3}
+  etcd: {enabled: false}
+  applications:
+    - {kind: StatefulSet, namespace: db, name: db}

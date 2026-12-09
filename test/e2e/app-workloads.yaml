@@ -1,0 +1,55 @@
+# The objects of test/e2e/app.sh next to the Helm release "shop": a
+# Deployment in the release's namespace that is not part of it, and a
+# StatefulSet with two replicas and a claim template in its own namespace.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: unrelated, namespace: shop}
+data: {role: unrelated}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: unrelated, namespace: shop}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: unrelated}}
+  template:
+    metadata: {labels: {app: unrelated}}
+    spec:
+      containers:
+        - name: unrelated
+          image: busybox:1.37
+          command: [sh, -c, "exec sleep infinity"]
+          envFrom: [{configMapRef: {name: unrelated}}]
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: db}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: db, namespace: db}
+spec:
+  clusterIP: None
+  selector: {app: db}
+  ports: [{port: 5432}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db, namespace: db}
+spec:
+  serviceName: db
+  replicas: 2
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec:
+      containers:
+        - name: db
+          image: busybox:1.37
+          command: [sh, -c, "[ -e /data/ordinal ] || hostname > /data/ordinal; exec sleep infinity"]
+          volumeMounts: [{name: data, mountPath: /data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 64Mi}}

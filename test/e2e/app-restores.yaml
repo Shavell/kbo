@@ -1,0 +1,21 @@
+# The restores of test/e2e/app.sh, applied one at a time with
+# "kubectl apply -l name=<name>" after the namespaces were deleted.
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Restore
+metadata: {name: app-release, labels: {name: app-release}}
+spec:
+  backupRef: {name: app-release}
+---
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Restore
+metadata: {name: app-sts, labels: {name: app-sts}}
+spec:
+  backupRef: {name: app-sts}
+---
+# A namespace mapping would move the release's storage: refused.
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Restore
+metadata: {name: app-release-mapped, labels: {name: app-release-mapped}}
+spec:
+  backupRef: {name: app-release}
+  namespaceMapping: {shop: shop-copy}
