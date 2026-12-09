@@ -14,7 +14,7 @@ kubectl create namespace kbo-system
 # control-plane node; the namespace must admit it.
 kubectl label namespace kbo-system pod-security.kubernetes.io/enforce=privileged
 
-helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.3.0 --namespace kbo-system
+helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.4.0 --namespace kbo-system
 kubectl -n kbo-system rollout status deploy/kbo
 ```
 

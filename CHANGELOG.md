@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
 ### Added
 
 - Encrypted storages: with `spec.encryption`, the storage gateway
@@ -182,7 +184,8 @@ First public release.
   that parses data from a storage or the network, and an end-to-end test
   on k3d with an S3-compatible server and a kernel NFS server (`make e2e`).
 
-[Unreleased]: https://github.com/Shavell/kbo/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Shavell/kbo/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Shavell/kbo/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Shavell/kbo/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Shavell/kbo/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Shavell/kbo/compare/v0.1.0...v0.1.1

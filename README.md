@@ -96,10 +96,10 @@ control-plane node, so the operator namespace must admit the
 ```bash
 kubectl create namespace kbo-system
 kubectl label namespace kbo-system pod-security.kubernetes.io/enforce=privileged
-helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.3.0 --namespace kbo-system
+helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.4.0 --namespace kbo-system
 
 # or plain manifests (they create the labelled namespace themselves)
-kubectl apply -f https://github.com/Shavell/kbo/releases/download/v0.3.0/kbo.yaml
+kubectl apply -f https://github.com/Shavell/kbo/releases/download/v0.4.0/kbo.yaml
 
 kubectl -n kbo-system rollout status deploy/kbo
 ```
