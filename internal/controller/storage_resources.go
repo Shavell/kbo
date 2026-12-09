@@ -148,6 +148,7 @@ func (c *Config) gatewayDeployment(storage *kbov1.BackupStorage, configHash stri
 		{Name: EnvTLSCert, Value: GatewaySecretPath + "/" + SecretKeyTLSCert},
 		{Name: EnvTLSKey, Value: GatewaySecretPath + "/" + SecretKeyTLSKey},
 		{Name: EnvTokenKey, Value: GatewaySecretPath + "/" + SecretKeyTokenKey},
+		{Name: EnvReaderTokenKey, Value: GatewaySecretPath + "/" + SecretKeyReaderTokenKey},
 		{Name: EnvStorePrefix, Value: spec.Prefix},
 		{Name: EnvReadOnly, Value: strconv.FormatBool(spec.ReadOnly)},
 	}

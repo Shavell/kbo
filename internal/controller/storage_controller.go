@@ -252,7 +252,10 @@ func (r *StorageReconciler) ensureSecret(ctx context.Context, storage *kbov1.Bac
 	if err != nil {
 		return "", err
 	}
-	hash := shortHash(16, string(data[SecretKeyTokenKey]), string(data[SecretKeyTLSCert]))
+	hash := shortHash(16, string(data[SecretKeyTokenKey]), string(data[SecretKeyReaderTokenKey]), string(data[SecretKeyTLSCert]))
+	if err := r.ensureReadAccess(ctx, storage.Name, data); err != nil {
+		return "", err
+	}
 	if exists && !changed {
 		return hash, nil
 	}
@@ -401,6 +404,9 @@ func (r *StorageReconciler) finalize(ctx context.Context, storage *kbov1.BackupS
 	if remaining > 0 {
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 	}
+	if err := r.removeReadAccess(ctx, storage.Name); err != nil {
+		return ctrl.Result{}, err
+	}
 	controllerutil.RemoveFinalizer(storage, kbov1.Finalizer)
 	if err := r.Update(ctx, storage); err != nil {
 		return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", err)
@@ -422,7 +428,8 @@ func (r *StorageReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 // storagesOfSecret maps a Secret of the operator namespace to the storages
-// that use it: as their gateway's Secret, their credentials or CA bundle.
+// that use it: as their gateway's Secret, their credentials or CA bundle,
+// or the read access Secret that every storage has entries in.
 func (r *StorageReconciler) storagesOfSecret(ctx context.Context, obj client.Object) []reconcile.Request {
 	if obj.GetNamespace() != r.Config.Namespace {
 		return nil
@@ -434,7 +441,7 @@ func (r *StorageReconciler) storagesOfSecret(ctx context.Context, obj client.Obj
 	var requests []reconcile.Request
 	for i := range storages.Items {
 		s := &storages.Items[i]
-		uses := obj.GetName() == gatewayName(s.Name) ||
+		uses := obj.GetName() == gatewayName(s.Name) || obj.GetName() == ReadAccessSecret ||
 			(s.Spec.Encryption != nil && s.Spec.Encryption.SecretRef.Name == obj.GetName())
 		if s3 := s.Spec.S3; s3 != nil {
 			uses = uses || s3.CredentialsSecretRef.Name == obj.GetName() ||
