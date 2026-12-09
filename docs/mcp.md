@@ -14,7 +14,7 @@ operator then does the work.
 | `list_storages` | | BackupStorages with type, target, phase and number of backups |
 | `list_backups` | | Backups, newest first; filters `storage`, `schedule`, `phase`, `limit` |
 | `get_backup` | | One Backup: phase, size, datastore, manifests and every volume |
-| `list_backup_contents` | | The parts of a Backup; with `manifests: true` the objects in its manifest archive (filters `namespace`, `kind`); with `volume: <namespace>/<claim>` the files of that volume (path, type, size, mode, owner; filter `pathPrefix`); `limit` (default 200, at most 2000) |
+| `list_backup_contents` | | The parts of a Backup (a volume with its copy type, `Full` or `Incremental`); with `manifests: true` the objects in its manifest archive (filters `namespace`, `kind`); with `volume: <namespace>/<claim>` the files of that volume (path, type, size, mode, owner; filter `pathPrefix`); `limit` (default 200, at most 2000) |
 | `list_schedules` | | BackupSchedules with schedule, time zone, retention, last and next run |
 | `list_restores` | | Restores, newest first |
 | `get_restore` | | One Restore: objects created, updated, skipped and failed, every volume |
@@ -31,8 +31,10 @@ before calling the destructive ones.
 
 `list_backup_contents` always lists the parts of a backup from its status:
 the datastore snapshot, the manifests and every volume with phase, sizes
-and message. Asked for the objects or the files of a volume, it reads the
-archive itself, as a stream, through the storage's gateway:
+and message, and for a volume whether its copy is `Full` or `Incremental`
+(`copy`; with `parent`, `depth` and `bytesSaved` for an incremental one).
+Asked for the objects or the files of a volume, it reads the archive
+itself, as a stream, through the storage's gateway:
 
 - The server signs a read token (access `r`) for the directory of that
   one part (`backups/<backup>/manifests` or
@@ -45,8 +47,12 @@ archive itself, as a stream, through the storage's gateway:
   `$POD_NAMESPACE` or `kbo-system`). The chart's Role lets the server get
   that Secret and no other.
 - Objects come from the archive's `index.json`, which is decoded record by
-  record; the whole archive is read, so its checksums are verified. A
-  volume listing stops at the limit, so a large volume is not read to its
+  record; the whole archive is read, so its checksums are verified.
+- The files of a volume come from the copy's file index, which lists the
+  whole tree also for an incremental copy (whose archive holds only what
+  changed), so only that copy's directory is read; a copy made before kbo
+  wrote file indexes is listed from its archive. A volume listing stops at
+  the limit, so a large volume is not read to its
   end (`truncated: true` then says that more entries may follow).
 - Encrypted storages are listed like others: the gateway decrypts.
 

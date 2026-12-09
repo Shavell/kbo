@@ -60,11 +60,22 @@ type ContentPart struct {
 	Datastore string `json:"datastore,omitempty"`
 	// Objects is the number of objects (manifests part).
 	Objects int32 `json:"objects,omitempty"`
-	// Files and Bytes count the entries and file contents (volume part).
+	// Files and Bytes count the entries and file contents (volume part)
+	// the copy stored; an incremental copy stores only what changed.
 	Files       int64 `json:"files,omitempty"`
 	Bytes       int64 `json:"bytes,omitempty"`
 	StoredBytes int64 `json:"storedBytes,omitempty"`
 	Warnings    int32 `json:"warnings,omitempty"`
+	// Copy is Full or Incremental (volume part); unset for a copy made by
+	// a kbo version without incremental copies.
+	Copy string `json:"copy,omitempty"`
+	// Parent, Depth and BytesSaved describe an incremental copy: the
+	// Backup it is based on, its place in the chain (1 for the first
+	// incremental copy after a full one) and the file contents not stored
+	// again.
+	Parent     string `json:"parent,omitempty"`
+	Depth      int32  `json:"depth,omitempty"`
+	BytesSaved int64  `json:"bytesSaved,omitempty"`
 }
 
 // ManifestObject is one object of a manifest archive.
@@ -288,7 +299,8 @@ func partsOf(b *kbov1.Backup) []ContentPart {
 		for _, item := range v.Items {
 			parts = append(parts, ContentPart{Part: "volume", Namespace: item.Namespace, Claim: item.Name,
 				Phase: string(item.Phase), Message: item.Message, Files: item.Files, Bytes: item.Bytes,
-				StoredBytes: item.StoredBytes, Warnings: item.Warnings})
+				StoredBytes: item.StoredBytes, Warnings: item.Warnings,
+				Copy: string(item.Type), Parent: item.Parent, Depth: item.Depth, BytesSaved: item.BytesSaved})
 		}
 	}
 	return parts
