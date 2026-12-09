@@ -3,37 +3,58 @@ package volume
 import (
 	"archive/tar"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
 	"slices"
 	"syscall"
+
+	"github.com/Shavell/kbo/internal/layout"
 )
 
 // inode identifies a file with several names.
 type inode struct{ dev, ino uint64 }
 
-// archiver writes the tree of a volume as a tar stream.
+// archiver writes the tree of a volume as a tar stream, and its file index.
+// With the parent's index it writes an incremental copy: an entry that did
+// not change since the parent is only in the index.
 type archiver struct {
 	ctx       context.Context
 	tw        *tar.Writer
 	warn      *warnings
 	afterStat func(rel string)
+	index     *fileIndex
+	// content says that every file whose metadata matches its parent's
+	// entry is read and its checksum compared (ChangeDetectionContent).
+	hashAll bool
 
 	// rootDev is the device of the volume's root directory.
 	rootDev uint64
 	// xattrs says whether extended attributes can be read.
 	xattrs bool
 	// links maps the files with more than one name to the first path they
-	// were archived under. Files with a single name, nearly all of a
+	// were recorded under. Files with a single name, nearly all of a
 	// volume, never enter the map.
 	links map[inode]string
-	buf   []byte
+	// emitted says, for the files in links, whether their first name is in
+	// this archive. Their other names must be too: a restore replaces the
+	// first name with a new file.
+	emitted map[inode]bool
+	buf     []byte
+	// sum hashes the contents of the regular file being archived.
+	sum hash.Hash
 
 	entries   int64
 	fileBytes int64
+	// unchangedEntries and unchangedBytes count what an incremental copy
+	// leaves to its parents.
+	unchangedEntries int64
+	unchangedBytes   int64
 }
 
 // stat returns the system's description of a file. Package os fills it in
@@ -60,7 +81,8 @@ func header(info fs.FileInfo, name string, typeflag byte) *tar.Header {
 }
 
 // archive writes the whole tree below src. An error is one of the
-// destination or of the context; problems of the tree are warnings.
+// destination, of the parent's index or of the context; problems of the
+// tree are warnings.
 func (a *archiver) archive(src *dir) error {
 	info, err := src.file.Stat()
 	if err != nil {
@@ -74,10 +96,13 @@ func (a *archiver) archive(src *dir) error {
 	// point the owner, mode, time and attributes the volume had.
 	root := header(info, "./", tar.TypeDir)
 	root.PAXRecords = a.readXattrs(src, ".", "")
-	if _, err := a.writeHeader(root, ""); err != nil {
+	if _, _, err := a.plain(root, info, "", layout.FileTypeDir); err != nil {
 		return err
 	}
 	if err := a.walk(src, ""); err != nil {
+		return err
+	}
+	if err := a.index.finish(); err != nil {
 		return err
 	}
 	if err := a.tw.Close(); err != nil {
@@ -140,35 +165,94 @@ func (a *archiver) entry(d *dir, name, rel string, top bool) error {
 	key := inode{dev: uint64(st.Dev), ino: uint64(st.Ino)}
 	if st.Nlink > 1 {
 		if first, ok := a.links[key]; ok {
-			link := header(info, rel, tar.TypeLink)
-			link.Linkname = first
-			_, err := a.writeHeader(link, rel)
-			return err
+			return a.hardlink(info, rel, first, key)
 		}
 	}
-	var stored bool
+	var stored, emitted bool
 	switch {
 	case mode.IsRegular():
-		stored, err = a.regular(d, name, rel, info)
+		stored, emitted, err = a.regular(d, name, rel, info)
 	case mode&fs.ModeSymlink != 0:
-		stored, err = a.symlink(d, name, rel, info)
+		stored, emitted, err = a.symlink(d, name, rel, info)
 	case mode&fs.ModeNamedPipe != 0:
 		fifo := header(info, rel, tar.TypeFifo)
 		fifo.PAXRecords = a.readXattrs(d, name, rel)
-		stored, err = a.writeHeader(fifo, rel)
+		stored, emitted, err = a.plain(fifo, info, rel, layout.FileTypeFifo)
 	default:
 		a.warn.add(rel, "has the unsupported type %q and is not in the archive", mode.Type())
 	}
-	// Only a path that is in the archive can be the target of later link
-	// entries; after a failure the next name of the file is tried as a
-	// file of its own.
+	// Only a path that is in the tree the copy stands for can be the
+	// target of later link entries; after a failure the next name of the
+	// file is tried as a file of its own.
 	if stored && st.Nlink > 1 {
 		a.links[key] = rel
+		a.emitted[key] = emitted
 	}
 	return err
 }
 
-// directory archives the directory name of d and what it holds.
+// hardlink records rel, a further name of the file whose first name is
+// first. An incremental copy archives the link again when it is new, names
+// another file than before, or its file is archived again.
+func (a *archiver) hardlink(info fs.FileInfo, rel, first string, key inode) error {
+	e := indexEntry(info, rel, layout.FileTypeHardlink)
+	e.Link = first
+	prev, err := a.index.previous(e.Path, e.Type)
+	if err != nil {
+		return err
+	}
+	if prev != nil && prev.Link == first && !a.emitted[key] {
+		return a.unchanged(e, prev)
+	}
+	link := header(info, rel, tar.TypeLink)
+	link.Linkname = first
+	if stored, err := a.writeHeader(link, rel); !stored {
+		return err
+	}
+	return a.stored(e)
+}
+
+// unchanged records an entry that the parent chain holds already.
+func (a *archiver) unchanged(e layout.FileEntry, prev *layout.FileEntry) error {
+	e.Layer = prev.Layer
+	if e.Type == layout.FileTypeFile {
+		e.SHA256 = prev.SHA256
+		a.unchangedBytes += e.Size
+	}
+	a.unchangedEntries++
+	return a.index.write(e)
+}
+
+// stored records an entry that is in this archive.
+func (a *archiver) stored(e layout.FileEntry) error {
+	e.Layer = a.index.layer
+	return a.index.write(e)
+}
+
+// plain archives an entry whose header says everything about it (a
+// directory, a FIFO, a symbolic link), unless the parent chain has it
+// already. It reports whether the entry is in the tree the copy stands for
+// and whether it is in this archive.
+func (a *archiver) plain(hdr *tar.Header, info fs.FileInfo, rel, typ string) (stored, emitted bool, err error) {
+	e := indexEntry(info, rel, typ)
+	e.Link = hdr.Linkname
+	e.Xattrs = xattrDigest(hdr.PAXRecords)
+	prev, err := a.index.previous(e.Path, e.Type)
+	if err != nil {
+		return false, false, err
+	}
+	if prev != nil && sameAttributes(&e, prev) {
+		return true, false, a.unchanged(e, prev)
+	}
+	if ok, err := a.writeHeader(hdr, rel); !ok {
+		return false, false, err
+	}
+	return true, true, a.stored(e)
+}
+
+// directory archives the directory name of d and what it holds. An
+// incremental copy archives a directory whose attributes changed; what it
+// holds is compared entry by entry.
 func (a *archiver) directory(d *dir, name, rel string, info fs.FileInfo) error {
 	hdr := header(info, rel+"/", tar.TypeDir)
 	hdr.PAXRecords = a.readXattrs(d, name, rel)
@@ -178,7 +262,7 @@ func (a *archiver) directory(d *dir, name, rel string, info fs.FileInfo) error {
 	// mounting a file system needs privileges the tests do not have.)
 	if uint64(stat(info).Dev) != a.rootDev {
 		a.warn.add(rel, "another file system is mounted here; what it holds is not in the archive")
-		_, err := a.writeHeader(hdr, rel)
+		_, _, err := a.plain(hdr, info, rel, layout.FileTypeDir)
 		return err
 	}
 	sub, err := d.child(name, info)
@@ -187,7 +271,7 @@ func (a *archiver) directory(d *dir, name, rel string, info fs.FileInfo) error {
 		return nil
 	}
 	defer sub.Close()
-	if stored, err := a.writeHeader(hdr, rel); !stored {
+	if stored, _, err := a.plain(hdr, info, rel, layout.FileTypeDir); !stored {
 		return err
 	}
 	return a.walk(sub, rel)
@@ -195,47 +279,112 @@ func (a *archiver) directory(d *dir, name, rel string, info fs.FileInfo) error {
 
 // symlink archives a symbolic link with its target as it is written in the
 // link, wherever that points.
-func (a *archiver) symlink(d *dir, name, rel string, info fs.FileInfo) (bool, error) {
+func (a *archiver) symlink(d *dir, name, rel string, info fs.FileInfo) (stored, emitted bool, err error) {
 	target, err := d.root.Readlink(name)
 	if err != nil {
 		a.leftOut(rel, err)
-		return false, nil
+		return false, false, nil
 	}
 	hdr := header(info, rel, tar.TypeSymlink)
 	hdr.Linkname = target
 	hdr.PAXRecords = a.readXattrs(d, name, rel)
-	return a.writeHeader(hdr, rel)
+	return a.plain(hdr, info, rel, layout.FileTypeSymlink)
 }
 
-// regular archives a regular file. It reports whether the file is in the
-// archive.
-func (a *archiver) regular(d *dir, name, rel string, info fs.FileInfo) (bool, error) {
+// open opens the regular file name of d for reading and checks that it is
+// the file that was examined.
+func (a *archiver) open(d *dir, name, rel string, info fs.FileInfo) *os.File {
 	// Should a FIFO have taken the file's place, opening it must not wait
 	// for a writer; for a regular file the flag changes nothing.
 	f, err := d.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		a.leftOut(rel, err)
-		return false, nil
+		return nil
 	}
-	defer f.Close()
 	// os.Root follows a symbolic link that took the file's place (inside
 	// the directory only). Nothing is read unless the opened file is the
 	// one that was examined.
 	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		f.Close()
 		a.leftOut(rel, errReplaced)
-		return false, nil
+		return nil
+	}
+	return f
+}
+
+// regular archives a regular file, unless the parent chain has it. It
+// reports whether the file is in the tree the copy stands for and whether
+// it is in this archive.
+func (a *archiver) regular(d *dir, name, rel string, info fs.FileInfo) (stored, emitted bool, err error) {
+	f := a.open(d, name, rel, info)
+	if f == nil {
+		return false, false, nil
+	}
+	defer f.Close()
+	records := a.readXattrs(d, name, rel)
+	e := indexEntry(info, rel, layout.FileTypeFile)
+	e.Xattrs = xattrDigest(records)
+	prev, err := a.index.previous(e.Path, e.Type)
+	if err != nil {
+		return false, false, err
+	}
+	if prev != nil && a.unchangedFile(f, &e, prev) {
+		return true, false, a.unchanged(e, prev)
 	}
 	hdr := header(info, rel, tar.TypeReg)
 	hdr.Size = info.Size()
-	hdr.PAXRecords = a.readXattrs(d, name, rel)
-	return a.content(f, hdr, rel)
+	hdr.PAXRecords = records
+	if ok, err := a.content(f, hdr, rel); !ok {
+		return false, false, err
+	}
+	e.SHA256 = hex.EncodeToString(a.sum.Sum(nil))
+	return true, true, a.stored(e)
+}
+
+// unchangedFile decides whether the regular file e, open as f, holds what
+// its parent entry prev says. Metadata that differs is a change. When it
+// matches, a file whose change time or inode differs is read and compared
+// by checksum, because the modification time can be set to anything; with
+// ChangeDetectionContent every such file is. f is left at its start.
+func (a *archiver) unchangedFile(f *os.File, e, prev *layout.FileEntry) bool {
+	if !sameAttributes(e, prev) {
+		return false
+	}
+	if !a.hashAll && e.CTime == prev.CTime && e.Inode == prev.Inode {
+		return true
+	}
+	// Reading for the comparison is quiet: a file that cannot be read is
+	// archived, and that attempt reports the problem.
+	h := sha256.New()
+	n, err := io.CopyBuffer(h, &contextReader{ctx: a.ctx, r: f}, a.buf)
+	same := err == nil && n == e.Size && hex.EncodeToString(h.Sum(nil)) == prev.SHA256
+	if !same {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			a.warn.again(e.Path, "cannot be read again after its comparison")
+		}
+	}
+	return same
+}
+
+// contextReader stops a long read when its context ends.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c *contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // content writes the header of a regular file and exactly the number of
 // bytes the header promises, whatever happens to the file meanwhile: an
 // archive is a stream, and the entry after this one starts where the
-// promised size ends.
+// promised size ends. a.sum holds the checksum of what was written.
 func (a *archiver) content(f *os.File, hdr *tar.Header, rel string) (bool, error) {
+	a.sum.Reset()
 	// The first read comes before the header: a file that cannot be read
 	// at all is left out instead of being archived as zeros.
 	n, readErr := a.read(f, hdr.Size)
@@ -251,6 +400,7 @@ func (a *archiver) content(f *os.File, hdr *tar.Header, rel string) (bool, error
 		if _, err := a.tw.Write(a.buf[:n]); err != nil {
 			return false, fmt.Errorf("write the archive: %w", err)
 		}
+		a.sum.Write(a.buf[:n])
 		remaining -= int64(n)
 		if remaining == 0 || readErr != nil {
 			break
@@ -297,6 +447,7 @@ func (a *archiver) pad(n int64) error {
 		if err != nil {
 			return fmt.Errorf("write the archive: %w", err)
 		}
+		a.sum.Write(a.buf[:m])
 		n -= int64(m)
 	}
 	return nil

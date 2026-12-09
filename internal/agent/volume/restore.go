@@ -3,6 +3,7 @@ package volume
 import (
 	"archive/tar"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,8 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/Shavell/kbo/internal/agent"
-	"github.com/Shavell/kbo/internal/artifact"
-	"github.com/Shavell/kbo/internal/layout"
 	"github.com/Shavell/kbo/internal/store"
 )
 
@@ -22,6 +21,11 @@ type RestoreOptions struct {
 	// Overwrite allows a restore into a volume that holds files: files of
 	// the archive replace files with the same path, other files stay.
 	Overwrite bool
+	// Parents are the copies an incremental copy is based on, the full copy
+	// first; empty for a full copy.
+	Parents []Layer
+	// Backup is the name of the backup restored from, for messages.
+	Backup string
 	// Log receives progress and every warning; nil discards them.
 	Log *slog.Logger
 }
@@ -31,6 +35,12 @@ type RestoreOptions struct {
 // agent.Skip with the reason and no error. The Result carries the number
 // of restored entries (Files), the size of the file contents (Bytes) and
 // the number of warnings: attributes the process was not allowed to set.
+//
+// An incremental copy is restored from its chain (Parents): the tree it
+// stands for is extracted in one pass, each entry taken from the copy that
+// holds it, and the archives of every copy are verified. A chain that is
+// broken fails before anything is extracted when a descriptor shows it,
+// else as soon as the reading finds it.
 //
 // An error after the first entry leaves what was extracted until then in
 // the volume, and says so.
@@ -42,13 +52,10 @@ func Restore(ctx context.Context, s store.Store, prefix string, opts RestoreOpti
 	}
 	defer target.Close()
 
-	desc, data, err := artifact.Open(ctx, s, prefix)
+	layers := append(opts.Parents[:len(opts.Parents):len(opts.Parents)], Layer{Backup: opts.Backup, Store: s, Prefix: prefix})
+	ch, err := ReadChain(ctx, layers)
 	if err != nil {
 		return failed(err)
-	}
-	defer data.Close()
-	if desc.Kind != layout.KindVolume || desc.Encoding != layout.EncodingTarZstd {
-		return failed(fmt.Errorf("%s holds an artifact of kind %q (%s), not the archive of a volume", prefix, desc.Kind, desc.Encoding))
 	}
 	if !opts.Overwrite {
 		found, err := firstEntry(target)
@@ -74,7 +81,7 @@ func Restore(ctx context.Context, s store.Store, prefix string, opts RestoreOpti
 	}
 	defer r.close()
 
-	err = r.extractAll(data)
+	err = r.extractAll(ctx, ch)
 	// Directories get their final mode and time also after a failure, so
 	// that what was extracted is as the archive says. A cancelled restore
 	// has no time left for it.
@@ -119,8 +126,28 @@ func firstEntry(d *dir) (string, error) {
 	}
 }
 
-// extractAll extracts every entry of the archive read from data.
-func (r *restorer) extractAll(data io.Reader) error {
+// extractAll extracts the tree of the chain.
+func (r *restorer) extractAll(ctx context.Context, ch *Chain) error {
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		err := ch.WriteTar(ctx, pw)
+		pw.CloseWithError(err)
+		done <- err
+	}()
+	err := r.extract1(pr)
+	pr.CloseWithError(errors.Join(err, errStopped))
+	if werr := <-done; err == nil && werr != nil {
+		err = werr
+	}
+	return err
+}
+
+// errStopped stops the reading of a chain whose extraction ended.
+var errStopped = errors.New("the extraction stopped")
+
+// extract1 extracts every entry of the archive read from data.
+func (r *restorer) extract1(data io.Reader) error {
 	tr := tar.NewReader(data)
 	for {
 		if err := r.ctx.Err(); err != nil {

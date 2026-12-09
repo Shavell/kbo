@@ -47,6 +47,13 @@ type Result struct {
 	// Files is the number of entries archived or restored.
 	Files int64 `json:"files,omitempty"`
 
+	// Incremental volume copy: the backup of the parent copy, the depth in
+	// the chain (1 for the first incremental copy) and the size of the file
+	// contents left to the parent chain.
+	Parent     string `json:"parent,omitempty"`
+	Depth      int32  `json:"depth,omitempty"`
+	BytesSaved int64  `json:"bytesSaved,omitempty"`
+
 	// Datastore snapshot: the kind of datastore, its version and the node.
 	Datastore string `json:"datastore,omitempty"`
 	Version   string `json:"version,omitempty"`

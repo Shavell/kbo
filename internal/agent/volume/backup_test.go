@@ -76,14 +76,19 @@ func TestBackupDescribesTheVolumeInTheDescriptor(t *testing.T) {
 	}
 	want := layoutDetails
 	want.Entries, want.FileBytes = 4, 8 // the root, a, a/one, two
-	if desc.Volume == nil || !reflect.DeepEqual(*desc.Volume, want) {
+	if desc.Volume == nil || desc.Volume.Files == nil || desc.Volume.Files.Entries != 4 || desc.Volume.Incremental != nil {
+		t.Fatalf("descriptor describes the file index as %+v, want 4 entries of a full copy", desc.Volume)
+	}
+	files := desc.Volume.Files
+	want.Files = files
+	if !reflect.DeepEqual(*desc.Volume, want) {
 		t.Errorf("descriptor describes the volume as %+v, want %+v", desc.Volume, want)
 	}
 	if desc.WarningCount != 0 || len(desc.Warnings) != 0 {
 		t.Errorf("descriptor has %d warnings %q, want none", desc.WarningCount, desc.Warnings)
 	}
-	if !res.OK || res.Files != 4 || res.Bytes != 8 || res.StoredBytes != desc.StoredBytes || res.StoredBytes == 0 {
-		t.Errorf("Result = %+v, want OK with 4 files, 8 bytes and the %d stored bytes of the descriptor", res, desc.StoredBytes)
+	if !res.OK || res.Files != 4 || res.Bytes != 8 || res.StoredBytes != desc.StoredBytes+files.StoredBytes || desc.StoredBytes == 0 {
+		t.Errorf("Result = %+v, want OK with 4 files, 8 bytes and the %d stored bytes of the archive and its index", res, desc.StoredBytes+files.StoredBytes)
 	}
 }
 
