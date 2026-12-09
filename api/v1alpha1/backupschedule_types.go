@@ -104,9 +104,21 @@ type BackupScheduleSpec struct {
 	// Template of the Backup created at every run.
 	Template BackupTemplate `json:"template"`
 
-	// Retention says which backups of the schedule are kept.
+	// Retention says which backups of the schedule are kept. A Backup that
+	// a kept Backup's incremental volume copy depends on is kept as well.
 	// +optional
 	Retention RetentionPolicy `json:"retention,omitempty"`
+
+	// FullEvery bounds the chains of incremental volume copies of the
+	// schedule's Backups (template spec.volumes.incremental.mode: Auto): a
+	// volume is copied in full at least every fullEvery Backups that copy
+	// it. It is written into every Backup as
+	// spec.volumes.incremental.fullEvery. Defaults to 7.
+	// +optional
+	// +kubebuilder:default=7
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	FullEvery *int32 `json:"fullEvery,omitempty"`
 }
 
 // BackupScheduleStatus is the observed state of a BackupSchedule.
@@ -190,6 +202,15 @@ func (s *BackupScheduleSpec) ConcurrencyOrDefault() ConcurrencyPolicy {
 		return ConcurrencyForbid
 	}
 	return s.ConcurrencyPolicy
+}
+
+// FullEveryOrDefault returns the longest chain of volume copies,
+// DefaultFullEvery when unset.
+func (s *BackupScheduleSpec) FullEveryOrDefault() int {
+	if s.FullEvery == nil || *s.FullEvery < 1 {
+		return DefaultFullEvery
+	}
+	return int(*s.FullEvery)
 }
 
 // KeepFailedOrDefault returns the number of failed backups to keep.

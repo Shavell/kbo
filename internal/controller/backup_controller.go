@@ -241,6 +241,9 @@ func (r *BackupReconciler) start(ctx context.Context, backup *kbov1.Backup) erro
 		if err != nil {
 			return err
 		}
+		if err := r.planIncremental(ctx, backup, items); err != nil {
+			return err
+		}
 		volumes = &kbov1.VolumesBackupStatus{Phase: kbov1.ComponentPending, Items: items}
 		if backup.Spec.Volumes.HooksEnabled() {
 			if volumes.Hooks, err = r.planHooks(ctx, items); err != nil {
@@ -256,7 +259,7 @@ func (r *BackupReconciler) start(ctx context.Context, backup *kbov1.Backup) erro
 		Phase:              kbov1.BackupInProgress,
 		StartTime:          &now,
 		Path:               layout.BackupPrefix(backup.Name),
-		FormatVersion:      layout.FormatVersion,
+		FormatVersion:      layout.BaseFormatVersion,
 		Version:            r.Config.Version,
 		Cluster: &kbov1.ClusterInfo{
 			UID:               string(system.UID),
@@ -344,6 +347,7 @@ func (r *BackupReconciler) finish(ctx context.Context, backup *kbov1.Backup) err
 	}
 	final.CompletionTime = &now
 	final.Size = layout.HumanSize(final.StoredBytes)
+	final.FormatVersion = int32(indexFormat(final))
 	final.Conditions = runConditions(backup.Generation, now, completed, partiallyFailed, failed, final.Message)
 
 	gw, err := r.open(ctx, backup.Spec.StorageRef.Name)
@@ -365,7 +369,7 @@ func (r *BackupReconciler) finish(ctx context.Context, backup *kbov1.Backup) err
 		}
 		_, _ = gw.DeletePrefix(ctx, layout.BackupPrefix(backup.Name)) // best effort
 	} else {
-		index := layout.Index{FormatVersion: layout.FormatVersion, Backup: kbov1.Backup{
+		index := layout.Index{FormatVersion: int(final.FormatVersion), Backup: kbov1.Backup{
 			TypeMeta: metav1.TypeMeta{APIVersion: kbov1.GroupVersion.String(), Kind: "Backup"},
 			ObjectMeta: metav1.ObjectMeta{
 				Name: backup.Name, UID: backup.UID, Labels: backup.Labels, Annotations: backup.Annotations,
@@ -384,6 +388,20 @@ func (r *BackupReconciler) finish(ctx context.Context, backup *kbov1.Backup) err
 	}
 	backup.Status = *final
 	return nil
+}
+
+// indexFormat returns the storage format of a backup's index: the format
+// of incremental copies when it holds one, which older readers must not
+// take for a full copy.
+func indexFormat(status *kbov1.BackupStatus) int {
+	if v := status.Volumes; v != nil {
+		for i := range v.Items {
+			if v.Items[i].Phase == kbov1.ComponentCompleted && v.Items[i].Type == kbov1.VolumeCopyIncremental {
+				return layout.IncrementalFormatVersion
+			}
+		}
+	}
+	return layout.BaseFormatVersion
 }
 
 // fail ends a run that never stored anything.
@@ -492,6 +510,15 @@ func (r *BackupReconciler) deleteData(ctx context.Context, backup *kbov1.Backup)
 	if !storage.DeletionTimestamp.IsZero() || storage.Spec.ReadOnly {
 		return "", nil
 	}
+	// The data stays while incremental copies of other Backups are based
+	// on it (docs/design.md §6.2).
+	var backups kbov1.BackupList
+	if err := r.List(ctx, &backups); err != nil {
+		return "", err
+	}
+	if names := dependents(backup, backups.Items); len(names) > 0 {
+		return dependentsMessage(names), nil
+	}
 	if storage.Status.Phase != kbov1.BackupStorageReady {
 		return fmt.Sprintf("waiting for BackupStorage %s to delete the stored data; set the annotation %s=true to delete the object without it",
 			storage.Name, kbov1.AnnotationSkipDataDeletion), nil
@@ -567,6 +594,8 @@ func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&batchv1.Job{}).
 		// A storage that becomes ready wakes the Backups that wait for it.
 		Watches(&kbov1.BackupStorage{}, handler.EnqueueRequestsFromMapFunc(r.waitingBackups)).
+		// A Backup that goes lets the deletion of its parents go on.
+		Watches(&kbov1.Backup{}, handler.EnqueueRequestsFromMapFunc(r.parentRequests)).
 		// A hook that ended moves its run on at once.
 		WatchesRawSource(source.Channel(r.hookEvents, &handler.EnqueueRequestForObject{})).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).

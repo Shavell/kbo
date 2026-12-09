@@ -25,6 +25,9 @@ type Backup struct {
 	// Time orders the backups: when the run started.
 	Time  time.Time
 	State State
+	// Parents are the backups this one's incremental volume copies are
+	// based on: they are kept as long as this one is.
+	Parents []string
 }
 
 // Policy says what to keep. A keep rule with the value 0 is not set.
@@ -47,7 +50,10 @@ type Policy struct {
 // is set, every succeeded backup is kept. Unsuccessful backups never count
 // for the keep rules, so a failed run cannot push out a good backup; the
 // newest KeepFailed of them are kept. Active backups are never deleted.
-// Days, weeks and months are taken in loc (UTC when nil).
+// Finally every backup that a kept or active backup depends on (Parents,
+// and theirs) is kept too, whatever its state: a backup's data is never
+// deleted while another one needs it for a restore. Days, weeks and months
+// are taken in loc (UTC when nil).
 func Prune(backups []Backup, p Policy, loc *time.Location) []string {
 	if loc == nil {
 		loc = time.UTC
@@ -93,6 +99,8 @@ func Prune(backups []Backup, p Policy, loc *time.Location) []string {
 		}
 	}
 
+	keepParents(backups, keep)
+
 	var prune []Backup
 	for _, b := range append(succeeded, unsuccessful...) {
 		if !keep[b.Name] {
@@ -105,6 +113,29 @@ func Prune(backups []Backup, p Policy, loc *time.Location) []string {
 		names[i] = b.Name
 	}
 	return names
+}
+
+// keepParents adds to keep the parents of every kept or active backup, and
+// theirs.
+func keepParents(backups []Backup, keep map[string]bool) {
+	parents := make(map[string][]string, len(backups))
+	var pending []string
+	for _, b := range backups {
+		parents[b.Name] = b.Parents
+		if keep[b.Name] || b.State == Active {
+			pending = append(pending, b.Name)
+		}
+	}
+	for len(pending) > 0 {
+		name := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		for _, p := range parents[name] {
+			if !keep[p] {
+				keep[p] = true
+				pending = append(pending, p)
+			}
+		}
+	}
 }
 
 // keepNewestPerPeriod marks the newest backup of each of the newest n

@@ -26,6 +26,7 @@ import (
 	"github.com/Shavell/kbo/internal/clean"
 	"github.com/Shavell/kbo/internal/controller"
 	"github.com/Shavell/kbo/internal/gateway"
+	"github.com/Shavell/kbo/internal/incremental"
 	"github.com/Shavell/kbo/internal/layout"
 	"github.com/Shavell/kbo/internal/version"
 )
@@ -217,6 +218,16 @@ func agentVolumeBackup(ctx context.Context, log *slog.Logger) (agent.Result, err
 	if opts.Artifact, err = artifactOptions(); err != nil {
 		return agent.Result{}, err
 	}
+	opts.ChangeDetection = os.Getenv(controller.EnvChangeDetection)
+	if parent := os.Getenv(controller.EnvParentBackup); parent != "" {
+		// The parent's directory, readable with a token of its own.
+		pgw, parentPrefix, err := openGateway(controller.EnvParentToken, controller.EnvParentPrefix)
+		if err != nil {
+			return agent.Result{}, err
+		}
+		defer pgw.Close()
+		opts.Parent = &volume.Parent{Backup: parent, Store: pgw, Prefix: parentPrefix}
+	}
 	result, err := volume.Backup(ctx, gw, prefix, opts)
 	result.Node = opts.Details.Node
 	return result, err
@@ -229,11 +240,51 @@ func agentVolumeRestore(ctx context.Context, log *slog.Logger) (agent.Result, er
 	}
 	defer gw.Close()
 	overwrite, _ := strconv.ParseBool(os.Getenv(controller.EnvOverwrite))
+	parents, closeParents, err := chainLayers()
+	if err != nil {
+		return agent.Result{}, err
+	}
+	defer closeParents()
 	result, err := volume.Restore(ctx, gw, prefix, volume.RestoreOptions{
 		Target: controller.VolumeMountPath, Overwrite: overwrite, Log: log,
+		Parents: parents, Backup: os.Getenv(controller.EnvBackup),
 	})
 	result.Node = os.Getenv(controller.EnvNodeName)
 	return result, err
+}
+
+// chainLayers opens the parents of an incremental copy that the operator
+// passed in KBO_CHAIN, each with the read token for its directory.
+func chainLayers() ([]incremental.Layer, func(), error) {
+	var layers []incremental.Layer
+	var clients []*gateway.Client
+	closeAll := func() {
+		for _, c := range clients {
+			c.Close()
+		}
+	}
+	raw := os.Getenv(controller.EnvChain)
+	if raw == "" {
+		return nil, closeAll, nil
+	}
+	var links []controller.ChainLink
+	if err := json.Unmarshal([]byte(raw), &links); err != nil {
+		return nil, closeAll, fmt.Errorf("%s: %w", controller.EnvChain, err)
+	}
+	url, err := requireEnv(controller.EnvGatewayURL)
+	if err != nil {
+		return nil, closeAll, err
+	}
+	for _, l := range links {
+		c, err := gateway.NewClient(url, l.Token, []byte(os.Getenv(controller.EnvGatewayCA)))
+		if err != nil {
+			closeAll()
+			return nil, func() {}, err
+		}
+		clients = append(clients, c)
+		layers = append(layers, incremental.Layer{Backup: l.Backup, Store: c, Prefix: l.Prefix})
+	}
+	return layers, closeAll, nil
 }
 
 func agentManifestsRestore(ctx context.Context, log *slog.Logger) (agent.Result, error) {

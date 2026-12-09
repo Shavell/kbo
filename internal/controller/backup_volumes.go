@@ -67,7 +67,10 @@ func (r *BackupReconciler) planVolumes(ctx context.Context, backup *kbov1.Backup
 			claim.Namespace == r.Config.Namespace && destinations[claim.Name]:
 			continue
 		}
-		item := kbov1.VolumeBackupStatus{Namespace: claim.Namespace, Name: claim.Name, Phase: kbov1.ComponentPending}
+		item := kbov1.VolumeBackupStatus{
+			Namespace: claim.Namespace, Name: claim.Name, Phase: kbov1.ComponentPending,
+			ClaimUID: string(claim.UID), VolumeName: claim.Spec.VolumeName,
+		}
 		switch {
 		case !claim.DeletionTimestamp.IsZero():
 			item.Phase, item.Message = kbov1.ComponentSkipped, "the claim is being deleted"
@@ -193,6 +196,11 @@ func (r *BackupReconciler) stepVolumes(ctx context.Context, backup *kbov1.Backup
 			item.Phase, item.Message = kbov1.ComponentCompleted, ""
 			item.Node = firstNonEmpty(res.Node, outcome.Node, item.Node)
 			item.Files, item.Bytes, item.StoredBytes, item.Warnings = res.Files, res.Bytes, res.StoredBytes, res.Warnings
+			// The agent makes a full copy when the parent cannot be used.
+			item.Type, item.Parent, item.Depth, item.BytesSaved = kbov1.VolumeCopyFull, "", 0, 0
+			if res.Parent != "" {
+				item.Type, item.Parent, item.Depth, item.BytesSaved = kbov1.VolumeCopyIncremental, res.Parent, res.Depth, res.BytesSaved
+			}
 			item.Message = hookWarning(volumes, item)
 		}
 	}
@@ -311,6 +319,10 @@ func (r *BackupReconciler) startVolumeJob(ctx context.Context, backup *kbov1.Bac
 	if err != nil {
 		return err
 	}
+	incremental, err := parentEnv(backup, access, expires, item)
+	if err != nil {
+		return err
+	}
 	tmp, tmpMount := tmpVolume("tmp", "/tmp")
 	job, err := cfg.buildJob(r.Scheme, agentJob{
 		Name:      jobName(RoleVolumeBackup, string(backup.UID), item.Namespace, item.Name),
@@ -318,12 +330,12 @@ func (r *BackupReconciler) startVolumeJob(ctx context.Context, backup *kbov1.Bac
 		Labels:      backupLabels(backup),
 		Annotations: map[string]string{kbov1.AnnotationVolume: item.Namespace + "/" + item.Name},
 		Command:     RoleVolumeBackup,
-		Env: append(gatewayEnv(access, token, prefix),
+		Env: append(append(gatewayEnv(access, token, prefix),
 			corev1.EnvVar{Name: EnvNamespace, Value: item.Namespace},
 			corev1.EnvVar{Name: EnvClaim, Value: item.Name},
 			corev1.EnvVar{Name: EnvRunAs, Value: identity.RunAs},
 			corev1.EnvVar{Name: EnvVolumeMethod, Value: string(item.Method)},
-		),
+		), incremental...),
 		Volumes: []corev1.Volume{tmp, {Name: "data", VolumeSource: corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: mounted, ReadOnly: true},
 		}}},

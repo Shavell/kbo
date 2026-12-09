@@ -1,4 +1,9 @@
-package volume
+// Package incremental reads chains of incremental volume copies: it finds
+// and checks the copies a copy is based on, and writes the tree the newest
+// one stands for as one tar archive, the way a full copy holds it. It is
+// what restores and downloads of an incremental copy read with; the copies
+// themselves are written by the volume agent (docs/design.md §3, §5.4).
+package incremental
 
 import (
 	"archive/tar"
@@ -8,16 +13,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/Shavell/kbo/internal/artifact"
 	"github.com/Shavell/kbo/internal/layout"
 	"github.com/Shavell/kbo/internal/store"
 )
-
-// MaxChain bounds the number of copies in a chain that is read: a parent
-// reference that leads around in a circle must end somewhere.
-const MaxChain = 1000
 
 // Layer is one copy of a volume in a chain: the full copy first, then the
 // incremental copies, each based on the one before.
@@ -42,15 +44,6 @@ type Chain struct {
 // Last returns the descriptor of the newest copy, the one the chain stands for.
 func (c *Chain) Last() layout.Artifact { return c.Descriptors[len(c.Descriptors)-1] }
 
-// ParentOf returns the backup an incremental copy's descriptor names as
-// its parent, and "" for a full copy.
-func ParentOf(desc layout.Artifact) string {
-	if desc.Volume == nil || desc.Volume.Incremental == nil {
-		return ""
-	}
-	return desc.Volume.Incremental.Parent
-}
-
 // ReadChain reads the descriptors of layers and checks that they form a
 // chain: the first is a full copy, every other one is an incremental copy
 // whose parent is the one before it, with the checksums it recorded, of
@@ -59,8 +52,8 @@ func ReadChain(ctx context.Context, layers []Layer) (*Chain, error) {
 	if len(layers) == 0 {
 		return nil, errors.New("no copy to read")
 	}
-	if len(layers) > MaxChain {
-		return nil, fmt.Errorf("%w: it has more than %d copies", ErrBrokenChain, MaxChain)
+	if len(layers) > layout.MaxChain {
+		return nil, fmt.Errorf("%w: it has more than %d copies", ErrBrokenChain, layout.MaxChain)
 	}
 	c := &Chain{Layers: layers}
 	for i, l := range layers {
@@ -179,7 +172,7 @@ func (m *merger) run(w io.Writer) error {
 	defer rc.Close()
 	index := layout.NewFileIndexReader(rc, last)
 	tw := tar.NewWriter(w)
-	buf := make([]byte, copyBufferSize)
+	buf := make([]byte, 256<<10)
 	for {
 		if err := m.ctx.Err(); err != nil {
 			return err
@@ -251,7 +244,7 @@ func (r *layerReader) find(e layout.FileEntry) (*tar.Header, error) {
 			}
 			p := archivePath(hdr.Name)
 			if !layout.ValidPath(p) {
-				return nil, fmt.Errorf("%w: the archive in backup %s holds the entry %q", errRefused, r.backup, hdr.Name)
+				return nil, fmt.Errorf("%w: the archive in backup %s holds the entry %q", artifact.ErrCorrupt, r.backup, hdr.Name)
 			}
 			r.hdr, r.path = hdr, p
 		}
@@ -277,6 +270,35 @@ func archivePath(name string) string {
 		return layout.RootPath
 	}
 	return strings.TrimPrefix(name, "./")
+}
+
+// FindChain follows the parents of the copy of namespace/claim in backup
+// through their descriptors in s and returns the chain, the full copy
+// first. It is how a reader with the whole storage at hand finds a chain;
+// ReadChain then checks it. A parent that cannot be read yields
+// ErrBrokenChain with the chain as far as it was found.
+func FindChain(ctx context.Context, s store.Store, backup, namespace, claim string) ([]Layer, error) {
+	var layers []Layer
+	var names []string
+	for name := backup; name != ""; {
+		if len(layers) >= layout.MaxChain || slices.Contains(names, name) {
+			return nil, fmt.Errorf("%w: the parents of the copy in backup %s lead around in a circle", ErrBrokenChain, backup)
+		}
+		prefix := layout.VolumePrefix(name, namespace, claim)
+		desc, err := artifact.ReadDescriptor(ctx, s, prefix)
+		if err != nil {
+			if name == backup {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: the copy of %s/%s in backup %s is incremental, and the copy in backup %s it depends on cannot be read (the chain, newest first: %s <- %s): %w",
+				ErrBrokenChain, namespace, claim, backup, name, strings.Join(names, " <- "), name, err)
+		}
+		layers = append(layers, Layer{Backup: name, Store: s, Prefix: prefix})
+		names = append(names, name)
+		name = desc.Volume.Parent()
+	}
+	slices.Reverse(layers)
+	return layers, nil
 }
 
 // typeflagOf returns the archive entry type of a file index type.

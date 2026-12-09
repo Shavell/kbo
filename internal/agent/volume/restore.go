@@ -10,6 +10,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/Shavell/kbo/internal/incremental"
+
 	"github.com/Shavell/kbo/internal/agent"
 	"github.com/Shavell/kbo/internal/store"
 )
@@ -23,7 +25,7 @@ type RestoreOptions struct {
 	Overwrite bool
 	// Parents are the copies an incremental copy is based on, the full copy
 	// first; empty for a full copy.
-	Parents []Layer
+	Parents []incremental.Layer
 	// Backup is the name of the backup restored from, for messages.
 	Backup string
 	// Log receives progress and every warning; nil discards them.
@@ -52,8 +54,8 @@ func Restore(ctx context.Context, s store.Store, prefix string, opts RestoreOpti
 	}
 	defer target.Close()
 
-	layers := append(opts.Parents[:len(opts.Parents):len(opts.Parents)], Layer{Backup: opts.Backup, Store: s, Prefix: prefix})
-	ch, err := ReadChain(ctx, layers)
+	layers := append(opts.Parents[:len(opts.Parents):len(opts.Parents)], incremental.Layer{Backup: opts.Backup, Store: s, Prefix: prefix})
+	ch, err := incremental.ReadChain(ctx, layers)
 	if err != nil {
 		return failed(err)
 	}
@@ -127,7 +129,7 @@ func firstEntry(d *dir) (string, error) {
 }
 
 // extractAll extracts the tree of the chain.
-func (r *restorer) extractAll(ctx context.Context, ch *Chain) error {
+func (r *restorer) extractAll(ctx context.Context, ch *incremental.Chain) error {
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
 	go func() {

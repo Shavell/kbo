@@ -253,7 +253,85 @@ type VolumesBackupSpec struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
 	SnapshotClassName string `json:"snapshotClassName,omitempty"`
+
+	// Incremental configures incremental copies, which store only what
+	// changed since an earlier copy of the same claim.
+	// +optional
+	// +kubebuilder:default={}
+	Incremental VolumeIncrementalSpec `json:"incremental,omitempty"`
 }
+
+// DefaultFullEvery is how many copies of a volume a chain of incremental
+// copies holds at most (the full copy included) when fullEvery is unset.
+const DefaultFullEvery = 7
+
+// VolumeIncrementalSpec configures incremental volume copies.
+type VolumeIncrementalSpec struct {
+	// Mode selects how volumes are copied. Never (default) copies every
+	// volume in full. Auto copies a volume incrementally when an earlier
+	// copy of the same claim can be its parent: the newest restorable
+	// Backup in the same storage (made by the same schedule, or for a
+	// Backup of no schedule by no schedule; not imported) whose copy of the
+	// claim completed, was made of the same claim (UID and
+	// PersistentVolume) and has a file index; and its chain is shorter
+	// than fullEvery. Otherwise the volume is copied in full.
+	// +optional
+	// +kubebuilder:default=Never
+	Mode VolumeIncrementalMode `json:"mode,omitempty"`
+
+	// ChangeDetection selects how an unchanged file is recognized.
+	// Metadata (default): size, modification time, mode, owner and
+	// extended attributes match the parent's, and so do the change time and
+	// the inode number; a file whose change time or inode differs is read
+	// and compared by checksum. Content: every file whose metadata matches
+	// is read and compared by checksum, which reads the whole volume.
+	// +optional
+	// +kubebuilder:default=Metadata
+	ChangeDetection ChangeDetection `json:"changeDetection,omitempty"`
+
+	// FullEvery bounds a chain: a volume whose newest copy is the
+	// (fullEvery-1)th incremental copy after a full one is copied in full
+	// again, so that a restore reads at most fullEvery copies. A
+	// BackupSchedule sets it from its own spec.fullEvery. Defaults to 7.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	FullEvery *int32 `json:"fullEvery,omitempty"`
+}
+
+// VolumeIncrementalMode says whether volumes are copied incrementally.
+// +kubebuilder:validation:Enum=Never;Auto
+type VolumeIncrementalMode string
+
+const (
+	// IncrementalNever copies every volume in full.
+	IncrementalNever VolumeIncrementalMode = "Never"
+	// IncrementalAuto copies a volume incrementally when it has a parent.
+	IncrementalAuto VolumeIncrementalMode = "Auto"
+)
+
+// ChangeDetection says how an incremental copy recognizes unchanged files.
+// +kubebuilder:validation:Enum=Metadata;Content
+type ChangeDetection string
+
+const (
+	// ChangeDetectionMetadata compares metadata, and checksums where the
+	// change time or inode differs.
+	ChangeDetectionMetadata ChangeDetection = "Metadata"
+	// ChangeDetectionContent compares the checksum of every file.
+	ChangeDetectionContent ChangeDetection = "Content"
+)
+
+// VolumeCopyType says whether a volume copy is full or incremental.
+// +kubebuilder:validation:Enum=Full;Incremental
+type VolumeCopyType string
+
+const (
+	// VolumeCopyFull holds the whole tree.
+	VolumeCopyFull VolumeCopyType = "Full"
+	// VolumeCopyIncremental holds what changed since its parent.
+	VolumeCopyIncremental VolumeCopyType = "Incremental"
+)
 
 // VolumeHooksSpec configures the application hooks of a run.
 type VolumeHooksSpec struct {
@@ -454,6 +532,36 @@ type VolumeBackupStatus struct {
 	// Warnings is the number of files that could not be read completely.
 	// +optional
 	Warnings int32 `json:"warnings,omitempty"`
+
+	// ClaimUID and VolumeName identify the claim that was copied: its UID
+	// and its PersistentVolume. A claim created again under the same name
+	// starts a new chain with a full copy.
+	// +optional
+	ClaimUID string `json:"claimUID,omitempty"`
+	// +optional
+	VolumeName string `json:"volumeName,omitempty"`
+
+	// Type says whether the copy is Full or Incremental. It is planned when
+	// the run starts and final when the copy completed; a copy without a
+	// type was made by a version of kbo without file indexes and cannot be
+	// the parent of an incremental copy.
+	// +optional
+	Type VolumeCopyType `json:"type,omitempty"`
+
+	// Parent is the Backup whose copy of the claim an incremental copy is
+	// based on. Its data is kept as long as this Backup exists.
+	// +optional
+	Parent string `json:"parent,omitempty"`
+
+	// Depth is the copy's place in its chain: 0 for a full copy, 1 for the
+	// first incremental copy after it.
+	// +optional
+	Depth int32 `json:"depth,omitempty"`
+
+	// BytesSaved is the size of the file contents an incremental copy did
+	// not store again because its parents hold them.
+	// +optional
+	BytesSaved int64 `json:"bytesSaved,omitempty"`
 }
 
 // VolumesBackupStatus is the result of the volume copies.
@@ -756,6 +864,23 @@ func (s *VolumesBackupSpec) SnapshotOrDefault() VolumeSnapshotMode {
 		return VolumeSnapshotIfAvailable
 	}
 	return s.Snapshot
+}
+
+// IncrementalOrDefault returns the incremental mode, Never when unset.
+func (s *VolumesBackupSpec) IncrementalOrDefault() VolumeIncrementalMode {
+	if s.Incremental.Mode == "" {
+		return IncrementalNever
+	}
+	return s.Incremental.Mode
+}
+
+// FullEveryOrDefault returns the longest chain of copies, DefaultFullEvery
+// when unset.
+func (s *VolumeIncrementalSpec) FullEveryOrDefault() int {
+	if s.FullEvery == nil || *s.FullEvery < 1 {
+		return DefaultFullEvery
+	}
+	return int(*s.FullEvery)
 }
 
 // RunAsOrDefault returns the configured identity selection, Auto when unset.

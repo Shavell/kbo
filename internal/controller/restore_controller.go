@@ -28,6 +28,7 @@ import (
 	"github.com/Shavell/kbo/internal/filter"
 	"github.com/Shavell/kbo/internal/gateway"
 	"github.com/Shavell/kbo/internal/layout"
+	"github.com/Shavell/kbo/internal/store"
 )
 
 // Stages of the object restore, the values of status.manifests.stage and
@@ -480,17 +481,37 @@ func (r *RestoreReconciler) startVolume(ctx context.Context, restore *kbov1.Rest
 	}
 	sourceNamespace := firstNonEmpty(item.SourceNamespace, item.Namespace)
 	prefix := layout.VolumePrefix(backup.Name, sourceNamespace, item.Name)
+	source, err := r.volumeSource(ctx, backup, prefix, sourceNamespace, item.Name)
+	if err != nil {
+		return err
+	}
+	if source.broken != "" {
+		item.Phase, item.Message = kbov1.ComponentFailed, clip(source.broken)
+		return nil
+	}
 	var stored *workloadIDs
 	if runsAsWorkload(restore.Spec.Volumes.RunAsOrDefault(), enforce) {
-		if stored, err = r.storedIDs(ctx, backup, prefix); err != nil {
-			return err
-		}
+		stored = source.ids
 	}
 	identity := volumeIdentity(restore.Spec.Volumes.RunAsOrDefault(), enforce, nil, item.Name, stored, true)
 
-	token, err := access.token(gateway.AccessRead, prefix, "restore/"+restore.Name+"/volume/"+item.Namespace+"/"+item.Name, expires)
+	subject := "restore/" + restore.Name + "/volume/" + item.Namespace + "/" + item.Name
+	token, err := access.token(gateway.AccessRead, prefix, subject, expires)
 	if err != nil {
 		return err
+	}
+	env := append(gatewayEnv(access, token, prefix),
+		corev1.EnvVar{Name: EnvNamespace, Value: item.Namespace},
+		corev1.EnvVar{Name: EnvClaim, Value: item.Name},
+		corev1.EnvVar{Name: EnvOverwrite, Value: fmt.Sprint(restore.Spec.Volumes.Overwrite)},
+		corev1.EnvVar{Name: EnvBackup, Value: backup.Name},
+	)
+	if len(source.parents) > 0 {
+		chain, err := chainEnv(access, expires, subject, source.parents, sourceNamespace, item.Name)
+		if err != nil {
+			return err
+		}
+		env = append(env, chain)
 	}
 	tmp, tmpMount := tmpVolume("tmp", "/tmp")
 	job, err := cfg.buildJob(r.Scheme, agentJob{
@@ -499,11 +520,7 @@ func (r *RestoreReconciler) startVolume(ctx context.Context, restore *kbov1.Rest
 		Labels:      map[string]string{kbov1.LabelRestore: restore.Name, kbov1.LabelStorage: backup.Spec.StorageRef.Name},
 		Annotations: map[string]string{kbov1.AnnotationVolume: item.Namespace + "/" + item.Name},
 		Command:     RoleVolumeRestore,
-		Env: append(gatewayEnv(access, token, prefix),
-			corev1.EnvVar{Name: EnvNamespace, Value: item.Namespace},
-			corev1.EnvVar{Name: EnvClaim, Value: item.Name},
-			corev1.EnvVar{Name: EnvOverwrite, Value: fmt.Sprint(restore.Spec.Volumes.Overwrite)},
-		),
+		Env:         env,
 		Volumes: []corev1.Volume{tmp, {Name: "data", VolumeSource: corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: item.Name},
 		}}},
@@ -523,23 +540,49 @@ func (r *RestoreReconciler) startVolume(ctx context.Context, restore *kbov1.Rest
 	return nil
 }
 
-// storedIDs returns the user and groups a volume was read with at backup
-// time, from its descriptor; nil when the descriptor does not record them.
-func (r *RestoreReconciler) storedIDs(ctx context.Context, backup *kbov1.Backup, prefix string) (*workloadIDs, error) {
+// volumeCopy is what the descriptors in the storage say about the copy of
+// a volume a restore reads.
+type volumeCopy struct {
+	// ids are the user and groups the volume was read with at backup
+	// time; nil when the descriptor does not record them.
+	ids *workloadIDs
+	// parents of an incremental copy, the full copy first.
+	parents []string
+	// broken says why the copy cannot be restored.
+	broken string
+}
+
+// volumeSource reads the descriptor of the copy of a volume, and for an
+// incremental copy those of its chain.
+func (r *RestoreReconciler) volumeSource(ctx context.Context, backup *kbov1.Backup, prefix, namespace, claim string) (volumeCopy, error) {
+	var out volumeCopy
 	gw, err := r.open(ctx, backup.Spec.StorageRef.Name)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	defer gw.Close()
 	descriptor, err := artifact.ReadDescriptor(ctx, gw, prefix)
-	if err != nil {
-		return nil, fmt.Errorf("read volume descriptor: %w", err)
+	switch {
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, artifact.ErrCorrupt):
+		out.broken = "the copy cannot be read from the storage: " + err.Error()
+		return out, nil
+	case err != nil:
+		return out, fmt.Errorf("read volume descriptor: %w", err)
 	}
 	details := descriptor.Volume
-	if details == nil || details.User == nil || details.Group == nil || *details.User == 0 {
-		return nil, nil
+	if details == nil {
+		out.broken = prefix + " does not hold the copy of a volume"
+		return out, nil
 	}
-	return &workloadIDs{User: *details.User, Group: *details.Group, Groups: details.Groups}, nil
+	if details.User != nil && details.Group != nil && *details.User != 0 {
+		out.ids = &workloadIDs{User: *details.User, Group: *details.Group, Groups: details.Groups}
+	}
+	out.parents, err = resolveChain(ctx, gw, descriptor, namespace, claim)
+	if errors.Is(err, errBrokenChain) {
+		out.broken = err.Error()
+		return out, nil
+	}
+	return out, err
 }
 
 // finish sets the final status.

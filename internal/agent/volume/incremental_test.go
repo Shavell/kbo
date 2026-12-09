@@ -17,6 +17,7 @@ import (
 
 	"github.com/Shavell/kbo/internal/agent"
 	"github.com/Shavell/kbo/internal/artifact"
+	"github.com/Shavell/kbo/internal/incremental"
 	"github.com/Shavell/kbo/internal/layout"
 	"github.com/Shavell/kbo/internal/store"
 )
@@ -41,9 +42,9 @@ func backupCopy(t *testing.T, s store.Store, src, backup, parent string, detecti
 
 // restoreCopy restores the chain of backups (the full copy first) into dst.
 func restoreCopy(s store.Store, dst string, chain ...string) (agent.Result, error) {
-	var parents []Layer
+	var parents []incremental.Layer
 	for _, b := range chain[:len(chain)-1] {
-		parents = append(parents, Layer{Backup: b, Store: s, Prefix: copyPrefix(b)})
+		parents = append(parents, incremental.Layer{Backup: b, Store: s, Prefix: copyPrefix(b)})
 	}
 	last := chain[len(chain)-1]
 	return Restore(context.Background(), s, copyPrefix(last), RestoreOptions{Target: dst, Parents: parents, Backup: last})
@@ -68,7 +69,7 @@ func archiveOf(t *testing.T, s store.Store, backup string) map[string]*tar.Heade
 		if err != nil {
 			t.Fatal(err)
 		}
-		out[archivePath(hdr.Name)] = hdr
+		out[entryPath(hdr.Name)] = hdr
 	}
 	if _, err := io.Copy(io.Discard, rc); err != nil {
 		t.Fatal(err)
@@ -336,7 +337,7 @@ func TestIncrementalChainOfThreeRestoresTheNewestTree(t *testing.T) {
 	}
 
 	// The tree as one archive is the same tree.
-	ch, err := ReadChain(context.Background(), []Layer{
+	ch, err := incremental.ReadChain(context.Background(), []incremental.Layer{
 		{Backup: "b1", Store: s, Prefix: copyPrefix("b1")}, {Backup: "b2", Store: s, Prefix: copyPrefix("b2")}, {Backup: "b3", Store: s, Prefix: copyPrefix("b3")},
 	})
 	mustDo(t, err)
@@ -359,7 +360,7 @@ func TestIncrementalRestoreRefusesABrokenChain(t *testing.T) {
 
 	t.Run("without the parent", func(t *testing.T) {
 		_, err := restoreCopy(s, t.TempDir(), "b2")
-		if !errors.Is(err, ErrBrokenChain) || !strings.Contains(err.Error(), "b1") {
+		if !errors.Is(err, incremental.ErrBrokenChain) || !strings.Contains(err.Error(), "b1") {
 			t.Errorf("got %v, want a broken chain that names b1", err)
 		}
 	})
@@ -369,9 +370,9 @@ func TestIncrementalRestoreRefusesABrokenChain(t *testing.T) {
 		backupCopy(t, s, other, "b0", "", "")
 		_, err := Restore(context.Background(), s, copyPrefix("b2"), RestoreOptions{
 			Target: t.TempDir(), Backup: "b2",
-			Parents: []Layer{{Backup: "b1", Store: s, Prefix: copyPrefix("b0")}},
+			Parents: []incremental.Layer{{Backup: "b1", Store: s, Prefix: copyPrefix("b0")}},
 		})
-		if !errors.Is(err, ErrBrokenChain) || !strings.Contains(err.Error(), "replaced") {
+		if !errors.Is(err, incremental.ErrBrokenChain) || !strings.Contains(err.Error(), "replaced") {
 			t.Errorf("got %v, want a parent that was replaced", err)
 		}
 	})
@@ -392,7 +393,7 @@ func TestIncrementalRestoreRefusesABrokenChain(t *testing.T) {
 		_, err := s.DeletePrefix(context.Background(), copyPrefix("b1"))
 		mustDo(t, err)
 		_, err = restoreCopy(s, t.TempDir(), "b1", "b2")
-		if !errors.Is(err, ErrBrokenChain) || !strings.Contains(err.Error(), "parent copy in backup b1") {
+		if !errors.Is(err, incremental.ErrBrokenChain) || !strings.Contains(err.Error(), "parent copy in backup b1") {
 			t.Errorf("got %v, want a broken chain that names the parent", err)
 		}
 	})
@@ -470,7 +471,7 @@ func TestIncrementalRestoreOverwritesWhatTheTreeHas(t *testing.T) {
 	}
 	_, err = Restore(context.Background(), s, copyPrefix("b2"), RestoreOptions{
 		Target: dst, Overwrite: true, Backup: "b2",
-		Parents: []Layer{{Backup: "b1", Store: s, Prefix: copyPrefix("b1")}},
+		Parents: []incremental.Layer{{Backup: "b1", Store: s, Prefix: copyPrefix("b1")}},
 	})
 	mustDo(t, err)
 	for name, want := range map[string]string{"keep": "one", "change": "two", "other": "not in the backup"} {
@@ -478,4 +479,13 @@ func TestIncrementalRestoreOverwritesWhatTheTreeHas(t *testing.T) {
 			t.Errorf("%s holds %q, want %q", name, got, want)
 		}
 	}
+}
+
+// entryPath returns the path of an archive entry as a file index writes it.
+func entryPath(name string) string {
+	name = strings.TrimSuffix(name, "/")
+	if name == "." || name == "" {
+		return layout.RootPath
+	}
+	return strings.TrimPrefix(name, "./")
 }

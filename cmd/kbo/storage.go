@@ -18,6 +18,7 @@ import (
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
 	"github.com/Shavell/kbo/internal/artifact"
+	"github.com/Shavell/kbo/internal/incremental"
 	"github.com/Shavell/kbo/internal/layout"
 	"github.com/Shavell/kbo/internal/store"
 	"github.com/Shavell/kbo/internal/store/crypt"
@@ -227,7 +228,11 @@ func storageShow(ctx context.Context, s store.Store, backup string, stdout io.Wr
 	}
 	if v := st.Volumes; v != nil {
 		for _, item := range v.Items {
-			details := strings.TrimSpace(fmt.Sprintf("%d files %s %s", item.Files, item.Method, item.Message))
+			copied := string(item.Type)
+			if item.Type == kbov1.VolumeCopyIncremental {
+				copied = fmt.Sprintf("incremental on %s (depth %d, %s not stored again)", item.Parent, item.Depth, layout.HumanSize(item.BytesSaved))
+			}
+			details := strings.TrimSpace(fmt.Sprintf("%d files %s %s %s", item.Files, item.Method, copied, item.Message))
 			fmt.Fprintf(w, "volume/%s/%s\t%s\t%s\t%s\n", item.Namespace, item.Name, item.Phase, layout.HumanSize(item.StoredBytes), details)
 		}
 	}
@@ -268,24 +273,83 @@ func storageVerify(ctx context.Context, s store.Store, backup string, stdout io.
 	slices.Sort(names)
 	failed := 0
 	for _, name := range names {
-		descriptor, r, err := artifact.Open(ctx, s, all[name])
-		var n int64
-		if err == nil {
-			n, err = io.Copy(io.Discard, r)
-			r.Close()
+		descriptor, n, err := verifyArtifact(ctx, s, all[name])
+		if err == nil && descriptor.Volume.Parent() != "" {
+			err = verifyChain(ctx, s, backup, descriptor.Volume)
 		}
 		if err != nil {
 			failed++
 			fmt.Fprintf(stdout, "FAILED  %s: %v\n", name, err)
 			continue
 		}
-		fmt.Fprintf(stdout, "ok      %s: %d chunks, %s stored, %s of data\n", name, len(descriptor.Chunks), layout.HumanSize(descriptor.StoredBytes), layout.HumanSize(n))
+		note := ""
+		if parent := descriptor.Volume.Parent(); parent != "" {
+			note = fmt.Sprintf("; incremental on %s, the chain of %d copies verified", parent, descriptor.Volume.Depth()+1)
+		}
+		fmt.Fprintf(stdout, "ok      %s: %d chunks, %s stored, %s of data%s\n", name, len(descriptor.Chunks), layout.HumanSize(descriptor.StoredBytes), layout.HumanSize(n), note)
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d of %d parts of backup %s failed verification", failed, len(names), backup)
 	}
 	fmt.Fprintf(stdout, "Backup %s: all %d parts verified\n", backup, len(names))
 	return nil
+}
+
+// verifyArtifact reads the data of an artifact and its side streams (the
+// file index and deletion list of a volume copy) and checks every
+// checksum. It returns the descriptor and the size of the data.
+func verifyArtifact(ctx context.Context, s store.Store, prefix string) (layout.Artifact, int64, error) {
+	descriptor, r, err := artifact.Open(ctx, s, prefix)
+	if err != nil {
+		return descriptor, 0, err
+	}
+	n, err := io.Copy(io.Discard, r)
+	r.Close()
+	if err != nil {
+		return descriptor, n, err
+	}
+	var streams []*layout.Stream
+	if v := descriptor.Volume; v != nil {
+		streams = append(streams, v.Files)
+		if v.Incremental != nil {
+			streams = append(streams, v.Incremental.Deletions)
+		}
+	}
+	for _, st := range streams {
+		if st == nil {
+			continue
+		}
+		rc, err := artifact.OpenStream(ctx, s, prefix, *st)
+		if err != nil {
+			return descriptor, n, err
+		}
+		_, err = io.Copy(io.Discard, rc)
+		rc.Close()
+		if err != nil {
+			return descriptor, n, fmt.Errorf("%s: %w", st.Name, err)
+		}
+	}
+	return descriptor, n, nil
+}
+
+// verifyChain checks that the chain of an incremental volume copy is
+// complete and that the tree it stands for can be read from it, with every
+// checksum of every copy.
+func verifyChain(ctx context.Context, s store.Store, backup string, v *layout.VolumeDetails) error {
+	chain, err := volumeChain(ctx, s, backup, v.Namespace, v.Claim)
+	if err != nil {
+		return err
+	}
+	return chain.WriteTar(ctx, io.Discard)
+}
+
+// volumeChain finds and checks the chain of the copy of a volume.
+func volumeChain(ctx context.Context, s store.Store, backup, namespace, claim string) (*incremental.Chain, error) {
+	layers, err := incremental.FindChain(ctx, s, backup, namespace, claim)
+	if err != nil {
+		return nil, err
+	}
+	return incremental.ReadChain(ctx, layers)
 }
 
 func storageDownload(ctx context.Context, s store.Store, backup, part, output string, stdout, stderr io.Writer) error {
@@ -297,9 +361,29 @@ func storageDownload(ctx context.Context, s store.Store, backup, part, output st
 	if !ok {
 		return fmt.Errorf("backup %s has no part %q with data; \"kbo storage show %s\" lists its parts", backup, part, backup)
 	}
-	_, r, err := artifact.Open(ctx, s, prefix)
-	if err != nil {
-		return err
+	var r io.ReadCloser
+	if namespace, claim, isVolume := strings.Cut(strings.TrimPrefix(part, "volume/"), "/"); isVolume && strings.HasPrefix(part, "volume/") {
+		// A volume is always the whole tree: an incremental copy is merged
+		// with its chain into the archive a full copy would be.
+		chain, err := volumeChain(ctx, s, backup, namespace, claim)
+		if err != nil {
+			return fmt.Errorf("%w; download the copies of the chain one by one from the backups it names, or restore the volume with kbo", err)
+		}
+		if n := len(chain.Layers); n > 1 {
+			names := make([]string, n)
+			for i, l := range chain.Layers {
+				names[i] = l.Backup
+			}
+			fmt.Fprintf(stderr, "%s of backup %s is incremental: merging the chain %s\n", part, backup, strings.Join(names, " -> "))
+		}
+		pr, pw := io.Pipe()
+		go func() { pw.CloseWithError(chain.WriteTar(ctx, pw)) }()
+		r = pr
+	} else {
+		_, r, err = artifact.Open(ctx, s, prefix)
+		if err != nil {
+			return err
+		}
 	}
 	defer r.Close()
 	if output == "-" {

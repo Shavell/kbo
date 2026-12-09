@@ -50,6 +50,15 @@ const (
 	EnvRunAs        = "KBO_RUN_AS"
 	EnvVolumeMethod = "KBO_VOLUME_METHOD"
 	EnvOverwrite    = "KBO_OVERWRITE"
+	// An incremental volume copy: the parent's backup, its artifact
+	// directory and a read token for it, and how changes are detected.
+	EnvParentBackup    = "KBO_PARENT_BACKUP"
+	EnvParentPrefix    = "KBO_PARENT_PREFIX"
+	EnvParentToken     = "KBO_PARENT_TOKEN"
+	EnvChangeDetection = "KBO_CHANGE_DETECTION"
+	// The restore of an incremental volume copy: its chain of parents, the
+	// full copy first, as JSON (ChainLink), and the backup restored from.
+	EnvChain        = "KBO_CHAIN"
 	EnvDistribution = "KBO_DISTRIBUTION"
 
 	EnvDatastore     = "KBO_DATASTORE"

@@ -146,6 +146,8 @@ func (r *ScheduleReconciler) runAt(ctx context.Context, schedule *kbov1.BackupSc
 		},
 		Spec: schedule.Spec.Template.Spec,
 	}
+	// The chains of incremental copies are the schedule's to bound.
+	backup.Spec.Volumes.Incremental.FullEvery = new(int32(schedule.Spec.FullEveryOrDefault()))
 	if err := r.Create(ctx, backup); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			return nil // created by an earlier turn whose status update was lost
@@ -209,7 +211,7 @@ func (r *ScheduleReconciler) prune(ctx context.Context, schedule *kbov1.BackupSc
 		case b.Status.Phase.Finished():
 			state = retention.Unsuccessful
 		}
-		entries = append(entries, retention.Backup{Name: b.Name, Time: backupTime(b), State: state})
+		entries = append(entries, retention.Backup{Name: b.Name, Time: backupTime(b), State: state, Parents: parentsOf(b)})
 	}
 	deref := func(p *int32) int {
 		if p == nil {
@@ -227,7 +229,7 @@ func (r *ScheduleReconciler) prune(ctx context.Context, schedule *kbov1.BackupSc
 		if err := r.Delete(ctx, backup); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("delete backup %s: %w", name, err)
 		}
-		r.Recorder.Eventf(schedule, nil, corev1.EventTypeNormal, "Pruned", "Retention", "Deleted backup %s: no retention rule keeps it", name)
+		r.Recorder.Eventf(schedule, nil, corev1.EventTypeNormal, "Pruned", "Retention", "Deleted backup %s: no retention rule keeps it, and no kept backup depends on it", name)
 	}
 	return nil
 }

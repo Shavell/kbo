@@ -264,6 +264,19 @@ type IncrementalDetails struct {
 	UnchangedBytes   int64 `json:"unchangedBytes"`
 }
 
+// MaxChain bounds the number of copies in a chain that is read: parent
+// references that lead around in a circle must end somewhere.
+const MaxChain = 1000
+
+// Parent returns the backup an incremental copy is based on; "" for a
+// full copy.
+func (v *VolumeDetails) Parent() string {
+	if v == nil || v.Incremental == nil {
+		return ""
+	}
+	return v.Incremental.Parent
+}
+
 // Depth returns the place of a volume copy in its chain: 0 for a full copy.
 func (v *VolumeDetails) Depth() int {
 	if v == nil || v.Incremental == nil {
