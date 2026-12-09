@@ -27,7 +27,7 @@ const (
 	RoleVolumeRestore = "volume-restore"
 	// RoleVolumeSnapshot labels the VolumeSnapshots and temporary claims
 	// of volumes read from a snapshot.
-	RoleVolumeSnapshot   = "volume-snapshot"
+	RoleVolumeSnapshot   = kbov1.ComponentVolumeSnapshot
 	RoleManifestsRestore = "manifests-restore"
 )
 

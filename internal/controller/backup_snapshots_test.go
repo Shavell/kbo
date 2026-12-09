@@ -74,7 +74,7 @@ func newSnapshotEnv(t *testing.T, mode kbov1.VolumeSnapshotMode, served bool, ob
 			ObjectMeta: metav1.ObjectMeta{Namespace: "app", Name: "data"},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				VolumeName:       "pv-data",
-				StorageClassName: ptr.To("csi"),
+				StorageClassName: new("csi"),
 				AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOncePod},
 				Resources: corev1.VolumeResourceRequirements{
 					Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
@@ -402,7 +402,7 @@ func TestSnapshotTimeoutAndDeletionLeaveNothing(t *testing.T) {
 	e.step(false)
 	other := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
 		Namespace: "app", Name: "kbo-snapshot-other", Labels: snapshotLabels(e.backup),
-		OwnerReferences: []metav1.OwnerReference{{APIVersion: kbov1.GroupVersion.String(), Kind: "Backup", Name: "nightly", UID: "uid-0", Controller: ptr.To(true)}},
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: kbov1.GroupVersion.String(), Kind: "Backup", Name: "nightly", UID: "uid-0", Controller: new(true)}},
 	}}
 	if err := e.c.Create(context.Background(), other); err != nil {
 		t.Fatal(err)

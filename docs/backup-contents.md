@@ -87,6 +87,7 @@ other cluster or at any other time. They are exported only when
 | the ConfigMap `kube-root-ca.crt` in every namespace | published by the cluster with its own CA |
 | APIServices labelled `kube-aggregator.kubernetes.io/automanaged` | created by the API server for its built-in groups |
 | FlowSchemas and PriorityLevelConfigurations annotated `apf.kubernetes.io/autoupdate-spec: "true"` | the API server's defaults, kept up to date by itself |
+| VolumeSnapshots and claims labelled `app.kubernetes.io/managed-by: kbo` and `app.kubernetes.io/component: volume-snapshot` | kbo reads a volume through them while a backup runs and deletes them afterwards; restored, they would take a snapshot again or wait for one that is gone |
 
 Pods, Jobs and ReplicaSets without a controller owner are exported.
 

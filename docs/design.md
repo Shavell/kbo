@@ -258,7 +258,10 @@ and `list` every resource.
   `kube-root-ca.crt`; APIServices labelled
   `kube-aggregator.kubernetes.io/automanaged`; FlowSchemas and
   PriorityLevelConfigurations annotated
-  `apf.kubernetes.io/autoupdate-spec: "true"`.
+  `apf.kubernetes.io/autoupdate-spec: "true"`; objects labelled
+  `app.kubernetes.io/managed-by: kbo` and
+  `app.kubernetes.io/component: volume-snapshot` (the VolumeSnapshots
+  and temporary claims of a run in progress, §5.4).
 - Filters: namespaces (`*` patterns), resource types
   (`<resource>.<group>`, `<resource>`, `*.<group>`, `*`), label selector,
   `includeClusterResources`.

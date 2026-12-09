@@ -372,6 +372,10 @@ func TestExportLeavesOutObjectsTheClusterMakesItself(t *testing.T) {
 		`{apiVersion: flowcontrol.apiserver.k8s.io/v1, kind: FlowSchema, metadata: {name: ours}}`,
 		`{apiVersion: flowcontrol.apiserver.k8s.io/v1, kind: PriorityLevelConfiguration, metadata: {name: workload-low, annotations: {apf.kubernetes.io/autoupdate-spec: "true"}}}`,
 		`{apiVersion: flowcontrol.apiserver.k8s.io/v1, kind: PriorityLevelConfiguration, metadata: {name: ours}}`,
+		// Labelled like what a backup in progress reads a volume through
+		// (VolumeSnapshots and claims; the rule is the same for every kind).
+		`{apiVersion: v1, kind: ConfigMap, metadata: {name: kbo-snapshot-1, namespace: shop, labels: {app.kubernetes.io/managed-by: kbo, app.kubernetes.io/component: volume-snapshot}}}`,
+		`{apiVersion: v1, kind: ConfigMap, metadata: {name: lookalike, namespace: shop, labels: {app.kubernetes.io/component: volume-snapshot}}}`,
 	)
 	s := newStore(t)
 
@@ -389,6 +393,7 @@ func TestExportLeavesOutObjectsTheClusterMakesItself(t *testing.T) {
 		"namespaces/shop/apps/controllerrevisions/handmade.yaml",
 		"namespaces/shop/apps/replicasets/handmade.yaml",
 		"namespaces/shop/batch/jobs/migrate.yaml",
+		"namespaces/shop/core/configmaps/lookalike.yaml",
 		"namespaces/shop/core/configmaps/owned.yaml",
 		"namespaces/shop/core/pods/handmade.yaml",
 		"namespaces/shop/core/pods/watched.yaml",

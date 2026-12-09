@@ -35,6 +35,10 @@ const (
 	Finalizer = GroupName + "/finalizer"
 	// ManagedByValue is the value of LabelManagedBy and the field manager name.
 	ManagedByValue = "kbo"
+	// ComponentVolumeSnapshot is the value of LabelComponent on the
+	// VolumeSnapshots and temporary claims of volumes read from a
+	// snapshot. They exist only during a run and are never exported.
+	ComponentVolumeSnapshot = "volume-snapshot"
 )
 
 // Condition types.
