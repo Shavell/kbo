@@ -7,7 +7,8 @@
  * role and audited by KubeBench.
  */
 import type { PluginManifest } from '@kubebench/sdk'
-import { type Kind, KINDS, LIST_TAB, openList, PLUGIN_ID, PLUGIN_VERSION } from './kbo'
+import { BackupTab } from './BackupTab'
+import { BACKUP_TAB, type Kind, KINDS, LIST_TAB, openList, PLUGIN_ID, PLUGIN_VERSION } from './kbo'
 import { ListTab } from './ListTab'
 
 // Every locales/<code>.json is one language (bundled at build time).
@@ -49,7 +50,10 @@ const manifest: PluginManifest = {
   locales,
   activityBar: { icon: 'archive', tooltip: 'manifest.tooltip', order: 60 },
   sidebar: { id: `${PLUGIN_ID}.sidebar`, title: 'manifest.name', component: Sidebar },
-  tabRenderers: [{ kind: LIST_TAB, component: ListTab }],
+  tabRenderers: [
+    { kind: LIST_TAB, component: ListTab },
+    { kind: BACKUP_TAB, component: BackupTab },
+  ],
   commands: (Object.keys(KINDS) as Kind[]).map((kind) => ({
     id: `${PLUGIN_ID}.show${kind}`,
     title: `commands.show${kind}`,

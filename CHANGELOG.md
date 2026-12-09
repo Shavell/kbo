@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the files of one volume (path, type, size, mode, owner; filtered by a
   path prefix), with a limit. The server reads the archives as a stream
   through the storage gateway with short-lived read tokens for one part.
+- KubeBench plugin: forms for a new backup (storage, namespaces, parts,
+  how long to keep it) and a new restore (backup, namespaces, namespace
+  mapping, existing objects skipped or updated, volume data), from the
+  list toolbars and the row actions; a restore is confirmed with a
+  summary. A click on a backup opens its details (summary, parts, every
+  volume, conditions) instead of the YAML, which stays one button away.
+  The storages list shows which storages are encrypted.
 - Every storage gateway has a reader key that signs read tokens only. The
   operator keeps the reader keys and gateway certificates in the Secret
   `kbo-read-access`; the chart lets the MCP server get that one Secret

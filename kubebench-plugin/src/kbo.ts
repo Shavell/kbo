@@ -19,12 +19,28 @@ export type Kind = keyof typeof KINDS
 
 /** Tab kind of a list of one of kbo's kinds (tab kinds are global, so prefixed). */
 export const LIST_TAB = `${PLUGIN_ID}.list`
+/** Tab kind of the details of one Backup. */
+export const BACKUP_TAB = `${PLUGIN_ID}.backup`
 
 export interface Condition {
   type: string
   status: string
   reason?: string
   message?: string
+  lastTransitionTime?: string
+}
+
+/** The result of one volume of a Backup. */
+export interface VolumeStatus {
+  namespace: string
+  name: string
+  phase?: string
+  message?: string
+  node?: string
+  files?: number
+  bytes?: number
+  storedBytes?: number
+  warnings?: number
 }
 
 /** The parts of a kbo object the plugin reads. */
@@ -37,6 +53,7 @@ export interface KboObject {
     backupRef?: { name: string }
     schedule?: string
     suspend?: boolean
+    readOnly?: boolean
     s3?: { bucket: string }
     nfs?: { server: string; path: string }
     pvc?: { claimName: string }
@@ -47,25 +64,52 @@ export interface KboObject {
     size?: string
     type?: string
     target?: string
+    encrypted?: boolean
     backups?: number
+    warnings?: number
     startTime?: string
+    completionTime?: string
+    expiresAt?: string
     lastBackup?: string
     lastBackupPhase?: string
     nextScheduleTime?: string
-    etcd?: { phase?: string }
-    manifests?: { phase?: string }
-    volumes?: { phase?: string; total?: number; completed?: number; failed?: number }
+    cluster?: { kubernetesVersion?: string }
+    etcd?: { phase?: string; message?: string; datastore?: string; version?: string; node?: string; snapshotBytes?: number; storedBytes?: number }
+    manifests?: {
+      phase?: string
+      message?: string
+      objects?: number
+      namespaces?: number
+      resourceTypes?: number
+      storedBytes?: number
+      warnings?: number
+    }
+    volumes?: {
+      phase?: string
+      message?: string
+      total?: number
+      completed?: number
+      failed?: number
+      skipped?: number
+      storedBytes?: number
+      items?: VolumeStatus[]
+    }
     conditions?: Condition[]
   }
 }
 
-interface KboList {
+export interface KboList {
   items: KboObject[]
 }
 
 /** Lists every object of a kind through KubeBench's read-only Kubernetes API. */
 export function listObjects(kind: Kind): Promise<KboList> {
   return window.KubeBench.api.k8sGet<KboList>(`/apis/${API_VERSION}/${KINDS[kind]}`)
+}
+
+/** Reads one object of a kind. */
+export function getObject(kind: Kind, name: string): Promise<KboObject> {
+  return window.KubeBench.api.k8sGet<KboObject>(`/apis/${API_VERSION}/${KINDS[kind]}/${encodeURIComponent(name)}`)
 }
 
 /** The live-update topic of a kind, so that lists refresh when it changes. */
@@ -94,6 +138,112 @@ export function generatedName(base: string, now: Date = new Date()): string {
   return `${base.slice(0, 63 - 15)}-${stamp}`
 }
 
+/** Whether a Backup in this phase can be restored. */
+export function restorable(phase?: string): boolean {
+  return phase === 'Completed' || phase === 'PartiallyFailed'
+}
+
+/** Whether a part of a backup in this phase holds stored data. */
+export function stored(phase?: string): boolean {
+  return phase === 'Completed' || phase === 'PartiallyFailed'
+}
+
+/** A size in bytes for people: 1.5 MiB. */
+export function formatBytes(bytes?: number): string {
+  if (bytes === undefined || bytes === null) return '—'
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB']
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit++
+  }
+  const digits = unit === 0 || value >= 100 ? 0 : 1
+  return `${value.toLocaleString(document.documentElement.lang || undefined, { maximumFractionDigits: digits })} ${units[unit]}`
+}
+
+// ---------------------------------------------------------------- forms
+
+/** A namespace name (a DNS label). */
+const NAMESPACE = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/
+/** A namespace name or a pattern with "*", as kbo's namespace filters take them. */
+const NAMESPACE_PATTERN = /^[a-z0-9*]([-a-z0-9*]*[a-z0-9*])?$/
+
+/** Splits a list of namespaces typed with commas, spaces or new lines. */
+export function splitNamespaces(text: string): string[] {
+  return [...new Set(text.split(/[\s,]+/).filter(Boolean))]
+}
+
+/** The entries of a namespace list that are not names or "*" patterns. */
+export function invalidNamespaces(namespaces: string[], patterns: boolean): string[] {
+  const valid = patterns ? NAMESPACE_PATTERN : NAMESPACE
+  return namespaces.filter((ns) => ns.length > 63 || !valid.test(ns))
+}
+
+/** What the "New backup" form asks for. */
+export interface BackupForm {
+  name: string
+  storage: string
+  namespaces: string[]
+  datastore: boolean
+  manifests: boolean
+  volumes: boolean
+  /** Hours to keep the backup; 0 or less keeps it until it is deleted. */
+  ttlHours: number
+}
+
+/** The Backup object a form describes. */
+export function backupFromForm(form: BackupForm): KboObject {
+  const spec: KboObject['spec'] = {
+    storageRef: { name: form.storage },
+    etcd: { enabled: form.datastore },
+    manifests: { enabled: form.manifests, ...(form.namespaces.length ? { includedNamespaces: form.namespaces } : {}) },
+    volumes: { enabled: form.volumes, ...(form.namespaces.length ? { includedNamespaces: form.namespaces } : {}) },
+  }
+  if (form.ttlHours > 0) spec.ttl = `${form.ttlHours}h`
+  return { apiVersion: API_VERSION, kind: 'Backup', metadata: { name: form.name }, spec }
+}
+
+/** What the "New restore" form asks for. */
+export interface RestoreForm {
+  name: string
+  backup: string
+  namespaces: string[]
+  /** Pairs of a namespace in the backup and the namespace to restore it into. */
+  mapping: { from: string; to: string }[]
+  existingResourcePolicy: 'Skip' | 'Update'
+  volumes: boolean
+}
+
+/** The Restore object a form describes. */
+export function restoreFromForm(form: RestoreForm): KboObject {
+  const mapping = Object.fromEntries(form.mapping.filter((m) => m.from && m.to).map((m) => [m.from, m.to]))
+  return {
+    apiVersion: API_VERSION,
+    kind: 'Restore',
+    metadata: { name: form.name },
+    spec: {
+      backupRef: { name: form.backup },
+      ...(form.namespaces.length ? { includedNamespaces: form.namespaces } : {}),
+      ...(Object.keys(mapping).length ? { namespaceMapping: mapping } : {}),
+      manifests: { existingResourcePolicy: form.existingResourcePolicy },
+      volumes: { enabled: form.volumes },
+    },
+  }
+}
+
+/** Whether a name can be an object name (a DNS subdomain). */
+export function validName(name: string): boolean {
+  return name.length > 0 && name.length <= 253 && /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/.test(name)
+}
+
+/** Whether a namespace name is valid. */
+export function validNamespace(name: string): boolean {
+  return name.length <= 63 && NAMESPACE.test(name)
+}
+
+// ---------------------------------------------------------------- tabs
+
 /** Opens (or focuses) the list of a kind. */
 export function openList(kind: Kind): void {
   const { layout, i18n } = window.KubeBench
@@ -105,6 +255,17 @@ export function openList(kind: Kind): void {
     icon: 'archive',
     kind: LIST_TAB,
     props: { kind },
+  })
+}
+
+/** Opens (or focuses) the details of a Backup. */
+export function openBackup(name: string): void {
+  window.KubeBench.layout.openTab({
+    id: `${BACKUP_TAB}.${name}`,
+    title: name,
+    icon: 'archive',
+    kind: BACKUP_TAB,
+    props: { name },
   })
 }
 
