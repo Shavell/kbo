@@ -138,6 +138,56 @@ func TestPlaintextObjectsStayReadable(t *testing.T) {
 	}
 }
 
+// Whoever may write to the storage but has no key cannot make an object
+// that decrypts, but can replace an encrypted object with a plaintext one:
+// the fallback for older backups reads it like any other. With
+// RefusePlaintext the replacement is refused.
+func TestRefusePlaintextRefusesAReplacedObject(t *testing.T) {
+	s, inner, _ := open(t, keysOf(identity(t)))
+	ctx := context.Background()
+	const key = "backups/b1/manifests/artifact.json"
+	if _, err := s.Put(ctx, key, strings.NewReader(`{"formatVersion":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	forged := `{"formatVersion":2,"forged":true}`
+	if _, err := inner.Put(ctx, key, strings.NewReader(forged)); err != nil {
+		t.Fatal(err)
+	}
+
+	r, _, err := s.Get(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(r)
+	r.Close()
+	if string(got) != forged {
+		t.Fatalf("without RefusePlaintext: read %q, want the replacement (the documented fallback)", got)
+	}
+
+	s.RefusePlaintext = true
+	if _, _, err := s.Get(ctx, key); !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("Get with RefusePlaintext: err = %v, want ErrDecrypt", err)
+	}
+	if _, err := s.Stat(ctx, key); !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("Stat with RefusePlaintext: err = %v, want ErrDecrypt", err)
+	}
+	// Encrypted objects stay readable, the empty one included.
+	for _, data := range []string{"", "secret"} {
+		if _, err := s.Put(ctx, "backups/b2/x", strings.NewReader(data)); err != nil {
+			t.Fatal(err)
+		}
+		r, _, err := s.Get(ctx, "backups/b2/x")
+		if err != nil {
+			t.Fatalf("Get of an encrypted object with RefusePlaintext: %v", err)
+		}
+		got, _ := io.ReadAll(r)
+		r.Close()
+		if string(got) != data {
+			t.Fatalf("read %q, want %q", got, data)
+		}
+	}
+}
+
 func TestAnotherIdentityCannotRead(t *testing.T) {
 	writer, inner, _ := open(t, keysOf(identity(t)))
 	ctx := context.Background()

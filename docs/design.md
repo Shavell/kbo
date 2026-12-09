@@ -128,7 +128,9 @@ kbo-probe/<random>                                written and removed by probes
 - **Artifact** (`internal/artifact`): the data is hashed (SHA-256),
   compressed with zstd and cut into chunk objects of at most 1 GiB named
   `<name>.00000`, `<name>.00001`, …; each chunk has its own SHA-256. The
-  chunks concatenated in order are one plain zstd stream. `artifact.json`
+  chunks concatenated in order are one plain zstd stream; its frames use a
+  window of at most 8 MiB, and readers refuse a window above 64 MiB
+  (the decoder would allocate it up front). `artifact.json`
   (`layout.Artifact`) is written after the last chunk and lists the
   chunks; without it the directory is not an artifact. A writer first
   clears its directory, so a retry never leaves chunks the descriptor does
@@ -195,7 +197,9 @@ Package `internal/gateway`; the package comment lists the protocol.
   recipients of the Secret, and decrypted with the identities on reading.
   Sizes reported by Get and Stat are the plaintext's (Stat reads the
   header); List reports stored sizes. Objects without the age header are
-  read as they are. The storage format of section 3 is unchanged inside
+  read as they are, unless `encryption.readUnencrypted` is false
+  (gateway environment `KBO_AGE_READ_UNENCRYPTED=false`): then reading one
+  fails like an object that does not decrypt. The storage format of section 3 is unchanged inside
   the encryption.
 
 - One gateway Deployment (one replica, strategy `Recreate`) and Service
@@ -820,7 +824,10 @@ cluster is gone.
   etcd agent; every other pod there meets `restricted`.
 - A token is visible to whoever may read pods in the agent's namespace. It
   is limited to one artifact directory of one backup and expires one hour
-  after the run's timeout.
+  after the run's timeout; it cannot be revoked earlier.
+- The operator reads an agent's result (termination message) only from a
+  pod whose controller is the agent's Job, never from any pod that only
+  carries the Job's name label.
 - Whoever may create a Backup can copy every Secret and volume of the
   cluster to a storage; whoever may create a BackupStorage chooses where.
   Both are cluster-scoped kinds: grant them like `cluster-admin`.

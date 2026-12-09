@@ -165,7 +165,19 @@ func encrypted(s store.Store) (store.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return crypt.New(s, keys)
+	c, err := crypt.New(s, keys)
+	if err != nil {
+		return nil, err
+	}
+	// Unset (a gateway of an earlier version) reads them, as before.
+	if v := os.Getenv(controller.EnvAgeReadPlain); v != "" {
+		read, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", controller.EnvAgeReadPlain, err)
+		}
+		c.RefusePlaintext = !read
+	}
+	return c, nil
 }
 
 // readKeys reads an age identity file and an optional recipients file;

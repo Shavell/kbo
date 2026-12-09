@@ -37,6 +37,12 @@ const (
 	MaxChunks = 100000
 	// maxDescriptorSize bounds a descriptor read from a storage.
 	maxDescriptorSize = 64 << 20
+	// MaxWindow bounds the zstd window a reader accepts. The writer's
+	// frames use 8 MiB at most; the decoder allocates a frame's whole
+	// window up front, so a frame from the storage that asks for the
+	// format's maximum (512 MiB) would cost that much memory for a few
+	// stored bytes.
+	MaxWindow = 64 << 20
 )
 
 // ErrCorrupt reports stored data that does not match its descriptor: a
@@ -400,7 +406,7 @@ func Open(ctx context.Context, s store.Store, prefix string) (layout.Artifact, i
 // data or a side stream, with the same checks as Open.
 func OpenStream(ctx context.Context, s store.Store, prefix string, st layout.Stream) (io.ReadCloser, error) {
 	cr := &chunkReader{ctx: ctx, store: s, prefix: prefix, chunks: st.Chunks}
-	zr, err := zstd.NewReader(cr, zstd.WithDecoderConcurrency(1))
+	zr, err := zstd.NewReader(cr, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(MaxWindow))
 	if err != nil {
 		return nil, err
 	}

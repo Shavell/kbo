@@ -35,9 +35,15 @@ keep=0
 image="${KBO_E2E_IMAGE:-ghcr.io/shavell/kbo:e2e}"
 k3s_image="${K3S_IMAGE:-rancher/k3s:v1.35.5-k3s1}"
 s3_image="${S3_IMAGE:-versity/versitygw:v1.11.0}"
-# Pinned versions of the snapshot API and of the CSI hostpath driver.
+# Pinned versions of the snapshot API and of the CSI hostpath driver. The
+# snapshot API's manifests are read at the commit of the tag, the driver's
+# source (whose deploy script runs here) is checked against its SHA-256:
+# a moved tag cannot change what runs. Set both variables of a component
+# to use another version.
 snapshotter_version="${SNAPSHOTTER_VERSION:-v8.7.1}"
+snapshotter_commit="${SNAPSHOTTER_COMMIT:-9aea5b81a82aa262567bb4345c1caf2510d026dc}"
 hostpath_version="${HOSTPATH_VERSION:-v1.19.0}"
+hostpath_sha256="${HOSTPATH_SHA256:-9adca1f9271018798bd925b8cb96d5c2da7f5f5e3699a08f944765c40b956370}"
 hostpath_deploy="${HOSTPATH_DEPLOY:-kubernetes-1.35}"
 access_key=kbosnapaccesskey0001
 secret_key=kbosnapsecretkey00000000000000000000001
@@ -115,7 +121,7 @@ export KUBECONFIG="$work/kubeconfig"
 k3d image import "$image" -c "$cluster" >/dev/null
 
 log "snapshot API $snapshotter_version and CSI hostpath driver $hostpath_version"
-raw="https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/$snapshotter_version"
+raw="https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/$snapshotter_commit"
 mkdir -p "$work/snapshotter"
 for f in client/config/crd/snapshot.storage.k8s.io_volumesnapshotclasses.yaml \
   client/config/crd/snapshot.storage.k8s.io_volumesnapshotcontents.yaml \
@@ -131,8 +137,10 @@ kubectl wait --for=condition=Established --timeout=60s \
 kubectl -n kube-system rollout status deploy/snapshot-controller --timeout=300s >/dev/null
 
 mkdir -p "$work/hostpath"
-curl -fsSL "https://github.com/kubernetes-csi/csi-driver-host-path/archive/refs/tags/$hostpath_version.tar.gz" |
-  tar -xz -C "$work/hostpath" --strip-components=1
+curl -fsSL -o "$work/hostpath.tar.gz" "https://github.com/kubernetes-csi/csi-driver-host-path/archive/refs/tags/$hostpath_version.tar.gz"
+echo "$hostpath_sha256  $work/hostpath.tar.gz" | sha256sum -c --quiet - ||
+  fail "the CSI hostpath driver $hostpath_version does not have the SHA-256 $hostpath_sha256"
+tar -xz -C "$work/hostpath" --strip-components=1 -f "$work/hostpath.tar.gz"
 "$work/hostpath/deploy/$hostpath_deploy/deploy.sh" >"$work/hostpath-deploy.log" 2>&1 ||
   { cat "$work/hostpath-deploy.log"; fail "the CSI hostpath driver did not start"; }
 kubectl apply -f - >/dev/null <<'EOF'

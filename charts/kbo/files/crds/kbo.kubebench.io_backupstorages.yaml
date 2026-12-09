@@ -78,6 +78,15 @@ spec:
                   Encryption encrypts every object before it reaches the storage. The
                   keys stay in the storage gateway; no other pod sees them.
                 properties:
+                  readUnencrypted:
+                    default: true
+                    description: |-
+                      ReadUnencrypted reads objects of the storage that are not encrypted,
+                      such as backups written before encryption was turned on. Whoever may
+                      write to the storage can make such an object without any key, so a
+                      storage that holds only encrypted backups should set it to false:
+                      an unencrypted object is then an error, never data.
+                    type: boolean
                   secretRef:
                     description: |-
                       SecretRef names a Secret in the operator namespace with the key

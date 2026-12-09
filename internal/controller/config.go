@@ -92,6 +92,9 @@ const (
 	EnvListen          = "KBO_LISTEN"
 	EnvAgeIdentities   = "KBO_AGE_IDENTITY_FILE"
 	EnvAgeRecipients   = "KBO_AGE_RECIPIENTS_FILE"
+	// EnvAgeReadPlain "false" makes the gateway refuse objects that are
+	// not encrypted.
+	EnvAgeReadPlain = "KBO_AGE_READ_UNENCRYPTED"
 )
 
 // Paths inside the pods kbo creates.
