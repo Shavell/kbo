@@ -185,8 +185,8 @@ is not allowed, set `spec.etcd.enabled: false` in every Backup (or use
 `pods/exec`; the Backup has `HookFailed` Events.
 
 **Cause.** The manager's ClusterRole lacks `get` and `create` on
-`pods/exec`. Charts before 0.6.0 lost that rule on
-`helm upgrade --reuse-values` from 0.4.x, whose values have no
+`pods/exec`. The 0.5 chart, which brought hooks, left that rule out
+after `helm upgrade --reuse-values` from 0.4.x, whose values have no
 `rbac.hooks`; or the chart was installed with `rbac.hooks=false`.
 
 **Fix.** Upgrade to chart 0.6.0 or later, where an unset `rbac.hooks`
