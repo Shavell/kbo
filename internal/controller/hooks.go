@@ -450,14 +450,29 @@ func (r *BackupReconciler) recordHook(backup *kbov1.Backup, h *kbov1.PodHooksSta
 	}
 	message := reason
 	if out.Output != "" {
-		message += "; output: " + out.Output
+		message += outputSeparator + out.Output
 	}
-	// Keep the reason and as much of the end of the output as fits.
-	if len(message) > maxHookMessage {
-		message = reason + "; output: " + tail(out.Output, maxHookMessage-len(reason)-len("; output: …"), true)
-	}
-	status.Phase, status.Message = kbov1.HookFailed, clipHook(message)
+	status.Phase, status.Message = kbov1.HookFailed, fitHookMessage("", message, maxHookMessage)
 	r.hookEvent(backup, h, stage, reason)
+}
+
+// outputSeparator joins the reason a hook failed and the end of its output.
+const outputSeparator = "; output: "
+
+// fitHookMessage returns prefix and a hook message in at most limit bytes.
+// When it is too long, the end of the output is shortened from its start:
+// what the reason says and the last lines of the output are what matters.
+func fitHookMessage(prefix, message string, limit int) string {
+	if len(prefix)+len(message) <= limit {
+		return prefix + message
+	}
+	reason, output, found := strings.Cut(message, outputSeparator)
+	head := prefix + reason
+	room := limit - len(head) - len(outputSeparator) - len("…")
+	if !found || room < 64 {
+		return clipTo(head, limit)
+	}
+	return head + outputSeparator + tail(output, room, true)
 }
 
 // hookEvent records a failed hook as a Warning Event of the Backup.
@@ -501,7 +516,7 @@ func (r *BackupReconciler) preHookGate(backup *kbov1.Backup, volumes *kbov1.Volu
 	pods := podsOf(volumes, item.Namespace, item.Name)
 	for _, h := range pods {
 		if pre := h.PreBackup; pre != nil && pre.Phase == kbov1.HookFailed && h.OnError != kbov1.HookOnErrorContinue {
-			return fmt.Sprintf("the pre-backup hook of pod %s failed (hook-on-error is Fail): %s", h.Pod, pre.Message), ""
+			return fitHookMessage(fmt.Sprintf("the pre-backup hook of pod %s failed (hook-on-error is Fail): ", h.Pod), pre.Message, maxStatusMessage), ""
 		}
 	}
 	for _, h := range pods {
