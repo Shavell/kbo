@@ -87,16 +87,17 @@ backups_of_schedule() { k get backups -l kbo.kubebench.io/schedule=inc -o jsonpa
 # run_schedule: lets the schedule start one backup, waits for it and prints
 # its name.
 run_schedule() {
-  local before after name deadline
-  before="$(backups_of_schedule | wc -l)"
+  local before name deadline
+  # By name, not by count: the retention may delete older backups while
+  # the new one runs, so the number of backups need not grow.
+  before="$(backups_of_schedule)"
   k patch backupschedule inc --type merge -p '{"spec":{"suspend":false}}' >/dev/null
   deadline=$((SECONDS + 150))
-  until after="$(backups_of_schedule)" && (($(wc -l <<<"$after") > before)) && [[ -n "$after" ]]; do
+  until name="$(comm -13 <(echo "$before") <(backups_of_schedule) | tail -1)" && [[ -n "$name" ]]; do
     ((SECONDS < deadline)) || fail "the schedule started no backup"
     sleep 2
   done
   k patch backupschedule inc --type merge -p '{"spec":{"suspend":true}}' >/dev/null
-  name="$(tail -1 <<<"$after")"
   finished backup "$name" >&2
   echo "$name"
 }
