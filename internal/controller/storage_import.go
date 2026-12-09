@@ -114,6 +114,8 @@ func (r *StorageReconciler) createImported(ctx context.Context, storage *kbov1.B
 	}
 	backup.Status = index.Backup.Status
 	backup.Status.ObservedGeneration = backup.Generation
+	// The index keeps the messages whole; the object holds what fits.
+	fitStatus(&backup.Status)
 	if err := r.Status().Update(ctx, backup); err != nil {
 		// Without its status the object would look like a new run and
 		// start one under the name of an existing backup: take it back.

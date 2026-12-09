@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
+	"github.com/Shavell/kbo/internal/layout"
 )
 
 // etcdObjectLimit is the size of the largest object etcd stores by
@@ -197,5 +198,35 @@ func TestRunWithMoreVolumesThanTheStatusHoldsFails(t *testing.T) {
 	if backup.Status.Phase != kbov1.BackupFailed || !strings.Contains(backup.Status.Message, "6000 volumes") {
 		t.Errorf("the Backup is %q with %q, want Failed with a message that names its 6000 volumes",
 			backup.Status.Phase, backup.Status.Message)
+	}
+}
+
+// The index of a large backup keeps its messages whole: importing it
+// stores the status with them cut, instead of an update the API server
+// refuses on every scan.
+func TestImportOfALargeBackupFits(t *testing.T) {
+	ctx := context.Background()
+	scheme := hookScheme(t)
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&kbov1.Backup{}, &kbov1.BackupStorage{}).WithInterceptorFuncs(sizeLimited).Build()
+	r := &StorageReconciler{Client: c, Scheme: scheme, Config: &Config{Namespace: "kbo-system"}}
+	index := &layout.Index{FormatVersion: 1, Backup: kbov1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Name: "big"},
+		Spec:       kbov1.BackupSpec{StorageRef: kbov1.StorageReference{Name: "old"}},
+		Status:     kbov1.BackupStatus{Phase: kbov1.BackupPartiallyFailed, Volumes: &kbov1.VolumesBackupStatus{}},
+	}}
+	for i := range 1500 {
+		index.Backup.Status.Volumes.Items = append(index.Backup.Status.Volumes.Items, longItem(i, 1024))
+	}
+	storage := &kbov1.BackupStorage{ObjectMeta: metav1.ObjectMeta{Name: "s3"}}
+	if err := r.createImported(ctx, storage, index); err != nil {
+		t.Fatal(err)
+	}
+	var got kbov1.Backup
+	if err := c.Get(ctx, client.ObjectKey{Name: "big"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != kbov1.BackupPartiallyFailed || len(got.Status.Volumes.Items) != 1500 {
+		t.Errorf("imported status: phase %q, %d items", got.Status.Phase, len(got.Status.Volumes.Items))
 	}
 }
