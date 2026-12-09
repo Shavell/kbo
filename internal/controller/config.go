@@ -20,11 +20,14 @@ import (
 
 // Roles of the pods kbo creates: the value of the component label.
 const (
-	RoleGateway          = "gateway"
-	RoleEtcd             = "etcd"
-	RoleManifests        = "manifests"
-	RoleVolumeBackup     = "volume-backup"
-	RoleVolumeRestore    = "volume-restore"
+	RoleGateway       = "gateway"
+	RoleEtcd          = "etcd"
+	RoleManifests     = "manifests"
+	RoleVolumeBackup  = "volume-backup"
+	RoleVolumeRestore = "volume-restore"
+	// RoleVolumeSnapshot labels the VolumeSnapshots and temporary claims
+	// of volumes read from a snapshot.
+	RoleVolumeSnapshot   = "volume-snapshot"
 	RoleManifestsRestore = "manifests-restore"
 )
 
@@ -45,6 +48,7 @@ const (
 	EnvNamespace    = "KBO_NAMESPACE"
 	EnvClaim        = "KBO_CLAIM"
 	EnvRunAs        = "KBO_RUN_AS"
+	EnvVolumeMethod = "KBO_VOLUME_METHOD"
 	EnvOverwrite    = "KBO_OVERWRITE"
 	EnvDistribution = "KBO_DISTRIBUTION"
 

@@ -56,6 +56,9 @@ type BackupReconciler struct {
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=pods;persistentvolumeclaims;persistentvolumes;namespaces;nodes;events,verbs=get;list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=create;delete
+// +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshots,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshotclasses,verbs=get;list
 
 // Reconcile moves one Backup forward.
 func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -274,6 +277,11 @@ func partsFinished(status *kbov1.BackupStatus) bool {
 // The index is written before the status says the run is over: when the
 // write fails the run stays in progress and finish is tried again.
 func (r *BackupReconciler) finish(ctx context.Context, backup *kbov1.Backup) error {
+	if usesSnapshots(&backup.Status) {
+		if err := r.removeSnapshots(ctx, backup); err != nil {
+			return err
+		}
+	}
 	final := backup.Status.DeepCopy()
 	now := metav1.NewTime(r.Config.now())
 	var parts []kbov1.ComponentPhase
@@ -417,6 +425,10 @@ func removeSucceededJobs(ctx context.Context, c client.Client, label, owner stri
 func (r *BackupReconciler) finalize(ctx context.Context, backup *kbov1.Backup) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(backup, kbov1.Finalizer) {
 		return ctrl.Result{}, nil
+	}
+	// A run deleted while it reads snapshots leaves none behind.
+	if err := r.removeSnapshots(ctx, backup); err != nil {
+		return ctrl.Result{}, err
 	}
 	wait, err := r.deleteData(ctx, backup)
 	if err != nil {

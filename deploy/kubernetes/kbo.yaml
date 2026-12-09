@@ -2706,6 +2706,18 @@ rules:
   - apiGroups: [""]
     resources: [pods, persistentvolumeclaims, namespaces, nodes, events]
     verbs: [get, list, watch]
+  # Volumes read from a CSI snapshot: the VolumeSnapshot of a claim and the
+  # temporary claim restored from it, next to the claim, deleted after the
+  # copy. Without the snapshot API in the cluster these rules are unused.
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [create, delete]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshots]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshotclasses]
+    verbs: [get, list]
   # The PersistentVolume that mounts an NFS storage into its gateway.
   - apiGroups: [""]
     resources: [persistentvolumes]
