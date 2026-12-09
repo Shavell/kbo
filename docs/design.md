@@ -716,7 +716,18 @@ cached.
    completed, else 1. Before the index,
    the VolumeSnapshots and temporary claims of the run that still exist
    are deleted (§5.4). `Failed` (no part completed) removes what was
-   stored.
+   stored; when the storage cannot be reached then, the finished run
+   removes it once the storage is ready again, and `status.path` is
+   cleared when nothing is left. An index that cannot be written is
+   tried again every few seconds until the run's timeout, then the run
+   is `Failed`.
+   While the storage cannot be reached during a run (the index of the
+   run cannot be looked for, see below), nothing new starts: no Job and
+   no pre-backup hook; the Jobs that run are still read and the
+   post-backup hooks they owe still run. At the timeout the run is
+   `Failed`. The manager never resumes a run blind: when the index of the
+   run is already in the storage (a datastore restored from a snapshot
+   taken during the run), the run takes the status of that index.
 5. `ttl` expired: the Backup object is deleted.
 6. Deletion (finalizer): the run's VolumeSnapshots and temporary claims
    are deleted; then, with `deletionPolicy: Delete`, the directory of

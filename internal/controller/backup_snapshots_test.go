@@ -136,7 +136,7 @@ func snapshotClass(name, driver string, isDefault bool) *unstructured.Unstructur
 // step runs one pass over the volumes, like a reconcile does.
 func (e *snapshotEnv) step(timedOut bool) *kbov1.VolumeBackupStatus {
 	e.t.Helper()
-	if err := e.r.stepVolumes(context.Background(), e.backup, e.access, e.expires, timedOut); err != nil {
+	if err := e.r.stepVolumes(context.Background(), e.backup, e.access, e.expires, timedOut, false); err != nil {
 		e.t.Fatal(err)
 	}
 	return &e.backup.Status.Volumes.Items[0]

@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -160,39 +161,57 @@ func (r *BackupReconciler) run(ctx context.Context, backup *kbov1.Backup) (ctrl.
 		}
 	}
 
-	adopted, err := r.adoptIndex(ctx, backup)
-	switch {
-	case adopted:
+	timedOut := now.After(status.StartTime.Add(timeout))
+	// While the storage cannot be asked whether the run finished long ago
+	// (see adoptIndex), nothing new starts; the Jobs that run are still
+	// read and the post-backup hooks they owe still run, so that no
+	// workload stays quiesced while the storage is down. The run is looked
+	// at again soon, not after an ever longer backoff, so that it ends at
+	// its timeout.
+	adopted, unreachable := r.adoptIndex(ctx, backup)
+	if adopted {
 		return ctrl.Result{}, nil
-	case err != nil && now.After(status.StartTime.Add(timeout)):
-		r.fail(backup, "the storage could not be reached before the run's timeout: "+err.Error())
-		return ctrl.Result{}, nil
-	case err != nil:
-		return ctrl.Result{}, err
 	}
 	access, err := r.Config.loadAccess(ctx, r.Client, backup.Spec.StorageRef.Name)
 	if err != nil {
-		if now.After(status.StartTime.Add(timeout)) {
+		if timedOut {
 			r.fail(backup, "the storage went away during the run: "+err.Error())
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
 	}
-	timedOut := now.After(status.StartTime.Add(timeout))
 	expires := status.StartTime.Add(timeout + tokenMargin)
-	if err := r.stepEtcd(ctx, backup, access, expires, timedOut); err != nil {
+	hold := unreachable != nil
+	if err := r.stepEtcd(ctx, backup, access, expires, timedOut, hold); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.stepManifests(ctx, backup, access, expires, timedOut); err != nil {
+	if err := r.stepManifests(ctx, backup, access, expires, timedOut, hold); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.stepVolumes(ctx, backup, access, expires, timedOut); err != nil {
+	if err := r.stepVolumes(ctx, backup, access, expires, timedOut, hold); err != nil {
 		return ctrl.Result{}, err
 	}
-	if !partsFinished(status) {
+	switch {
+	case hold && timedOut:
+		r.fail(backup, "the storage could not be reached before the run's timeout: "+unreachable.Error())
+		return ctrl.Result{}, nil
+	case hold:
+		logf.FromContext(ctx).Info("the storage cannot be reached; the run waits", "error", unreachable.Error())
+		return ctrl.Result{RequeueAfter: runRequeue}, nil
+	case !partsFinished(status):
 		return ctrl.Result{RequeueAfter: runRequeue}, nil
 	}
-	return ctrl.Result{}, r.finish(ctx, backup)
+	if err := r.finish(ctx, backup); err != nil {
+		// The index cannot be written (the storage went away or is full):
+		// try again until the run's timeout, then give up.
+		if timedOut {
+			r.fail(backup, "the index could not be written before the run's timeout: "+err.Error())
+			return ctrl.Result{}, nil
+		}
+		logf.FromContext(ctx).Info("finishing the run failed; it is tried again", "error", err.Error())
+		return ctrl.Result{RequeueAfter: runRequeue}, nil
+	}
+	return ctrl.Result{}, nil
 }
 
 // storageState says whether the storage of a new run can be used: wait is
@@ -373,7 +392,11 @@ func (r *BackupReconciler) finish(ctx context.Context, backup *kbov1.Backup) err
 		case err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, layout.ErrInvalidIndex):
 			return fmt.Errorf("look for a finished index: %w", err)
 		}
-		_, _ = gw.DeletePrefix(ctx, layout.BackupPrefix(backup.Name)) // best effort
+		// Best effort: when it fails, the finished run tries again
+		// (removeFailedRun).
+		if _, err := gw.DeletePrefix(ctx, layout.BackupPrefix(backup.Name)); err == nil {
+			final.Path = ""
+		}
 	} else {
 		index := layout.Index{FormatVersion: int(final.FormatVersion), Backup: kbov1.Backup{
 			TypeMeta: metav1.TypeMeta{APIVersion: kbov1.GroupVersion.String(), Kind: "Backup"},
@@ -430,6 +453,9 @@ func (r *BackupReconciler) afterFinish(ctx context.Context, backup *kbov1.Backup
 	if err := r.removeSucceededJobs(ctx, kbov1.LabelBackup, backup.Name); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := r.removeFailedRun(ctx, backup); err != nil {
+		return ctrl.Result{}, err
+	}
 	expires := backup.Status.ExpiresAt
 	if expires == nil {
 		return ctrl.Result{}, nil
@@ -439,6 +465,44 @@ func (r *BackupReconciler) afterFinish(ctx context.Context, backup *kbov1.Backup
 	}
 	r.Recorder.Eventf(backup, nil, corev1.EventTypeNormal, "Expired", "Delete", "The backup's TTL of %s has passed", backup.Spec.TTL.Duration)
 	return ctrl.Result{}, client.IgnoreNotFound(r.Delete(ctx, backup))
+}
+
+// removeFailedRun removes what a Failed run stored before it failed, when
+// that could not be done as it ended (the storage could not be reached),
+// and then clears status.path: the run owns no directory any more. A
+// directory that holds a finished index of this very run is not removed:
+// the run took the status of that index instead (see adoptIndex). While the
+// storage is not ready nothing happens; it wakes the Backup when it is.
+func (r *BackupReconciler) removeFailedRun(ctx context.Context, backup *kbov1.Backup) error {
+	if backup.Status.Phase != kbov1.BackupFailed || backup.Status.Path == "" {
+		return nil
+	}
+	var storage kbov1.BackupStorage
+	if err := r.Get(ctx, types.NamespacedName{Name: backup.Spec.StorageRef.Name}, &storage); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !storage.DeletionTimestamp.IsZero() || storage.Spec.ReadOnly || storage.Status.Phase != kbov1.BackupStorageReady {
+		return nil
+	}
+	gw, err := r.open(ctx, storage.Name)
+	if err != nil {
+		return err
+	}
+	defer gw.Close()
+	index, err := layout.ReadIndex(ctx, gw, backup.Name)
+	switch {
+	case err == nil && index.Backup.UID == backup.UID && index.Backup.Status.Phase.Finished():
+		backup.Status = index.Backup.Status
+		backup.Status.ObservedGeneration = backup.Generation
+		return r.Status().Update(ctx, backup)
+	case err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, layout.ErrInvalidIndex):
+		return fmt.Errorf("look for a finished index: %w", err)
+	}
+	if _, err := gw.DeletePrefix(ctx, layout.BackupPrefix(backup.Name)); err != nil {
+		return fmt.Errorf("remove what the failed run stored: %w", err)
+	}
+	backup.Status.Path = ""
+	return r.Status().Update(ctx, backup)
 }
 
 // removeSucceededJobs deletes the Jobs of a finished run that succeeded.
@@ -622,7 +686,8 @@ func (r *BackupReconciler) waitingBackups(ctx context.Context, obj client.Object
 	var requests []reconcile.Request
 	for i := range backups.Items {
 		b := &backups.Items[i]
-		waits := b.Status.Phase == "" || b.Status.Phase == kbov1.BackupPending || b.Status.Phase == kbov1.BackupDeleting
+		waits := b.Status.Phase == "" || b.Status.Phase == kbov1.BackupPending || b.Status.Phase == kbov1.BackupDeleting ||
+			(b.Status.Phase == kbov1.BackupFailed && b.Status.Path != "")
 		if b.Spec.StorageRef.Name == obj.GetName() && waits {
 			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: b.Name}})
 		}

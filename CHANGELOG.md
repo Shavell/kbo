@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A storage that could not be reached during a backup held back the
+  post-backup hooks of copies that had already ended, so a workload stayed
+  quiesced for as long as the storage was down, and the run was retried
+  with a backoff of up to 16 minutes, far past its timeout. The run now
+  reads its Jobs and runs the hooks they owe, starts nothing new, is
+  looked at every 10 seconds and fails at its timeout.
+- An index that could not be written (a full NFS export, a storage gone
+  after the last copy) kept the backup `InProgress` for good; the run now
+  fails at its timeout.
+- A failed backup whose storage could not be reached when it failed kept
+  the chunks it had stored until the Backup was deleted; they are now
+  removed when the storage is ready again.
 - S3: a multipart upload that a killed gateway, or a server that was
   down when the upload failed, left pending no longer stays in the
   bucket for good: deleting a backup or writing a part again aborts the

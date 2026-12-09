@@ -78,8 +78,9 @@ func backupLabels(backup *kbov1.Backup) map[string]string {
 	return map[string]string{kbov1.LabelBackup: backup.Name, kbov1.LabelStorage: backup.Spec.StorageRef.Name}
 }
 
-// stepEtcd starts the datastore agent or reads its result.
-func (r *BackupReconciler) stepEtcd(ctx context.Context, backup *kbov1.Backup, access *storageAccess, expires time.Time, timedOut bool) error {
+// stepEtcd starts the datastore agent or reads its result. With hold it
+// starts nothing and only reads.
+func (r *BackupReconciler) stepEtcd(ctx context.Context, backup *kbov1.Backup, access *storageAccess, expires time.Time, timedOut, hold bool) error {
 	part := backup.Status.Etcd
 	if part == nil || part.Phase.Finished() {
 		return nil
@@ -91,6 +92,9 @@ func (r *BackupReconciler) stepEtcd(ctx context.Context, backup *kbov1.Backup, a
 		if timedOut {
 			part.Phase, part.Message = kbov1.ComponentFailed, timedOutMessage
 			return nil
+		}
+		if hold {
+			return nil // the storage cannot be reached: start nothing now
 		}
 		plan, err := planDatastore(ctx, r.Reader, &backup.Spec.Etcd)
 		if err != nil {
@@ -166,8 +170,9 @@ func (r *BackupReconciler) stepEtcd(ctx context.Context, backup *kbov1.Backup, a
 	return nil
 }
 
-// stepManifests starts the manifest agent or reads its result.
-func (r *BackupReconciler) stepManifests(ctx context.Context, backup *kbov1.Backup, access *storageAccess, expires time.Time, timedOut bool) error {
+// stepManifests starts the manifest agent or reads its result. With hold
+// it starts nothing and only reads.
+func (r *BackupReconciler) stepManifests(ctx context.Context, backup *kbov1.Backup, access *storageAccess, expires time.Time, timedOut, hold bool) error {
 	part := backup.Status.Manifests
 	if part == nil || part.Phase.Finished() {
 		return nil
@@ -179,6 +184,9 @@ func (r *BackupReconciler) stepManifests(ctx context.Context, backup *kbov1.Back
 		if timedOut {
 			part.Phase, part.Message = kbov1.ComponentFailed, timedOutMessage
 			return nil
+		}
+		if hold {
+			return nil // the storage cannot be reached: start nothing now
 		}
 		prefix := layout.ManifestsPrefix(backup.Name)
 		token, err := access.token(gateway.AccessAdmin, prefix, "backup/"+backup.Name+"/manifests", expires)

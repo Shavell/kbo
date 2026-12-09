@@ -128,7 +128,9 @@ func countVolumes(v *kbov1.VolumesBackupStatus) {
 // post-backup hooks of a pod run once each of its claims is captured: read
 // to the end, or, for a claim read from a snapshot, once the snapshot is
 // ready to use and the Job that reads the claim restored from it exists.
-func (r *BackupReconciler) stepVolumes(ctx context.Context, backup *kbov1.Backup, access *storageAccess, expires time.Time, timedOut bool) error {
+// With hold no further copy starts: the copies that run are read, and the
+// post-backup hooks they owe still run.
+func (r *BackupReconciler) stepVolumes(ctx context.Context, backup *kbov1.Backup, access *storageAccess, expires time.Time, timedOut, hold bool) error {
 	volumes := backup.Status.Volumes
 	if volumes == nil || volumes.Phase.Finished() {
 		return nil
@@ -212,6 +214,9 @@ func (r *BackupReconciler) stepVolumes(ctx context.Context, backup *kbov1.Backup
 		if timedOut {
 			item.Phase, item.Message = kbov1.ComponentFailed, timedOutMessage
 			continue
+		}
+		if hold {
+			continue // the storage cannot be reached: no hook, no copy starts now
 		}
 		if running >= parallelism {
 			break
