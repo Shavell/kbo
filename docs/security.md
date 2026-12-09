@@ -57,7 +57,7 @@ a **Restore** can apply any object of a backup with the restore agent's
 | etcd agent | operator | none | a token for its directory | user 0, every capability dropped, read-only `hostPath` on a control-plane node, host network for a local etcd; `privileged` level |
 | manifests agent | operator | `get` and `list` on every resource, Secrets included | a token for its directory | non-root, `restricted` |
 | manifests-restore agent | operator | `cluster-admin` (chart value `rbac.restore`) | a read token for the manifests, a write-only token for its report | non-root, `restricted` |
-| volume agents | the claim's | none | a token for one volume's directory | see below |
+| volume agents | the claim's | none | a token for one volume's directory; an incremental copy also a read token for its parent's copy of the same claim, and its restore a read token for each copy of its chain | see below |
 | MCP server (chart, `mcp.enabled`) | operator | read kbo's kinds (with `mcp.allowWrite` also create and delete Backups and Restores, patch BackupSchedules); `get` on the Secret `kbo-read-access` with `mcp.storageContents` | read tokens it signs with a reader key, for one part of one backup, valid 10 minutes | non-root, `restricted` |
 
 Every pod kbo creates has `allowPrivilegeEscalation: false`, every

@@ -63,13 +63,14 @@ are read from it.
 | `internal/agent` | The result an agent writes to its termination message |
 | `internal/agent/etcd` | The etcd snapshot stream and the SQLite copy |
 | `internal/agent/manifests` | Discovery, paged listing, the archive of cleaned objects and its index |
-| `internal/agent/volume` | The PAX archive of a volume and its confined extraction |
+| `internal/agent/volume` | The PAX archive of a volume with its file index, incremental copies against a parent's index, and the confined extraction |
+| `internal/incremental` | Chains of incremental volume copies: finding and checking them, and writing the tree of the newest copy as one tar archive |
 | `internal/agent/restore` | The restore plan, object order, namespace mapping, apply and the report |
 | `internal/clean` | Cleaning of exported objects (general and per kind) |
 | `internal/filter` | Namespace and resource-type filters |
 | `internal/retention` | Which backups of a schedule are kept |
 | `internal/artifact` | Writing and reading an artifact: SHA-256, zstd, chunks, descriptor |
-| `internal/layout` | The storage format: paths, index, descriptor, report, format version |
+| `internal/layout` | The storage format: paths, index, descriptor, report, file index and deletion list, format versions |
 | `internal/store` | The `Store` interface and key rules; `fs` (a directory, confined with `os.Root`), `s3` (S3 API) and `storetest` (the conformance tests) |
 | `internal/version` | Build metadata stamped by the linker |
 
@@ -123,19 +124,26 @@ Pending ─► plan ─► InProgress ─► etcd Job ┐
    the same name in the storage, fails the backup: nothing is
    overwritten.
 2. Plan: resolve the datastore (k3s, RKE2, kubeadm or external; a node
-   and its mounts) and select the claims; record the plan in the status.
+   and its mounts) and select the claims; with
+   `spec.volumes.incremental.mode: Auto` choose for each claim the earlier
+   copy its copy is based on (the newest restorable one of the same claim,
+   storage and schedule, unless its chain reached `fullEvery`); record the
+   plan in the status.
 3. Run the etcd and manifests Jobs at once and the volume Jobs
    `parallelism` at a time. A CSI claim is first snapshotted: the volume
    Job reads a temporary claim restored from the VolumeSnapshot, and both
-   are deleted when it is done (`spec.volumes.snapshot`). Each Job has
-   `backoffLimit: 1`, a deadline from the backup's `timeout` and a TTL of
-   one day.
+   are deleted when it is done (`spec.volumes.snapshot`). The Job of an
+   incremental copy also gets a read token for its parent's copy, whose
+   file index it compares with. Each Job has `backoffLimit: 1`, a deadline
+   from the backup's `timeout` and a TTL of one day.
 4. When every part is final, write the index through the gateway, set the
    phase, sizes, `expiresAt` and conditions, emit an Event and delete the
    Jobs that succeeded. A backup in which no part completed removes what
    was stored.
 5. When `ttl` has passed, delete the Backup object; its finalizer deletes
-   the data (`deletionPolicy: Delete`).
+   the data (`deletionPolicy: Delete`), but not while the incremental
+   copies of another Backup depend on it: the deletion then waits in
+   `Deleting` until they are gone.
 
 ### BackupSchedule
 
@@ -143,8 +151,9 @@ At each scheduled time the controller creates a Backup
 `<schedule>-<yyyymmddhhmmss>` (UTC) from the template, labelled
 `kbo.kubebench.io/schedule`. A missed run starts once, unless
 `startingDeadlineSeconds` has passed; `Forbid` skips a run while a backup
-of the schedule is in progress. After every finished backup the retention
-deletes what no rule keeps.
+of the schedule is in progress. Every Backup gets the schedule's
+`fullEvery`. After every finished backup the retention deletes what no
+rule keeps and no kept backup depends on.
 
 ### Restore
 
@@ -160,7 +169,10 @@ The manifests-restore agent runs twice: `pre-volumes` creates what the
 volumes need, then the volume agents fill the claims, then `post-volumes`
 applies the rest, so that workloads start on restored data. Each stage
 writes a report to `restores/<restore>/report-<stage>.json` in the
-storage.
+storage. For an incremental volume copy the controller follows its
+parents through their descriptors in the storage and gives the volume
+agent a read token for each copy of the chain; the agent extracts the
+newest tree in one pass.
 
 ## Agents
 
@@ -202,7 +214,8 @@ the layout below is the same inside the encryption.
 
 ## Storage layout
 
-Format version 1, below the `prefix` of a BackupStorage:
+Format versions 1 and 2 (2 only for incremental volume copies and the
+index of a backup with one), below the `prefix` of a BackupStorage:
 
 ```
 backups/<backup>/kbo-backup.json                  index, written last
@@ -212,6 +225,8 @@ backups/<backup>/manifests/artifact.json
 backups/<backup>/manifests/manifests.tar.zst.00000
 backups/<backup>/volumes/<namespace>/<claim>/artifact.json
 backups/<backup>/volumes/<namespace>/<claim>/data.tar.zst.00000
+backups/<backup>/volumes/<namespace>/<claim>/files.jsonl.zst.00000      file index
+backups/<backup>/volumes/<namespace>/<claim>/deletions.jsonl.zst.00000  incremental copies
 restores/<restore>/report-<stage>.json
 kbo-probe/<random>                                written and removed by probes
 ```
@@ -221,7 +236,10 @@ An artifact is one zstd stream cut into chunk objects of at most 1 GiB
 and SHA-256 and the SHA-256 of the whole data, and is written after the
 last chunk. The index holds the Backup object as it was when the run
 finished; a backup exists for readers once its index exists. Readers
-refuse a higher format version and check every checksum.
+refuse a higher format version and check every checksum. A volume
+artifact also lists its file index (every entry of the tree, one JSON
+line each) and, for an incremental copy, its deletion list and parent;
+those streams are stored like the data.
 
 Without kbo, the chunks concatenated in name order are a plain zstd
 stream:

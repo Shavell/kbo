@@ -113,6 +113,9 @@ The spec cannot be changed after the Backup was created.
 | `spec.volumes.hooks.enabled` | `true` | Run the pre-backup and post-backup hooks that pods using the selected claims declare ([annotations](#annotations-and-labels), [deployment.md](deployment.md#application-hooks)) |
 | `spec.volumes.snapshot` | `IfAvailable` | How a claim is read. `IfAvailable`: from a CSI VolumeSnapshot of the claim where one can be taken, live elsewhere; `Always`: from a snapshot, and a claim that cannot be snapshotted fails; `Never`: live, next to the workload. See [Volume snapshots](deployment.md#volume-snapshots) |
 | `spec.volumes.snapshotClassName` | the driver's default | VolumeSnapshotClass of the snapshots; its driver must be the claim's. Unset picks, per claim, the class of the claim's CSI driver annotated `snapshot.storage.kubernetes.io/is-default-class: "true"`, else the first by name |
+| `spec.volumes.incremental.mode` | `Never` | `Never` copies every volume in full. `Auto` stores only what changed since the newest earlier copy of the same claim in the same storage (same schedule, same claim UID and PersistentVolume); see [Incremental volume copies](deployment.md#incremental-volume-copies) |
+| `spec.volumes.incremental.changeDetection` | `Metadata` | `Metadata`: a file whose size, times, mode, owner, extended attributes and inode match is unchanged; one whose change time or inode differs is compared by checksum. `Content`: every file is compared by checksum (reads the whole volume) |
+| `spec.volumes.incremental.fullEvery` | `7` | A volume is copied in full when its newest copy is the `fullEvery - 1`th incremental one, so a restore reads at most `fullEvery` copies, 1 to 100. A schedule sets it from its `spec.fullEvery` |
 
 A resource type that is never exported by default (events, nodes, leases
 and the others in [backup-contents.md](backup-contents.md#never-exported))
@@ -126,7 +129,10 @@ Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 `kubernetesVersion`, `distribution`), `etcd`, `manifests` and `volumes`
 with the phase (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 `Failed`, `Skipped`), counters and sizes of each part and each claim (with
-`method`, `Snapshot` or `Live`, once its copy started),
+`method`, `Snapshot` or `Live`, once its copy started; `claimUID` and
+`volumeName`; `type`, `Full` or `Incremental`; for an incremental copy its
+`parent` Backup, its `depth` in the chain and `bytesSaved`, the file
+contents not stored again),
 `volumes.hooks` with the hooks of every pod that uses a selected claim
 (`namespace`, `pod`, `uid`, `container`, `claims`, `timeout`, `onError`,
 and `preBackup` and `postBackup` with `phase` — `Pending`, `Running`,
@@ -169,11 +175,14 @@ spec:
 | `spec.retention.keepWeekly` | unset | The same per ISO week |
 | `spec.retention.keepMonthly` | unset | The same per month |
 | `spec.retention.keepFailed` | `3` | Keep the newest N failed or partially failed backups; `0` keeps none |
+| `spec.fullEvery` | `7` | Longest chain of incremental volume copies (template `volumes.incremental.mode: Auto`): a volume is copied in full at least every `fullEvery` backups that copy it. Written into every Backup as `spec.volumes.incremental.fullEvery` |
 
 A completed backup is kept when any keep rule keeps it. With no keep rule
 set, every completed backup is kept. Failed and partially failed backups
-never count for the keep rules. Pruning deletes the Backup objects, and
-with `deletionPolicy: Delete` their data.
+never count for the keep rules. A backup that a kept or running backup's
+incremental volume copy depends on (its `parent`, and that one's) is kept
+too, so `keepLast: N` holds up to `N + fullEvery - 1` backups. Pruning
+deletes the Backup objects, and with `deletionPolicy: Delete` their data.
 
 Status: `lastScheduleTime`, `nextScheduleTime`, `lastBackup`,
 `lastBackupPhase`, `lastSuccessfulTime`, `active`, `backups` and the
@@ -349,7 +358,11 @@ cluster.
 `download <backup> <part>` takes `etcd`, `manifests` or
 `volume/<namespace>/<claim>` and writes the verified, decompressed data:
 the snapshot file or a tar archive. The file appears under its name only
-after every checksum held.
+after every checksum held. A volume is always the whole tree: for an
+incremental copy the command finds its chain in the storage and merges
+it; when a copy of the chain is missing it fails and names the chain and
+the missing backup. `verify` checks the file indexes and deletion lists
+too, and for an incremental copy reads the whole chain.
 
 ```bash
 export AWS_ACCESS_KEY_ID='your-access-key-id' AWS_SECRET_ACCESS_KEY='your-secret-access-key'

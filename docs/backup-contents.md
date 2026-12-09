@@ -13,7 +13,9 @@ contract ([design.md](design.md) §5.2 to §5.4) and of
 backups/<backup>/kbo-backup.json                     index: the Backup object at the end of the run
 backups/<backup>/etcd/snapshot.db.zst.*              etcd snapshot (state.db.zst.* for SQLite)
 backups/<backup>/manifests/manifests.tar.zst.*       tar of YAML files and index.json
-backups/<backup>/volumes/<namespace>/<claim>/data.tar.zst.*   one tar per claim
+backups/<backup>/volumes/<namespace>/<claim>/data.tar.zst.*        one tar per claim
+backups/<backup>/volumes/<namespace>/<claim>/files.jsonl.zst.*      file index of the claim's tree
+backups/<backup>/volumes/<namespace>/<claim>/deletions.jsonl.zst.*  incremental copies: what is gone
 ```
 
 Each part has an `artifact.json` with the size and SHA-256 of every chunk
@@ -174,6 +176,32 @@ should write a dump into the volume first, or stop writing while their
 volume is copied or snapshotted; a pre-backup and a post-backup hook in
 the pod's annotations do that from the backup itself
 ([deployment.md](deployment.md#application-hooks)).
+
+### Incremental copies
+
+With `spec.volumes.incremental.mode: Auto` a copy can be incremental
+(`type: Incremental` in the status item, `volume.incremental` in the
+descriptor): its archive holds only the entries that are new or changed
+since its parent copy, each complete, and its deletion list the paths that
+are gone or changed their type. The tree it stands for is its parent's
+tree without the deleted paths, with the archive extracted over it; the
+parent may be incremental itself, down to a full copy. Every copy, full or
+incremental, has a file index (`files.jsonl.zst`): one JSON line per entry
+of the whole tree with its type, mode, owner, size, times, link target,
+SHA-256 of a file's contents and the layer of the chain that holds it. A
+restore and `kbo storage download` use the index to take each entry from
+the right copy; by hand, apply the chain from the full copy on: for each
+incremental copy remove the paths of its deletion list, then extract its
+archive.
+
+What is stored again: a new file, a changed file (contents, size,
+modification time, mode, owner or extended attributes; a file whose change
+time or inode differs is compared by checksum first), a renamed file under
+its new name, a directory whose own attributes changed, a symbolic link
+with a new target and every name of a file with several names whose
+contents changed. What is not: everything else; the index records it with
+the layer that holds it. Descriptors and indexes of incremental copies
+have storage format 2, which kbo versions before it refuse.
 
 ## What else could be backed up
 

@@ -23,8 +23,8 @@ Goals, in priority order:
 
 Out of scope for v0.1 (see [ROADMAP.md](../ROADMAP.md)): block
 volumes, restoring etcd from inside the cluster, incremental backups.
-Volume snapshots through CSI and hooks in workload pods were added later
-(§5.4).
+Volume snapshots through CSI, hooks in workload pods and incremental
+volume copies (storage format 2) were added later (§3, §5.4, §6).
 
 ---
 
@@ -95,7 +95,7 @@ Rules that are not in the schema:
 
 ## 3. Storage format
 
-Package `internal/layout`; format version 1. Below the prefix of a
+Package `internal/layout`; format versions 1 and 2. Below the prefix of a
 BackupStorage:
 
 ```
@@ -106,9 +106,21 @@ backups/<backup>/manifests/artifact.json
 backups/<backup>/manifests/manifests.tar.zst.00000
 backups/<backup>/volumes/<namespace>/<claim>/artifact.json
 backups/<backup>/volumes/<namespace>/<claim>/data.tar.zst.00000
+backups/<backup>/volumes/<namespace>/<claim>/files.jsonl.zst.00000      file index
+backups/<backup>/volumes/<namespace>/<claim>/deletions.jsonl.zst.00000  incremental copies
 restores/<restore>/report-<stage>.json
 kbo-probe/<random>                                written and removed by probes
 ```
+
+- **Versions**: every document carries `formatVersion`, the version a
+  reader must know to read it. kbo reads 1 and 2 and refuses anything
+  higher. Writers use 1 for everything older readers understand and 2
+  only for the descriptor of an incremental volume copy and the index of
+  a backup that has one: a reader that knows only version 1 would take
+  such an archive for the whole volume. A kbo older than storage format 2
+  therefore refuses those backups (`uses storage format 2`) and still
+  reads every other one, including full volume copies with a file index
+  (it ignores the fields it does not know).
 
 - **Keys** (`store.ValidateKey`): segments of `[A-Za-z0-9._-]`, at most 200
   bytes each and 900 in total, never empty, `.` or `..`, never starting
@@ -124,12 +136,52 @@ kbo-probe/<random>                                written and removed by probes
 - **Index** (`layout.Index`): the Backup object (metadata, spec, status)
   as it was when the run finished. It is written last and is the commit
   marker: a backup exists for readers when its index exists.
+- **Side streams** (`layout.Stream`): a volume artifact also holds its
+  file index and, when incremental, its deletion list, stored like the
+  data (zstd, chunks, SHA-256 per chunk and of the whole stream) next to
+  it and listed in the descriptor (`volume.files`,
+  `volume.incremental.deletions`). They are written while the volume is
+  read and finished before the descriptor, which stays the commit marker.
+- **File index** (`files.jsonl.zst`, `layout.FileEntry`): one JSON line
+  per entry of the tree as it was read, also for an incremental copy, in
+  the order of the archive (`layout.ComparePaths`: a directory before what
+  it holds, the names of a directory in byte order), the root `.` first:
+  `path`, `type` (`dir`, `file`, `symlink`, `hardlink`, `fifo`), `size`,
+  `mode` (07777 bits), `uid`, `gid`, `mtime` and `ctime` (nanoseconds),
+  `inode`, `nlink`, `link` (target of a symbolic link, first name of a
+  hard link), `sha256` of a regular file's contents, `xattrs` (SHA-256 of
+  the archived extended attributes), `layer` (the depth of the copy whose
+  archive holds the entry: 0 for the full copy). A path or link that is
+  not valid UTF-8 is stored base64-encoded as `pathBytes` / `linkBytes`.
+  Readers refuse an index whose lines are not clean, ordered and
+  consistent (`layout.ErrInvalidFileIndex`; fuzz-tested).
+- **Incremental copy** (descriptor version 2, `volume.incremental`): its
+  archive holds only the entries that are new or changed since its
+  parent copy, each in full (a changed file is stored whole); its
+  deletion list (`deletions.jsonl.zst`, `layout.Deletion`: `path`,
+  `type`) the paths of the parent's tree that are gone or changed their
+  type, in the same order. The descriptor names the parent backup, the
+  SHA-256 of the parent's archive and of its file index (a parent that
+  was replaced does not match), the copy's `depth` (1 for the first
+  incremental copy after a full one), the change detection used and how
+  many entries and content bytes were left to the parents. The parent of
+  a copy of `<namespace>/<claim>` in backup `B` is the copy of the same
+  claim in backup `incremental.parent`; the chain ends at a full copy.
 - **Reading** verifies the format version (a higher one is refused), the
   size and SHA-256 of every chunk and of the whole data
   (`artifact.ErrCorrupt`).
 
 Restoring by hand: `cat data.tar.zst.* | zstd -d | tar -x` (the chunk
-names sort in order); the checksums are in `artifact.json`.
+names sort in order); the checksums are in `artifact.json`. An incremental
+copy is restored by hand from its chain, full copy first: extract the full
+copy, then for each incremental copy in turn remove the paths of its
+deletion list (`zstd -dc deletions.jsonl.zst.* | jq -r .path`, `rm -rf`
+each) and extract its archive over the tree (the times of directories
+may then differ from the backup). kbo itself (restore, `kbo
+storage download`) does it in one pass (package `internal/incremental`):
+it reads the newest copy's file index and takes every entry from the
+archive of the layer the index names, so that each file is written once,
+and reads every archive of the chain to its end to verify every checksum.
 
 ## 4. Storage gateway
 
@@ -156,8 +208,12 @@ Package `internal/gateway`; the package comment lists the protocol.
 - **Tokens** (`gateway.Claims`): `access` (`r` read, `w` write only, `a`
   everything including delete), `prefix`, `expires`, `subject`; signed with
   HMAC-SHA256. The manager signs them; the gateway only verifies.
-  - a backup agent gets `a` for its artifact directory;
-  - a restore agent gets `r` for the artifact it reads, and the
+  - a backup agent gets `a` for its artifact directory; the agent of an
+    incremental volume copy also `r` for the parent's copy of the claim
+    (`backups/<parent>/volumes/<namespace>/<claim>`), whose file index it
+    compares with;
+  - a restore agent gets `r` for the artifact it reads (the volume restore
+    of an incremental copy one `r` token per copy of its chain), and the
     manifests-restore agent a second token `w` for `restores/<restore>`;
   - the manager uses `a` without a prefix, valid for minutes.
 - **Reader key**: the gateway Secret also holds `reader-token-key`, a
@@ -485,6 +541,55 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
   are not entered. The top-level directory `lost+found` is left out.
   Warnings do not fail the volume; the first 100 are kept in the
   descriptor and the count in the status.
+- **Incremental copies** (`spec.volumes.incremental`): every copy, full
+  or incremental, writes its file index (§3). With `mode: Auto` the
+  manager plans, per claim, a parent when the run starts (status item
+  `type`, `parent`, `depth`): the newest Backup that is restorable
+  (`Completed` or `PartiallyFailed`, not being deleted), in the same
+  storage, of the same schedule (label `kbo.kubebench.io/schedule`; a
+  Backup of no schedule only on Backups of none), not imported, whose
+  copy of the claim is `Completed`, has a type (it has a file index) and
+  was made of the same claim: same `claimUID` and `volumeName` (its
+  PersistentVolume), so that a claim created again under the same name
+  starts with a full copy. A Backup with `deletionPolicy: Retain` is
+  based only on Backups with `Retain` (kept data never depends on data
+  that goes with its object). When the newest candidate's copy has
+  `depth + 1 >= fullEvery` (`spec.volumes.incremental.fullEvery`, which a
+  schedule sets from its `spec.fullEvery`, default 7), or there is none,
+  the copy is full: a restore reads at most `fullEvery` copies. Only the
+  newest candidate counts; an older, shallower one is not used.
+  The agent gets the parent's directory (`KBO_PARENT_BACKUP`,
+  `KBO_PARENT_PREFIX`, `KBO_PARENT_TOKEN`, read only) and
+  `KBO_CHANGE_DETECTION`. It reads the parent's descriptor and file index
+  next to its walk of the volume (both in archive order, merged like
+  sorted lists) and archives an entry only when it is new or changed:
+  - a regular file is unchanged when its size, modification time, mode,
+    owner and extended attributes equal the parent's entry and its change
+    time and inode do too. When those match but the change time or the
+    inode differ (a tool that set the time back, a volume restored from a
+    snapshot), the file is read and its SHA-256 compared: the
+    modification time alone is never trusted. `changeDetection: Content`
+    reads and compares every file whose metadata matches;
+  - directories, symbolic links and FIFOs are unchanged when their
+    metadata and link target are; a directory whose own attributes did
+    not change is not archived, what it holds is compared entry by entry;
+  - a further name of a file (hard link) is archived again when it is
+    new, names another first name than before, or its file is archived
+    again (a restore replaces a file by a new inode, which would split
+    the names);
+  - a path whose type changed is new, and the old entry is in the
+    deletion list, as are all entries of the parent that the walk does
+    not meet (deleted, renamed, or left out with a warning now).
+  The index of the copy lists the whole tree; unchanged entries keep the
+  parent's checksum and layer. The Result reports the parent, the depth
+  and the content bytes not stored again (`bytesSaved`). A parent that
+  cannot be used (missing, of another claim, without file index, an index
+  that does not read to the end with its checksum) makes the agent start
+  over with a full copy and a warning that says why; the status then
+  records `type: Full`. Hooks and snapshots are unchanged: the agent reads
+  the temporary claim of a snapshot the way it reads a live claim (a
+  claim restored from a snapshot may have new inodes and change times,
+  which costs a read and a checksum per file, not a larger copy).
 - **Restore**: the target must be empty (ignoring `lost+found`) unless
   `overwrite`; with it, files of the backup replace files with the same
   path and other files stay. Extraction is confined to the target
@@ -492,7 +597,16 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
   refused. Ownership, mode, times and extended attributes are restored
   after the content; what the pod's identity may not set is a warning. A
   corrupt chunk fails the volume; what was extracted before stays and the
-  status says so.
+  status says so. An incremental copy is restored from its chain
+  (`KBO_CHAIN`: the parents, full copy first, each with a read token, and
+  `KBO_BACKUP`): the descriptors are checked first (each copy names the
+  one before as its parent with matching checksums and the next depth,
+  the first is full), then the tree the newest copy stands for is
+  extracted in one pass from the copies its file index names (§3), with
+  the same rules as a full copy (`overwrite`, confinement); every archive
+  of the chain is read to its end and verified, and a file's contents are
+  checked against the index. A parent that is missing, replaced or
+  damaged fails the volume with a message that names its backup.
 
 ### 5.5 `manifests-restore`
 
@@ -566,8 +680,9 @@ cached.
 1. New: resolve the storage. Missing or not ready: `Pending` with the
    reason, retried. Read-only storage: `Failed`. An index with the same
    name already in the storage: `Failed` (nothing is overwritten).
-2. Plan: resolve the etcd distribution, list the claims (§5.4). Record
-   the plan in the status, set `InProgress`.
+2. Plan: resolve the etcd distribution, list the claims (§5.4) with their
+   UID and PersistentVolume, choose the parent of each incremental copy
+   (§5.4). Record the plan in the status, set `InProgress`.
 3. Run: the etcd and manifests Jobs at once, the volumes
    `parallelism` at a time, each after the pre-backup hooks of the pods
    that use its claim (a volume read from a snapshot first waits for its
@@ -581,7 +696,9 @@ cached.
    deadline exceeded, a rejected pod with the admission message).
 4. Finish when every part is final: write the index through the gateway,
    set the phase, `completionTime`, `expiresAt` (start + `ttl`), sizes and
-   conditions, emit an Event, delete the succeeded Jobs. Before the index,
+   conditions, emit an Event, delete the succeeded Jobs. The index (and
+   `status.formatVersion`) has format 2 when an incremental volume copy
+   completed, else 1. Before the index,
    the VolumeSnapshots and temporary claims of the run that still exist
    are deleted (§5.4). `Failed` (no part completed) removes what was
    stored.
@@ -592,6 +709,26 @@ cached.
    storage is not ready. It is skipped when the storage is gone, being
    deleted or read-only, or when the Backup carries the annotation
    `kbo.kubebench.io/skip-data-deletion: "true"`.
+7. **Chains** (the rule that keeps incremental copies restorable): a
+   Backup's data is not deleted while another Backup object of the same
+   storage depends on it, that is lists it as the `parent` of a volume
+   copy that is not `Failed` or `Skipped` (a copy in progress included).
+   Its deletion then waits in phase `Deleting` with the message
+   `incremental volume copies of Backup <names> are based on this
+   backup's data; it is deleted when they are gone` and a `DeletionWaits`
+   Event, and goes on when the last dependent object is gone (a deleted
+   Backup wakes its parents). This covers `kubectl delete`, `ttl` (an
+   expired parent goes when its dependents have) and retention (§6.3).
+   Children never wait for their parents, so nothing waits in a circle.
+   The rule only holds back deletions that would delete data: with
+   `deletionPolicy: Retain`, the skip annotation or no reachable storage
+   nothing is deleted and nothing waits. Because a `Retain` Backup is
+   based only on `Retain` Backups (§5.4), data that is kept never depends
+   on data that goes; a dependent whose data is kept with the skip
+   annotation does not hold its parents back. Dependencies are those of
+   the Backup objects of this cluster; a backup imported elsewhere (with
+   `Retain`) does not hold back the deletion here, and its restore then
+   fails with a message that names the missing parent.
 
 ### 6.3 BackupSchedule
 
@@ -601,13 +738,25 @@ Backup is created from the template, labelled
 deleting a schedule keeps its backups. Missed times (manager down,
 schedule suspended) run once, for the latest missed time, unless
 `startingDeadlineSeconds` has passed. `Forbid` skips a run while a Backup
-of the schedule is in progress. After every finished Backup the retention
-(`internal/retention`) deletes what no rule keeps.
+of the schedule is in progress. Every Backup of the schedule gets
+`spec.volumes.incremental.fullEvery` from the schedule's `spec.fullEvery`
+(default 7), whatever the template says. After every finished Backup the
+retention (`internal/retention`) deletes what no rule keeps; a Backup
+that a kept or running Backup depends on (the `parent` of one of its
+volume copies, and so on up the chain) is kept as well, whatever its
+phase, so retention never deletes data a kept backup needs. With
+`keepLast: N` a schedule therefore holds up to `N + fullEvery - 1`
+Backups.
 
 ### 6.4 Restore
 
 `Pending` until the Backup is restorable and its storage ready; then the
-stages of §5.5 with the volume restores in between. Volumes are the
+stages of §5.5 with the volume restores in between. For an incremental
+volume copy the manager follows the parents through the descriptors in
+the storage, not through Backup objects (an imported Backup finds its
+chain although the objects of its parents were never imported or expired;
+a chain that is broken fails the volume with the backup it misses), and
+gives the agent a read token per copy of the chain (§5.4). Volumes are the
 completed volume entries of the Backup's status whose namespace is
 selected; the target claim must exist (after `pre-volumes`) and must not
 be in use by a pod, otherwise the volume is `Skipped` with the reason.
@@ -621,9 +770,15 @@ be in use by a pod, otherwise the volume is `Skipped` with the reason.
 
 - `list` — the backups with phase, time and size;
 - `show <backup>` — its parts and volumes;
-- `verify <backup>` — read every chunk and check every checksum;
+- `verify <backup>` — read every chunk and check every checksum, also of
+  the file indexes and deletion lists; for an incremental volume copy also
+  find its chain in the storage and read the whole tree from it;
 - `download <backup> etcd|manifests|volume/<namespace>/<claim> -o <file>`
   — the verified, decompressed data: the snapshot file or the tar archive.
+  A volume is always the whole tree: for an incremental copy the chain is
+  merged into the archive a full copy would be (`internal/incremental`);
+  when a parent is missing the command fails, names the chain as far as
+  it was found and the parent it misses.
 
 It is how a datastore snapshot reaches a control-plane node when the
 cluster is gone.
@@ -637,7 +792,7 @@ cluster is gone.
 | etcd agent | operator | none | token for one directory | user 0 without capabilities, host network, one `hostPath` (read-only) |
 | manifests agent | operator | read everything | token for one directory | non-root, restricted |
 | manifests-restore agent | operator | `cluster-admin` | read token, report token | non-root, restricted |
-| volume agents | the claim's | none | token for one directory | §5.4 |
+| volume agents | the claim's | none | token for one directory; incremental copies also read tokens for the directories of the same claim's copies they are based on | §5.4 |
 | MCP server | operator (chart) | read kbo kinds (writes with `allowWrite`), `get` on Secret `kbo-read-access` | read tokens it signs with a reader key, one artifact directory | non-root, restricted |
 
 - The operator namespace needs the `privileged` Pod Security level for the
@@ -669,7 +824,13 @@ cluster is gone.
   a `local-path` volume to each destination type, hooks (order, `Fail`
   and `Continue`), the SQLite and the
   embedded etcd datastore, schedule and retention, import into a second
-  cluster. `make e2e-snapshots` (`test/e2e/snapshots.sh`) installs the
+  cluster. `make e2e-incremental` (`test/e2e/incremental.sh`) runs a
+  schedule with incremental copies: a full copy, two incremental ones with
+  changes in between that must be much smaller, a restore whose tree must
+  equal the live volume, `kbo storage verify` and `download` of the chain,
+  retention deleting an old chain while keeping the parent of the newest
+  backup, and a parent's deletion waiting for its dependent.
+  `make e2e-snapshots` (`test/e2e/snapshots.sh`) installs the
   snapshot API, its controller and the CSI hostpath driver and backs up a
   CSI claim from a snapshot next to a `local-path` claim read live, then
   checks that timeouts and deletions leave no VolumeSnapshot or claim.

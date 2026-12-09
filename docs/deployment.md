@@ -477,6 +477,67 @@ spec:
 - Deleting a schedule keeps its backups.
 - A single Backup can expire on its own with `ttl`.
 
+## Incremental volume copies
+
+A schedule can store each volume incrementally: only the files that
+changed since the newest earlier copy of the same claim, with a full copy
+at least every `fullEvery` runs.
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupSchedule
+metadata:
+  name: hourly
+spec:
+  schedule: "0 * * * *"
+  fullEvery: 24          # a full copy at least once a day
+  retention:
+    keepLast: 48
+  template:
+    spec:
+      storageRef:
+        name: s3
+      volumes:
+        incremental:
+          mode: Auto
+```
+
+- Every copy also stores a **file index** of the whole tree. With
+  `mode: Auto` a claim is copied incrementally when an earlier copy can
+  be its parent: the newest completed or partially failed Backup of the
+  same schedule in the same storage, not imported, whose copy of the
+  claim completed and has a file index, of the same claim (UID and
+  PersistentVolume: a claim deleted and created again starts with a full
+  copy), and whose chain is shorter than `fullEvery`. Otherwise the copy is
+  full. `kubectl get backup <name> -o yaml` shows each volume's `type`,
+  `parent`, `depth` and `bytesSaved`.
+- An unchanged file is recognized by its metadata (size, modification
+  and change time, inode, mode, owner, extended attributes). A file whose
+  change time or inode differs while the rest matches (a volume restored
+  from a snapshot, a tool that sets times back) is read and compared by
+  checksum, so its unchanged contents are not stored again.
+  `changeDetection: Content` compares every file by checksum, which reads
+  the whole volume each time. A changed file is stored whole.
+- Hooks and snapshots work as for full copies: an incremental copy reads
+  the temporary claim of a snapshot like a live claim.
+- **Restore** needs nothing special: the operator finds the chain from
+  the backup's own data in the storage (also for a backup imported into
+  another cluster) and restores the newest tree in one pass, verifying
+  every copy. `kbo storage download` writes the merged tree as one tar
+  archive; `kbo storage verify` reads the whole chain.
+- **Deleting**: the data of a backup stays as long as another Backup of
+  the cluster depends on it. Retention keeps the parents of every backup
+  it keeps (so `keepLast: N` holds up to `N + fullEvery - 1` backups); a
+  parent deleted by hand or by its `ttl` stays in phase `Deleting`, with
+  the names of its dependents in its message, until they are gone. A
+  Backup with `deletionPolicy: Retain` is only based on backups that
+  retain their data too.
+- Older kbo versions cannot read backups with incremental copies (their
+  index and descriptors have storage format 2) and say so; backups with
+  full copies only stay readable by them.
+- One-off Backups default to `mode: Never`. A one-off Backup with `Auto`
+  is based on earlier one-off Backups (those of no schedule).
+
 ## Restore
 
 A Restore restores objects and volume data from a Backup that is

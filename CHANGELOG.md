@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Incremental volume copies: with `spec.volumes.incremental.mode: Auto`
+  a volume is stored as the changes since the newest earlier copy of the
+  same claim (same storage, same schedule, same claim UID and
+  PersistentVolume): new and changed entries plus a list of deletions.
+  Unchanged files are recognized by their metadata, and by checksum where
+  the change time or inode differs (`changeDetection: Content` compares
+  every file). A schedule's `spec.fullEvery` (default 7) bounds the
+  chains. Every volume copy now has a file index. Restores and
+  `kbo storage download` merge the chain into the whole tree in one pass
+  and verify every copy; `kbo storage verify` checks the chain. The data
+  of a backup stays while incremental copies of other backups depend on
+  it, and retention keeps the parents of the backups it keeps. Each
+  volume's status has `type`, `parent`, `depth` and `bytesSaved`.
+  Backups with incremental copies use storage format 2, which older kbo
+  versions refuse; all other backups keep format 1.
+
 - Application hooks for consistent volume backups: a pod declares a
   shell command to run before its claims are copied
   (`kbo.kubebench.io/pre-backup`) and one to run after
