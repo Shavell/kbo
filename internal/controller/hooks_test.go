@@ -158,7 +158,7 @@ func (f *hookFixture) plan() {
 // step runs one volume step and waits for the hooks it started.
 func (f *hookFixture) step(timedOut bool) {
 	f.t.Helper()
-	if err := f.r.stepVolumes(context.Background(), f.backup, f.access, f.now.Add(7*time.Hour), timedOut); err != nil {
+	if err := f.r.stepVolumes(context.Background(), f.backup, f.access, f.now.Add(7*time.Hour), timedOut, false); err != nil {
 		f.t.Fatal(err)
 	}
 	f.r.hookRunnerFor().wait()
@@ -431,7 +431,7 @@ func TestHookParallelism(t *testing.T) {
 	)
 	f.exec.run = func(context.Context, execCall, io.Writer) (int, error) { <-release; return 0, nil }
 	f.plan()
-	if err := f.r.stepVolumes(context.Background(), f.backup, f.access, f.now.Add(7*time.Hour), false); err != nil {
+	if err := f.r.stepVolumes(context.Background(), f.backup, f.access, f.now.Add(7*time.Hour), false, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := runningHooks(f.backup.Status.Volumes); got != 2 {

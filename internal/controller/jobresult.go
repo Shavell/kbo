@@ -29,6 +29,9 @@ type jobOutcome struct {
 	Waiting string
 	// Node the agent's pod ran on.
 	Node string
+	// EarlierFailure is why an earlier attempt of a Job that succeeded
+	// failed, when one did: the retry may have found its work half done.
+	EarlierFailure string
 }
 
 // readJob looks at a Job and its pods. Pods are read from the API server,
@@ -68,6 +71,12 @@ func readJob(ctx context.Context, reader client.Reader, job *batchv1.Job, now ti
 			out.Result, out.Node = result, pods.Items[i].Spec.NodeName
 			if !result.OK {
 				out.Failure = result.Message
+			}
+			for j := range pods.Items {
+				if pods.Items[j].Status.Phase == corev1.PodFailed {
+					out.EarlierFailure = failureOf(job, pods.Items[j:j+1])
+					break
+				}
 			}
 			return out, nil
 		}

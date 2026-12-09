@@ -260,7 +260,7 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 }
 
 // DeletePrefix removes every object below prefix with batched delete
-// requests.
+// requests, and aborts the pending multipart uploads below it.
 func (s *Store) DeletePrefix(ctx context.Context, prefix string) (int, error) {
 	if prefix == "" {
 		return 0, fmt.Errorf("%w: refusing to delete the whole storage", store.ErrInvalidKey)
@@ -309,8 +309,56 @@ func (s *Store) DeletePrefix(ctx context.Context, prefix string) (int, error) {
 		return listed - failed, ctx.Err()
 	case listErr != nil:
 		return listed - failed, wrap(listErr, s.bucket)
+	case removeErr != nil:
+		return listed - failed, removeErr
 	}
-	return listed - failed, removeErr
+	// An upload whose writer died, or could not reach the server to abort
+	// it, is invisible to listings but keeps its parts: it goes with the
+	// directory it was meant for.
+	_, err := s.abortUploads(ctx, s.object(prefix)+"/", time.Time{})
+	return listed - failed, err
+}
+
+// SweepUploads aborts the multipart uploads below the store's prefix that
+// were started before olderThan ago, and returns how many it aborted: the
+// uploads of writers that died. A server that cannot list uploads, or
+// credentials that may not, leave nothing to sweep.
+func (s *Store) SweepUploads(ctx context.Context, olderThan time.Duration) (int, error) {
+	full := s.prefix
+	if full != "" {
+		full += "/"
+	}
+	return s.abortUploads(ctx, full, time.Now().Add(-olderThan))
+}
+
+// abortUploads aborts the pending multipart uploads of the keys below
+// prefix (a full object name prefix); with a non-zero cutoff only those
+// initiated before it.
+func (s *Store) abortUploads(ctx context.Context, prefix string, cutoff time.Time) (int, error) {
+	core := minio.Core{Client: s.client}
+	aborted := 0
+	for upload := range s.client.ListIncompleteUploads(ctx, s.bucket, prefix, true) {
+		if upload.Err != nil {
+			err := wrap(upload.Err, s.bucket)
+			if resp, ok := errors.AsType[minio.ErrorResponse](upload.Err); (ok && resp.Code == "NotImplemented") || errors.Is(err, store.ErrUnauthorized) {
+				// A server without the call, or credentials without
+				// s3:ListBucketMultipartUploads: nothing kbo can sweep.
+				return aborted, nil
+			}
+			return aborted, fmt.Errorf("list pending uploads: %w", err)
+		}
+		if !strings.HasPrefix(upload.Key, prefix) || (!cutoff.IsZero() && !upload.Initiated.Before(cutoff)) {
+			continue
+		}
+		if err := core.AbortMultipartUpload(ctx, s.bucket, upload.Key, upload.UploadID); err != nil {
+			if resp, ok := errors.AsType[minio.ErrorResponse](err); ok && resp.Code == "NoSuchUpload" {
+				continue // finished or aborted meanwhile
+			}
+			return aborted, fmt.Errorf("abort the pending upload of %s: %w", upload.Key, wrap(err, s.bucket))
+		}
+		aborted++
+	}
+	return aborted, nil
 }
 
 // List returns one level below prefix.

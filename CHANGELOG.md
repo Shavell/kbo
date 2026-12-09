@@ -50,6 +50,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ever: messages of volumes and hooks are cut to 128 bytes in such a
   status, and a run that selects more volumes than its status can list
   fails at once and says so.
+- A volume restore whose first attempt failed half way (a damaged chunk,
+  a lost connection) was retried; the retry found the claim not empty
+  and skipped it, so the Restore reported the volume `Skipped` and itself
+  `Completed` while the claim held part of the backup. Such a volume is
+  now `Failed` with the first attempt's reason.
+- A storage that could not be reached during a backup held back the
+  post-backup hooks of copies that had already ended, so a workload stayed
+  quiesced for as long as the storage was down, and the run was retried
+  with a backoff of up to 16 minutes, far past its timeout. The run now
+  reads its Jobs and runs the hooks they owe, starts nothing new, is
+  looked at every 10 seconds and fails at its timeout.
+- An index that could not be written (a full NFS export, a storage gone
+  after the last copy) kept the backup `InProgress` for good; the run now
+  fails at its timeout.
+- A failed backup whose storage could not be reached when it failed kept
+  the chunks it had stored until the Backup was deleted; they are now
+  removed when the storage is ready again.
+- A part of a backup that failed half way (its storage went down) left
+  its chunks, and with S3 pending multipart uploads, next to the parts of
+  a `PartiallyFailed` backup; they are now removed before the index is
+  written.
+- An NFS server that went away from the gateway's (hard) mount held every
+  reconcile that asked the gateway something for up to 15 minutes: the
+  run past its timeout, its owed post-backup hooks, and with four such
+  runs every other Backup. Each call of the operator to a gateway now
+  ends after two minutes.
+- A Backup deleted while it runs deletes its agents' Jobs and waits (at
+  most two minutes) for their pods to end before it deletes the stored
+  data, so that an agent cannot write into the deleted directory.
+- S3: a multipart upload that a killed gateway, or a server that was
+  down when the upload failed, left pending no longer stays in the
+  bucket for good: deleting a backup or writing a part again aborts the
+  pending uploads below it, and the gateway aborts those older than a day
+  at its start (needs `s3:ListBucketMultipartUploads`; without it nothing
+  changes).
 
 ### Security
 

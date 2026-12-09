@@ -233,6 +233,9 @@ Package `internal/gateway`; the package comment lists the protocol.
   directory and at most one hour.
 - A `PUT` carries the SHA-256 of its body as the trailer `X-Kbo-Sha256`;
   the gateway commits the object only when the bytes it received match.
+- The manager bounds each of its calls to a gateway to two minutes, so
+  that a storage that hangs (an NFS server gone from a hard mount) holds
+  no reconcile for longer.
 - `/readyz` is the pod's readiness probe: 200 when the last storage probe
   (write, read back, delete a small object; list only for a read-only
   storage) succeeded. `/v1/status` returns the probe's error to the manager.
@@ -248,7 +251,10 @@ Package `internal/gateway`; the package comment lists the protocol.
   uses virtual-hosted addressing for known public endpoints and
   path-style otherwise; `Path` and `VirtualHosted` force one; multipart
   uploads with 16 MiB parts; an aborted upload leaves no object and no
-  pending multipart upload; an object that fits in one part is sent as a
+  pending multipart upload; deleting a prefix also aborts the pending
+  uploads below it, and the gateway aborts at its start those older than
+  a day (the writer died, or could not reach the server to abort them);
+  an object that fits in one part is sent as a
   single request.
 - **Files** (`internal/store/fs`): all operations are confined to the root
   directory (`os.Root`); an object is written to a temporary file, synced
@@ -620,7 +626,9 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
   refused. Ownership, mode, times and extended attributes are restored
   after the content; what the pod's identity may not set is a warning. A
   corrupt chunk fails the volume; what was extracted before stays and the
-  status says so. An incremental copy is restored from its chain
+  status says so: a retry of the Job that finds the claim not empty
+  (filled by the attempt that failed) fails the volume with the first
+  attempt's reason instead of skipping it. An incremental copy is restored from its chain
   (`KBO_CHAIN`: the parents, full copy first, each with a read token, and
   `KBO_BACKUP`): the descriptors are checked first (each copy names the
   one before as its parent with matching checksums and the next depth,
@@ -730,11 +738,25 @@ cached.
    `status.formatVersion`) has format 2 when an incremental volume copy
    completed, else 1. Before the index,
    the VolumeSnapshots and temporary claims of the run that still exist
-   are deleted (§5.4). `Failed` (no part completed) removes what was
-   stored.
+   are deleted (§5.4), and so is what a failed part stored before it
+   failed (best effort). `Failed` (no part completed) removes what was
+   stored; when the storage cannot be reached then, the finished run
+   removes it once the storage is ready again, and `status.path` is
+   cleared when nothing is left. An index that cannot be written is
+   tried again every few seconds until the run's timeout, then the run
+   is `Failed`.
+   While the storage cannot be reached during a run (the index of the
+   run cannot be looked for, see below), nothing new starts: no Job and
+   no pre-backup hook; the Jobs that run are still read and the
+   post-backup hooks they owe still run. At the timeout the run is
+   `Failed`. The manager never resumes a run blind: when the index of the
+   run is already in the storage (a datastore restored from a snapshot
+   taken during the run), the run takes the status of that index.
 5. `ttl` expired: the Backup object is deleted.
 6. Deletion (finalizer): the run's VolumeSnapshots and temporary claims
-   are deleted; then, with `deletionPolicy: Delete`, the directory of
+   are deleted; a run in progress deletes its Jobs that have not finished
+   and waits, at most two minutes, for their pods to end, so that no
+   agent writes into the directory after it was deleted; then, with `deletionPolicy: Delete`, the directory of
    the backup is deleted through the gateway first; this waits while the
    storage is not ready. It is skipped when the storage is gone, being
    deleted or read-only, or when the Backup carries the annotation
@@ -892,3 +914,11 @@ cluster is gone.
   the switch to incremental copies, the old binary's refusal of format 2,
   agents waiting for a restarting gateway, metrics and the alert rules in
   a Prometheus.
+  `make e2e-chaos` (`test/e2e/chaos.sh`) injects faults into backups and
+  restores in progress (killed manager, leader and gateway pods, S3 down
+  for a while and past the timeout, the NFS server off the network, a
+  full export, a deleted Job or Backup, a stopped node, wrong credentials,
+  a damaged chunk, a stopped API server) and checks that no backup claims
+  data that does not verify, no restore claims data it did not restore,
+  every run ends, nothing is left behind, owed post-backup hooks run and
+  the next run works.

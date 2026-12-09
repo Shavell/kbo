@@ -22,8 +22,8 @@ import (
 	"github.com/Shavell/kbo/internal/version"
 )
 
-// staleTemporaryAge is how old a file left by an interrupted upload must
-// be before the gateway removes it at start.
+// staleTemporaryAge is how old a file or a pending multipart upload left
+// by an interrupted upload must be before the gateway removes it at start.
 const staleTemporaryAge = 24 * time.Hour
 
 // runGateway serves the gateway protocol on the storage its environment
@@ -123,7 +123,20 @@ func openStore(ctx context.Context, readOnly bool, log *slog.Logger) (store.Stor
 			}
 			cfg.CABundle = bundle
 		}
-		return s3.New(cfg)
+		bucket, err := s3.New(cfg)
+		if err != nil {
+			return nil, err
+		}
+		if !readOnly {
+			go func() {
+				if n, err := bucket.SweepUploads(ctx, staleTemporaryAge); err != nil {
+					log.Warn("aborting interrupted uploads failed", "error", err.Error())
+				} else if n > 0 {
+					log.Info("aborted interrupted uploads", "uploads", n)
+				}
+			}()
+		}
+		return bucket, nil
 	case "fs":
 		root, err := requireEnv(controller.EnvFSRoot)
 		if err != nil {
