@@ -27,6 +27,21 @@ type BackupSpec struct {
 	// +kubebuilder:default={}
 	Etcd EtcdBackupSpec `json:"etcd,omitempty"`
 
+	// Applications limits the manifests and volumes parts to the closure
+	// of these applications: each entry is a workload or a Helm release,
+	// and its closure is the object with what it needs to run (its
+	// ConfigMaps, Secrets, ServiceAccount and RBAC, claims, Services and
+	// routes, autoscalers, disruption budgets and network policies; for a
+	// release every object of the release and its storage Secrets). The
+	// filters of spec.manifests and spec.volumes still apply to the
+	// objects and claims of the closure. A missing application fails the
+	// part. The datastore snapshot is not limited by it: an application
+	// backup normally sets etcd.enabled to false. Empty means no limit.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	Applications []Application `json:"applications,omitempty"`
+
 	// Manifests configures the export of the cluster's objects as YAML files.
 	// +optional
 	// +kubebuilder:default={}
@@ -772,6 +787,13 @@ type BackupStatus struct {
 	// Volumes is the result of the volume copies.
 	// +optional
 	Volumes *VolumesBackupStatus `json:"volumes,omitempty"`
+
+	// Applications records what each entry of spec.applications resolved
+	// to, in the order of the spec.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	Applications []ApplicationStatus `json:"applications,omitempty"`
 
 	// Conditions: Complete and Failed.
 	// +optional

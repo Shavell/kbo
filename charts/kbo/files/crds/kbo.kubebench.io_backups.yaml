@@ -83,6 +83,76 @@ spec:
               BackupSpec describes what one backup run stores and where. The spec
               cannot be changed after the Backup was created.
             properties:
+              applications:
+                description: |-
+                  Applications limits the manifests and volumes parts to the closure
+                  of these applications: each entry is a workload or a Helm release,
+                  and its closure is the object with what it needs to run (its
+                  ConfigMaps, Secrets, ServiceAccount and RBAC, claims, Services and
+                  routes, autoscalers, disruption budgets and network policies; for a
+                  release every object of the release and its storage Secrets). The
+                  filters of spec.manifests and spec.volumes still apply to the
+                  objects and claims of the closure. A missing application fails the
+                  part. The datastore snapshot is not limited by it: an application
+                  backup normally sets etcd.enabled to false. Empty means no limit.
+                items:
+                  description: |-
+                    Application names one application a Backup is limited to: a workload
+                    (kind, namespace and name) or a Helm release (helmRelease). The backup
+                    holds the application's closure: the object and what it needs to run
+                    (docs/design.md §5.5).
+                  properties:
+                    helmRelease:
+                      description: HelmRelease names a Helm release instead of a workload.
+                      properties:
+                        name:
+                          description: Name of the release.
+                          maxLength: 53
+                          minLength: 1
+                          type: string
+                        namespace:
+                          description: Namespace the release was installed in ("helm
+                            install -n").
+                          maxLength: 63
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      - namespace
+                      type: object
+                    kind:
+                      description: 'Kind of the workload: Deployment, StatefulSet,
+                        DaemonSet, CronJob or Job.'
+                      enum:
+                      - Deployment
+                      - StatefulSet
+                      - DaemonSet
+                      - CronJob
+                      - Job
+                      type: string
+                    name:
+                      description: Name of the workload.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    namespace:
+                      description: Namespace of the workload.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                  type: object
+                  x-kubernetes-validations:
+                  - message: an application is a workload (kind, namespace and name)
+                      or a helmRelease
+                    rule: has(self.helmRelease) || (has(self.kind) && has(self.namespace)
+                      && has(self.name))
+                  - message: a helmRelease application has no kind, namespace or name
+                      of its own
+                    rule: '!has(self.helmRelease) || (!has(self.kind) && !has(self.namespace)
+                      && !has(self.name))'
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
               deletionPolicy:
                 default: Delete
                 description: |-
@@ -565,6 +635,40 @@ spec:
           status:
             description: BackupStatus is the observed state of a Backup.
             properties:
+              applications:
+                description: |-
+                  Applications records what each entry of spec.applications resolved
+                  to, in the order of the spec.
+                items:
+                  description: |-
+                    ApplicationStatus is what one application of spec.applications resolved
+                    to.
+                  properties:
+                    application:
+                      description: |-
+                        Application names the entry of spec.applications, for example
+                        "Deployment shop/web" or "HelmRelease shop/web".
+                      type: string
+                    claims:
+                      description: |-
+                        Claims is the number of the closure's PersistentVolumeClaims the
+                        volumes part copies. Set when the volumes part is planned.
+                      format: int32
+                      type: integer
+                    objects:
+                      description: |-
+                        Objects counts the stored objects of the application's closure per
+                        kind, for example "ConfigMap=1, Deployment=1, Secret=2". Set by the
+                        manifests part; an object several applications share counts for
+                        each of them.
+                      maxLength: 1024
+                      type: string
+                  required:
+                  - application
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
               cluster:
                 description: Cluster describes the cluster the backup was taken from.
                 properties:
