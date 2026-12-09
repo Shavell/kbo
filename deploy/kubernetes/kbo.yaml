@@ -2714,7 +2714,7 @@ rules:
     verbs: [create, delete]
   - apiGroups: [snapshot.storage.k8s.io]
     resources: [volumesnapshots]
-    verbs: [get, list, watch, create, delete]
+    verbs: [get, list, create, delete]
   - apiGroups: [snapshot.storage.k8s.io]
     resources: [volumesnapshotclasses]
     verbs: [get, list]
