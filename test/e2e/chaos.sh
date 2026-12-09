@@ -453,7 +453,10 @@ scenario_operator_kill() {
   kill_manager
   manager_back
   wait_final backup "$full" 900
-  expect_phase backup "$full" Completed
+  # A pre-backup hook that ran while the manager was killed counts as
+  # failed (its outcome is unknown, docs/design.md §5.4): the volumes of
+  # its pod may fail, the others complete.
+  expect_phase backup "$full" "Completed|PartiallyFailed"
   check_backup "$full" s3
   check_hooks
 
