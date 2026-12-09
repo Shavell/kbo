@@ -1,5 +1,5 @@
-// Command kbo is the Kubernetes backup operator in one binary: the
-// controller manager, the storage gateway, the agents that run as Jobs and
+// Command kbo (Kubernetes Backup Operator) is a Kubernetes backup suite in
+// one binary: the controller manager, the storage gateway, the agents that run as Jobs and
 // a tool that reads a backup storage directly (docs/design.md §1).
 package main
 

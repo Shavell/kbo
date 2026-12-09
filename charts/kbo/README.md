@@ -1,6 +1,6 @@
 # kbo Helm chart
 
-Installs kbo, the Kubernetes backup operator: the operator Deployment, the
+Installs kbo (Kubernetes Backup Operator), a Kubernetes backup suite: the operator Deployment, the
 CustomResourceDefinitions of `kbo.kubebench.io` (BackupStorage, Backup,
 BackupSchedule, Restore), the RBAC of the operator and of its agents, and a
 metrics Service. The operator then runs a storage gateway for every
