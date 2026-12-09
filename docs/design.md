@@ -824,7 +824,10 @@ cluster is gone.
   etcd agent; every other pod there meets `restricted`.
 - A token is visible to whoever may read pods in the agent's namespace. It
   is limited to one artifact directory of one backup and expires one hour
-  after the run's timeout.
+  after the run's timeout; it cannot be revoked earlier.
+- The operator reads an agent's result (termination message) only from a
+  pod whose controller is the agent's Job, never from any pod that only
+  carries the Job's name label.
 - Whoever may create a Backup can copy every Secret and volume of the
   cluster to a storage; whoever may create a BackupStorage chooses where.
   Both are cluster-scoped kinds: grant them like `cluster-admin`.
