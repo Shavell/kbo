@@ -278,6 +278,12 @@ from the environment:
 | `KBO_NODE_NAME` | the node the pod runs on (downward API) |
 | `KBO_REPORT_TOKEN`, `KBO_REPORT_PREFIX` | manifests-restore: where the report goes |
 
+Before its first request an agent waits, at most 3 minutes, for the
+gateway's `/readyz` to answer 200: a gateway restarts when its storage
+changes and when kbo is upgraded, and an agent started meanwhile would
+fail its part. A request that breaks off later fails the agent (its Job
+retries the pod once).
+
 An agent ends by writing an `agent.Result` as JSON to the termination
 message (at most about 1.5 kB): `ok`, `skipped`, `message`, counters. Exit
 status 0 for `ok` (including `skipped`), 1 otherwise. A skipped agent
@@ -628,8 +634,8 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
   corrupt chunk fails the volume; what was extracted before stays and the
   status says so: a retry of the Job that finds the claim not empty
   (filled by the attempt that failed) fails the volume with the first
-  attempt's reason instead of skipping it. An incremental copy is restored from its chain
-  (`KBO_CHAIN`: the parents, full copy first, each with a read token, and
+  attempt's reason instead of skipping it. An incremental copy is
+  restored from its chain (`KBO_CHAIN`: the parents, full copy first, each with a read token, and
   `KBO_BACKUP`): the descriptors are checked first (each copy names the
   one before as its parent with matching checksums and the next depth,
   the first is full), then the tree the newest copy stands for is
