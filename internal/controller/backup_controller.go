@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -94,6 +95,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	before := backup.Status.DeepCopy()
 	result, runErr := r.run(ctx, &backup)
 	if !equality.Semantic.DeepEqual(before, &backup.Status) {
+		fitStatus(&backup.Status)
 		if err := r.Status().Update(ctx, &backup); err != nil {
 			if apierrors.IsConflict(err) {
 				return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -284,6 +286,14 @@ func (r *BackupReconciler) start(ctx context.Context, backup *kbov1.Backup) erro
 	if backup.Spec.TTL != nil && backup.Spec.TTL.Duration > 0 {
 		expires := metav1.NewTime(now.Add(backup.Spec.TTL.Duration))
 		status.ExpiresAt = &expires
+	}
+	if !planFits(status) {
+		// The API server would refuse every update of this status: fail
+		// now, with the counts only, instead of retrying for ever.
+		status.Volumes.Items, status.Volumes.Hooks = nil, nil
+		status.Volumes.Phase = kbov1.ComponentFailed
+		r.fail(backup, fmt.Sprintf("the run selects %d volumes: their status would exceed the size of an object the API server stores; "+
+			"select fewer volumes per Backup (spec.volumes namespaces or labelSelector)", status.Volumes.Total))
 	}
 	return nil
 }
@@ -488,7 +498,7 @@ func (r *BackupReconciler) finalize(ctx context.Context, backup *kbov1.Backup) (
 			if err := r.Status().Update(ctx, backup); err != nil && !apierrors.IsConflict(err) {
 				return ctrl.Result{}, err
 			}
-			r.Recorder.Eventf(backup, nil, corev1.EventTypeWarning, "DeletionWaits", "Delete", "%s", wait)
+			r.Recorder.Eventf(backup, nil, r.deletionWaitType(ctx, backup), "DeletionWaits", "Delete", "%s", wait)
 		}
 		return ctrl.Result{RequeueAfter: notReadyRequeue}, nil
 	}
@@ -496,6 +506,27 @@ func (r *BackupReconciler) finalize(ctx context.Context, backup *kbov1.Backup) (
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	return ctrl.Result{}, nil
+}
+
+// deletionWaitType is the type of the Event of a deletion that waits:
+// Normal when it waits only for dependents that are being deleted as well
+// (retention deletes a whole chain at once, older Backups go after newer
+// ones), Warning otherwise.
+func (r *BackupReconciler) deletionWaitType(ctx context.Context, backup *kbov1.Backup) string {
+	var backups kbov1.BackupList
+	if err := r.Reader.List(ctx, &backups); err != nil {
+		return corev1.EventTypeWarning
+	}
+	names := dependents(backup, backups.Items)
+	if len(names) == 0 {
+		return corev1.EventTypeWarning
+	}
+	for i := range backups.Items {
+		if slices.Contains(names, backups.Items[i].Name) && backups.Items[i].DeletionTimestamp.IsZero() {
+			return corev1.EventTypeWarning
+		}
+	}
+	return corev1.EventTypeNormal
 }
 
 // deleteData removes the backup's directory from its storage. It returns a
@@ -563,6 +594,7 @@ func (r *BackupReconciler) settleHooksAndSave(ctx context.Context, backup *kbov1
 	before := backup.Status.DeepCopy()
 	waits := r.settleHooks(backup)
 	if !equality.Semantic.DeepEqual(before, &backup.Status) {
+		fitStatus(&backup.Status)
 		if err := r.Status().Update(ctx, backup); err != nil {
 			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 				return ctrl.Result{RequeueAfter: time.Second}, true, nil

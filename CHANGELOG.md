@@ -18,6 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upgrades it to the current code during a backup and checks the old
   backups, incremental copies after the upgrade, metrics and alerts.
 
+### Changed
+
+- The manifest export of more than eight namespaces first finds, with
+  one paged list of the whole cluster per resource, the namespaces that
+  hold objects of each resource, and lists each resource only there: an
+  export of 309 namespaces and 8 760 objects made 2 604 list calls
+  instead of 5 439 and took 75 instead of 222 seconds.
+
 ### Fixed
 
 - Chart: after `helm upgrade --reuse-values` from 0.4.0 the operator's
@@ -32,6 +40,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An agent that starts while its storage gateway restarts (on an upgrade
   of kbo or a change of the storage) waits up to 3 minutes for the gateway
   to be ready instead of failing its part of the backup or restore.
+- The `DeletionWaits` Event of a Backup whose dependents are all being
+  deleted as well (retention deleting a whole chain) is of type `Normal`,
+  not `Warning`: a schedule with incremental copies no longer emits four
+  warnings every `fullEvery` runs.
+- A Backup whose status would exceed the size of an object the API
+  server stores (roughly 2 000 or more volumes, or many volumes and hooks
+  failing with long messages) no longer retries its status update for
+  ever: messages of volumes and hooks are cut to 128 bytes in such a
+  status, and a run that selects more volumes than its status can list
+  fails at once and says so.
 
 ### Security
 

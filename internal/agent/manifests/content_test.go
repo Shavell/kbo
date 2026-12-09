@@ -403,6 +403,108 @@ func TestExportWarnsWhenTheVersionOfTheClusterIsUnknown(t *testing.T) {
 	}
 }
 
+// manyNamespaces returns a cluster with n namespaces "ns-000"... and a
+// ConfigMap in each, and a widget in each namespace whose number is given.
+func manyNamespaces(t *testing.T, n int, widgetsIn ...int) *cluster {
+	t.Helper()
+	var objects []string
+	for i := range n {
+		objects = append(objects,
+			fmt.Sprintf(`{apiVersion: v1, kind: Namespace, metadata: {name: ns-%03d}}`, i),
+			fmt.Sprintf(`{apiVersion: v1, kind: ConfigMap, metadata: {name: app, namespace: ns-%03d}, data: {n: "%d"}}`, i, i))
+	}
+	for _, i := range widgetsIn {
+		objects = append(objects, fmt.Sprintf(`{apiVersion: example.com/v1, kind: Widget, metadata: {name: w, namespace: ns-%03d}}`, i))
+	}
+	return newCluster(t, objects...)
+}
+
+func TestExportListsAResourceOnlyInTheNamespacesThatHoldItsObjects(t *testing.T) {
+	c := manyNamespaces(t, 40, 3, 17)
+	s := newStore(t)
+
+	result, err := Export(context.Background(), c.disco, c.dyn, s, prefix, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lists := map[string]int{}
+	for _, action := range c.dyn.Actions() {
+		lists[action.GetResource().Resource]++
+	}
+	// One list of the whole cluster finds the namespaces that hold
+	// widgets, then one list in each of them: not one in each of the 40.
+	if lists["widgets"] != 3 {
+		t.Errorf("widgets were listed %d times, want 3: in the whole cluster and in the 2 namespaces that hold them", lists["widgets"])
+	}
+	if lists["configmaps"] != 41 {
+		t.Errorf("configmaps were listed %d times, want in the whole cluster and in each of the 40 namespaces", lists["configmaps"])
+	}
+	a := readArchive(t, s)
+	for _, path := range []string{
+		"namespaces/ns-003/example.com/widgets/w.yaml",
+		"namespaces/ns-017/example.com/widgets/w.yaml",
+		"namespaces/ns-039/core/configmaps/app.yaml",
+	} {
+		if _, ok := a.contents[path]; !ok {
+			t.Errorf("the archive lacks %s", path)
+		}
+	}
+	if result.Objects != 82 {
+		t.Errorf("Export counts %d objects, want 40 namespaces, 40 ConfigMaps and 2 widgets", result.Objects)
+	}
+}
+
+func TestExportFindsTheNamespacesOfAResourceInPages(t *testing.T) {
+	widgetsIn := make([]int, 0, 1200)
+	for i := range 1200 {
+		widgetsIn = append(widgetsIn, i%12)
+	}
+	c := newCluster(t)
+	widgets := schema.GroupVersionResource{Group: "example.com", Version: "v1", Resource: "widgets"}
+	namespacesGVR := schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
+	for i := range 12 {
+		ns := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": fmt.Sprintf("ns-%03d", i)},
+		}}
+		if err := c.dyn.Tracker().Create(namespacesGVR, ns, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, n := range widgetsIn {
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "example.com/v1",
+			"kind":       "Widget",
+			"metadata":   map[string]any{"namespace": fmt.Sprintf("ns-%03d", n), "name": fmt.Sprintf("w%04d", i)},
+		}}
+		if err := c.dyn.Tracker().Create(widgets, obj, obj.GetNamespace()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := &paged{Interface: c.dyn}
+	s := newStore(t)
+
+	result, err := Export(context.Background(), c.disco, client, s, prefix, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var clusterWide []listRequest
+	for _, request := range client.requests {
+		if request.limit != pageSize {
+			t.Errorf("%s were listed with the limit %d, want %d", request.resource, request.limit, pageSize)
+		}
+		if request.resource == "widgets" && request.returned == pageSize {
+			clusterWide = append(clusterWide, request)
+		}
+	}
+	if len(clusterWide) != 2 {
+		t.Errorf("the widgets of the whole cluster were read in %d full pages, want 2 of 3: %+v", len(clusterWide), client.requests)
+	}
+	if result.Objects != 1212 {
+		t.Errorf("Export counts %d objects, want 12 namespaces and 1200 widgets", result.Objects)
+	}
+}
+
 func TestSafeSegment(t *testing.T) {
 	for segment, want := range map[string]bool{
 		"web":                      true,

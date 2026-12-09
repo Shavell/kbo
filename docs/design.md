@@ -314,7 +314,13 @@ Logs are JSON lines on stderr (`log/slog`).
 and `list` every resource.
 
 - Discovery of every resource that supports `list` and `get`, in its
-  preferred version. Lists are paged (500 per page). A resource that
+  preferred version. Lists are paged (500 per page). The archive is
+  written namespace by namespace, each resource listed in each namespace;
+  with more than one selected namespace a list of one object first finds
+  the resources that have objects at all, with more than eight a paged
+  list of the whole cluster finds the namespaces that hold objects of
+  each resource, and only those are listed (an export of 300 namespaces
+  then makes a few thousand list calls, not namespaces × resources). A resource that
   cannot be listed (an unavailable aggregated API, for example) is a
   warning with its name, not a failure.
 - **Never exported**, unless `includedResources` names the resource
@@ -699,7 +705,14 @@ cached.
    name already in the storage: `Failed` (nothing is overwritten).
 2. Plan: resolve the etcd distribution, list the claims (§5.4) with their
    UID and PersistentVolume, choose the parent of each incremental copy
-   (§5.4). Record the plan in the status, set `InProgress`.
+   (§5.4). Record the plan in the status, set `InProgress`. The status
+   lists every volume and must fit in one object (etcd stores at most
+   1.5 MiB by default): a plan that leaves less than 256 bytes per
+   volume still to be copied and 512 per pod with hooks below 1.25 MiB
+   fails the run at once (`the run selects <n> volumes: …`; roughly 2 000
+   to 3 000 volumes, depending on the length of their names), and a
+   status that would grow beyond 1.25 MiB is stored with the messages of
+   its volumes and hooks cut to 128 bytes (the index keeps them whole).
 3. Run: the etcd and manifests Jobs at once, the volumes
    `parallelism` at a time, each after the pre-backup hooks of the pods
    that use its claim (a volume read from a snapshot first waits for its
@@ -734,7 +747,8 @@ cached.
    copies were left at when the run ended early). Its deletion then waits in phase `Deleting` with the message
    `incremental volume copies of Backup <names> are based on this
    backup's data; it is deleted when they are gone` and a `DeletionWaits`
-   Event, and goes on when the last dependent object is gone (a deleted
+   Event (of type `Normal` when every dependent is being deleted as well,
+   as when retention deletes a whole chain; `Warning` otherwise), and goes on when the last dependent object is gone (a deleted
    Backup wakes its parents). This covers `kubectl delete`, `ttl` (an
    expired parent goes when its dependents have) and retention (§6.3).
    Children never wait for their parents, so nothing waits in a circle.

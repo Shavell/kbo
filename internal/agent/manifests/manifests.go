@@ -187,14 +187,24 @@ func (e *exporter) exportNamespaces(ctx context.Context, resources []resource) e
 	}
 	// Each resource type is listed once per namespace. With more than one
 	// namespace it pays to ask first which types have objects at all: most
-	// clusters serve many types nobody uses.
-	if len(namespaces) > 1 {
+	// clusters serve many types nobody uses. With many namespaces it pays
+	// to ask in which namespaces: most types are used in a few of them.
+	var occupied map[resource]map[string]struct{}
+	switch {
+	case len(namespaces) > occupancyThreshold:
+		if resources, occupied, err = e.occupancy(ctx, resources); err != nil {
+			return err
+		}
+	case len(namespaces) > 1:
 		if resources, err = e.withObjects(ctx, resources); err != nil {
 			return err
 		}
 	}
 	for _, namespace := range namespaces {
 		for _, r := range resources {
+			if _, in := occupied[r][namespace]; occupied != nil && !in {
+				continue
+			}
 			if err := e.exportResource(ctx, r, namespace); err != nil {
 				return err
 			}
