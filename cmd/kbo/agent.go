@@ -198,6 +198,7 @@ func agentVolumeBackup(ctx context.Context, log *slog.Logger) (agent.Result, err
 			Claim:     os.Getenv(controller.EnvClaim),
 			Node:      os.Getenv(controller.EnvNodeName),
 			RunAs:     os.Getenv(controller.EnvRunAs),
+			Method:    os.Getenv(controller.EnvVolumeMethod),
 		},
 		Version: version.Version,
 		Log:     log,

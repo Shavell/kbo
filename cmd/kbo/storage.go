@@ -227,7 +227,8 @@ func storageShow(ctx context.Context, s store.Store, backup string, stdout io.Wr
 	}
 	if v := st.Volumes; v != nil {
 		for _, item := range v.Items {
-			fmt.Fprintf(w, "volume/%s/%s\t%s\t%s\t%d files %s\n", item.Namespace, item.Name, item.Phase, layout.HumanSize(item.StoredBytes), item.Files, item.Message)
+			details := strings.TrimSpace(fmt.Sprintf("%d files %s %s", item.Files, item.Method, item.Message))
+			fmt.Fprintf(w, "volume/%s/%s\t%s\t%s\t%s\n", item.Namespace, item.Name, item.Phase, layout.HumanSize(item.StoredBytes), details)
 		}
 	}
 	return w.Flush()

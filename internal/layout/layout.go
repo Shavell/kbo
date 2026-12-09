@@ -183,6 +183,10 @@ type VolumeDetails struct {
 	FileBytes int64 `json:"fileBytes"`
 	// RunAs is the identity the reading pod used: Root or Workload.
 	RunAs string `json:"runAs,omitempty"`
+	// Method says how the volume was read: Snapshot (from a claim restored
+	// from a CSI VolumeSnapshot of the claim) or Live (from the claim
+	// itself). Empty in artifacts written before kbo knew snapshots: Live.
+	Method string `json:"method,omitempty"`
 	// User, Group and Groups are the IDs the reading process ran with. A
 	// restore with the Workload identity into a claim that no pod uses
 	// runs with the same ones.

@@ -42,7 +42,6 @@ The candidates come from the "out of scope" list of the v0.1 contract
 
 | Item | Value | Size |
 |---|---|---|
-| CSI volume snapshots | Copy a volume from a snapshot taken at one moment instead of from the live file system | L |
 | Block volumes | Back up claims with `volumeMode: Block`, which are reported as failed today | M |
 | Incremental volume backups | Store only what changed since the previous backup of a claim | L |
 | Restore of a single object or file | Pick one object from the manifests or one path from a volume archive instead of a namespace | M |

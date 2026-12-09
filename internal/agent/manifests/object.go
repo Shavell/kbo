@@ -7,6 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
+	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
 	"github.com/Shavell/kbo/internal/clean"
 	"github.com/Shavell/kbo/internal/filter"
 	"github.com/Shavell/kbo/internal/layout"
@@ -32,6 +33,12 @@ const (
 // it comes back on its own, and a copy from another time or cluster would
 // only fight the controller that maintains it.
 func leftOut(r filter.Resource, obj *unstructured.Unstructured) bool {
+	// A VolumeSnapshot or temporary claim of a backup in progress: a copy
+	// would take a snapshot again, or wait for one that is gone.
+	if labels := obj.GetLabels(); labels[kbov1.LabelManagedBy] == kbov1.ManagedByValue &&
+		labels[kbov1.LabelComponent] == kbov1.ComponentVolumeSnapshot {
+		return true
+	}
 	switch {
 	case ownedKinds[r]:
 		for _, owner := range obj.GetOwnerReferences() {

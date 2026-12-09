@@ -120,8 +120,11 @@ func countVolumes(v *kbov1.VolumesBackupStatus) {
 
 // stepVolumes reads the results of the volume Jobs that run and starts
 // waiting ones, up to the run's parallelism, each after the pre-backup
-// hooks of the pods that use its claim; post-backup hooks follow the last
-// copy of their pod's claims.
+// hooks of the pods that use its claim. A volume read from a snapshot
+// counts as running from the moment its snapshot is requested. The
+// post-backup hooks of a pod run once each of its claims is captured: read
+// to the end, or, for a claim read from a snapshot, once the snapshot is
+// ready to use and the Job that reads the claim restored from it exists.
 func (r *BackupReconciler) stepVolumes(ctx context.Context, backup *kbov1.Backup, access *storageAccess, expires time.Time, timedOut bool) error {
 	volumes := backup.Status.Volumes
 	if volumes == nil || volumes.Phase.Finished() {
@@ -132,15 +135,52 @@ func (r *BackupReconciler) stepVolumes(ctx context.Context, backup *kbov1.Backup
 	r.collectHooks(backup, volumes)
 	hookSlots := parallelism - runningHooks(volumes)
 	running := 0
+	// captured holds the claims ("<namespace>/<claim>") whose data no
+	// longer depends on the workload: their snapshot is ready to use.
+	captured := map[string]bool{}
 	for i := range volumes.Items {
 		item := &volumes.Items[i]
 		if item.Phase != kbov1.ComponentInProgress {
 			continue
 		}
 		key := types.NamespacedName{Namespace: item.Namespace, Name: jobName(RoleVolumeBackup, string(backup.UID), item.Namespace, item.Name)}
+		if item.Method == kbov1.VolumeMethodSnapshot {
+			job, err := getJob(ctx, r.Reader, key)
+			if err != nil {
+				return err
+			}
+			if job == nil {
+				// The snapshot is not read yet: wait for it, then start
+				// the Job on a claim restored from it.
+				err := r.stepSnapshot(ctx, backup, item, timedOut, func(claim string) error {
+					if err := r.startVolumeJob(ctx, backup, access, expires, item, claim); err != nil {
+						return err
+					}
+					captured[item.Namespace+"/"+item.Name] = item.Phase == kbov1.ComponentInProgress
+					return nil
+				})
+				if err != nil {
+					return err
+				}
+				if item.Phase == kbov1.ComponentInProgress {
+					running++
+				}
+				continue
+			}
+			// The Job reads the claim restored from the snapshot, which
+			// was ready to use when the Job was created.
+			captured[item.Namespace+"/"+item.Name] = true
+		}
 		outcome, err := watchJob(ctx, r.Client, r.Reader, key, timedOut, now)
 		if err != nil {
 			return err
+		}
+		if outcome.Done && item.Method == kbov1.VolumeMethodSnapshot {
+			// The snapshot has been read, or never will be: it and the
+			// claim restored from it go before the item is final.
+			if err := r.deleteSnapshotObjects(ctx, item.Namespace, snapshotName(string(backup.UID), item.Namespace, item.Name)); err != nil {
+				return err
+			}
 		}
 		switch {
 		case !outcome.Done:
@@ -185,15 +225,15 @@ func (r *BackupReconciler) stepVolumes(ctx context.Context, backup *kbov1.Backup
 			running++
 		}
 	}
-	r.stepPostHooks(backup, volumes, &hookSlots, false)
+	r.stepPostHooks(backup, volumes, &hookSlots, captured, false)
 	countVolumes(volumes)
 	return nil
 }
 
-// startVolume creates the Job that copies one claim, or records why the
-// claim cannot be copied now.
+// startVolume starts the copy of one claim: it requests a snapshot of it,
+// or creates the Job that reads it live, or records why the claim cannot
+// be copied now.
 func (r *BackupReconciler) startVolume(ctx context.Context, backup *kbov1.Backup, access *storageAccess, expires time.Time, item *kbov1.VolumeBackupStatus) error {
-	cfg := r.Config
 	var claim corev1.PersistentVolumeClaim
 	if err := r.Reader.Get(ctx, types.NamespacedName{Namespace: item.Namespace, Name: item.Name}, &claim); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -202,14 +242,57 @@ func (r *BackupReconciler) startVolume(ctx context.Context, backup *kbov1.Backup
 		}
 		return err
 	}
+	// The method is chosen once; a volume whose snapshot failed comes back
+	// here with Live.
+	if item.Method == "" {
+		mode := backup.Spec.Volumes.SnapshotOrDefault()
+		if mode == kbov1.VolumeSnapshotNever {
+			item.Method = kbov1.VolumeMethodLive
+		} else {
+			plan, reason, err := r.planSnapshot(ctx, &backup.Spec.Volumes, &claim)
+			if err != nil {
+				return err
+			}
+			switch {
+			case plan != nil:
+				return r.startSnapshot(ctx, backup, item, plan)
+			case mode == kbov1.VolumeSnapshotAlways:
+				item.Phase, item.Method, item.Message = kbov1.ComponentFailed, kbov1.VolumeMethodSnapshot, clip("cannot snapshot the claim: "+reason)
+				return nil
+			default:
+				item.Method = kbov1.VolumeMethodLive
+			}
+		}
+	}
+	return r.startVolumeJob(ctx, backup, access, expires, item, "")
+}
+
+// startVolumeJob creates the Job that copies one claim. With source empty
+// the Job reads the claim itself, next to the pods that use it; else it
+// reads source, the temporary claim restored from the claim's snapshot,
+// which no other pod uses.
+func (r *BackupReconciler) startVolumeJob(ctx context.Context, backup *kbov1.Backup, access *storageAccess, expires time.Time, item *kbov1.VolumeBackupStatus, source string) error {
+	cfg := r.Config
 	consumers, err := claimConsumers(ctx, r.Reader, item.Namespace, item.Name)
 	if err != nil {
 		return err
 	}
-	if len(consumers) > 0 && slices.Contains(claim.Spec.AccessModes, corev1.ReadWriteOncePod) {
-		item.Phase = kbov1.ComponentFailed
-		item.Message = fmt.Sprintf("the claim is ReadWriteOncePod and in use by pod %s: it cannot be mounted a second time", consumers[0].Name)
-		return nil
+	node, mounted := "", source
+	if source == "" {
+		var claim corev1.PersistentVolumeClaim
+		if err := r.Reader.Get(ctx, types.NamespacedName{Namespace: item.Namespace, Name: item.Name}, &claim); err != nil {
+			if apierrors.IsNotFound(err) {
+				item.Phase, item.Message = kbov1.ComponentFailed, "the claim no longer exists"
+				return nil
+			}
+			return err
+		}
+		if len(consumers) > 0 && slices.Contains(claim.Spec.AccessModes, corev1.ReadWriteOncePod) {
+			item.Phase = kbov1.ComponentFailed
+			item.Message = fmt.Sprintf("the claim is ReadWriteOncePod and in use by pod %s: it cannot be mounted a second time", consumers[0].Name)
+			return nil
+		}
+		node, mounted = pinnedNode(consumers), item.Name
 	}
 	enforce, err := enforcedLevel(ctx, r.Reader, item.Namespace)
 	if err != nil {
@@ -219,8 +302,9 @@ func (r *BackupReconciler) startVolume(ctx context.Context, backup *kbov1.Backup
 	if len(consumers) > 0 {
 		consumer = &consumers[0]
 	}
+	// The identity follows the pods of the original claim, also when a
+	// copy of it is read.
 	identity := volumeIdentity(backup.Spec.Volumes.RunAsOrDefault(), enforce, consumer, item.Name, nil, false)
-	node := pinnedNode(consumers)
 
 	prefix := layout.VolumePrefix(backup.Name, item.Namespace, item.Name)
 	token, err := access.token(gateway.AccessAdmin, prefix, "backup/"+backup.Name+"/volume/"+item.Namespace+"/"+item.Name, expires)
@@ -238,9 +322,10 @@ func (r *BackupReconciler) startVolume(ctx context.Context, backup *kbov1.Backup
 			corev1.EnvVar{Name: EnvNamespace, Value: item.Namespace},
 			corev1.EnvVar{Name: EnvClaim, Value: item.Name},
 			corev1.EnvVar{Name: EnvRunAs, Value: identity.RunAs},
+			corev1.EnvVar{Name: EnvVolumeMethod, Value: string(item.Method)},
 		),
 		Volumes: []corev1.Volume{tmp, {Name: "data", VolumeSource: corev1.VolumeSource{
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: item.Name, ReadOnly: true},
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: mounted, ReadOnly: true},
 		}}},
 		Mounts:      []corev1.VolumeMount{tmpMount, {Name: "data", MountPath: VolumeMountPath, ReadOnly: true}},
 		Pod:         identity.Pod,

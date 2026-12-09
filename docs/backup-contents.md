@@ -87,6 +87,7 @@ other cluster or at any other time. They are exported only when
 | the ConfigMap `kube-root-ca.crt` in every namespace | published by the cluster with its own CA |
 | APIServices labelled `kube-aggregator.kubernetes.io/automanaged` | created by the API server for its built-in groups |
 | FlowSchemas and PriorityLevelConfigurations annotated `apf.kubernetes.io/autoupdate-spec: "true"` | the API server's defaults, kept up to date by itself |
+| VolumeSnapshots and claims labelled `app.kubernetes.io/managed-by: kbo` and `app.kubernetes.io/component: volume-snapshot` | kbo reads a volume through them while a backup runs and deletes them afterwards; restored, they would take a snapshot again or wait for one that is gone |
 
 Pods, Jobs and ReplicaSets without a controller owner are exported.
 
@@ -131,14 +132,24 @@ selector, of any provisioner. Left out:
 | used by a BackupStorage of type `pvc` | not listed |
 | not bound, or being deleted | `Skipped`, with the reason |
 | `volumeMode: Block` | `Failed`, with the reason |
-| `ReadWriteOncePod` and in use by a pod | `Failed`: it cannot be mounted a second time |
+| `ReadWriteOncePod`, in use by a pod and read live | `Failed`: it cannot be mounted a second time (a copy from a snapshot does not mount it) |
 
 A failed claim makes the backup `PartiallyFailed`, because the backup
 then lacks data its spec asked for; annotate the claim to leave it out on
 purpose.
 
-The archive is a PAX tar of the volume's file tree, read from the live
-file system on the node:
+A claim is read in one of two ways, recorded as `method` in its status
+item and in its descriptor (`volume.method` of `artifact.json`):
+
+- **Snapshot**: from a temporary claim restored from a CSI VolumeSnapshot
+  of the claim, taken at one instant (the default where the claim's CSI
+  driver supports it; see
+  [deployment.md](deployment.md#volume-snapshots));
+- **Live**: from the claim itself, mounted next to the workload on its
+  node. A descriptor without `method` was written by a kbo version
+  without snapshots and is a live copy.
+
+Either way the archive is a PAX tar of the volume's file tree:
 
 - **Kept**: directories, regular files, symbolic links, hard links (the
   second and later links to one inode become link entries), FIFOs;
@@ -153,11 +164,15 @@ file system on the node:
   size in its header, and one that grows is cut there, each with a
   warning. Warnings do not fail the volume.
 
-The copy is file-level and not taken at one instant: files written
-during the copy may be caught in between. Applications that need a
-consistent state (databases) should write a dump into the volume first,
-or stop writing while their volume is copied; a pre-backup and a
-post-backup hook in the pod's annotations do that from the backup itself
+A live copy is file-level and not taken at one instant: files written
+during the copy may be caught in between, which is what the warnings
+about changing files are for. A copy from a snapshot holds the files of
+the snapshot's instant and has none of them; it is crash-consistent,
+like the volume after a power cut. Applications that need more than that
+(a database that keeps data in memory, a live copy of any database)
+should write a dump into the volume first, or stop writing while their
+volume is copied or snapshotted; a pre-backup and a post-backup hook in
+the pod's annotations do that from the backup itself
 ([deployment.md](deployment.md#application-hooks)).
 
 ## What else could be backed up
@@ -169,7 +184,7 @@ today.
 | Item | Today |
 |---|---|
 | Helm release history | Already in the manifests: Helm stores each release as a Secret (type `helm.sh/release.v1`) in the release's namespace, so it is backed up and restored with that namespace |
-| CSI volume snapshots | Not used: volume data is copied file by file from the live file system. Snapshots through CSI would give a copy of one instant ([ROADMAP.md](../ROADMAP.md)) |
+| CSI volume snapshots | Used to read a volume at one instant, then deleted: the backup holds the files, not the snapshot. A snapshot alone stays in the storage system of the volume and is no backup when that system is lost |
 | Container images of the workloads | Not stored: the manifests name the images, and a restore pulls them again. A list of the images in use helps to mirror them in advance, for registries that may change or disappear |
 | Node-level files | Not in any backup: on k3s the server token (`/var/lib/rancher/k3s/server/token`) and `/etc/rancher/k3s/registries.yaml`, the encryption configuration of the API server, and on kubeadm `/etc/kubernetes/pki` and the static Pod manifests. Back them up with the node's own tools; the token and the PKI are needed to restore a datastore snapshot |
 | Cluster CA and service-account signing keys | Not in the manifests. On k3s with embedded etcd they are also kept in the datastore, encrypted with the server token; on kubeadm they exist only as files in `/etc/kubernetes/pki` (`ca.key`, `sa.key`). Without the same keys, restored tokens and kubeconfigs are not accepted |

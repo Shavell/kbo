@@ -66,6 +66,9 @@ type BackupReconciler struct {
 // +kubebuilder:rbac:groups="",resources=pods;persistentvolumeclaims;persistentvolumes;namespaces;nodes;events,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods/exec,verbs=get;create
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=create;delete
+// +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshots,verbs=get;list;create;delete
+// +kubebuilder:rbac:groups=snapshot.storage.k8s.io,resources=volumesnapshotclasses,verbs=get;list
 
 // Reconcile moves one Backup forward.
 func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -81,8 +84,12 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		// never be mistaken for a new run.
 		return ctrl.Result{}, nil
 	}
+	// The finalizer is patched in, not updated: an update sends the spec
+	// back in its canonical form ("30m" becomes "30m0s"), which the
+	// immutability rule of the spec refuses.
+	original := backup.DeepCopy()
 	if controllerutil.AddFinalizer(&backup, kbov1.Finalizer) {
-		if err := r.Update(ctx, &backup); err != nil {
+		if err := r.Patch(ctx, &backup, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); err != nil {
 			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
 		}
 	}
@@ -289,6 +296,11 @@ func partsFinished(status *kbov1.BackupStatus) bool {
 // The index is written before the status says the run is over: when the
 // write fails the run stays in progress and finish is tried again.
 func (r *BackupReconciler) finish(ctx context.Context, backup *kbov1.Backup) error {
+	if mayHaveSnapshots(backup) {
+		if err := r.removeSnapshots(ctx, backup); err != nil {
+			return err
+		}
+	}
 	final := backup.Status.DeepCopy()
 	now := metav1.NewTime(r.Config.now())
 	var parts []kbov1.ComponentPhase
@@ -439,6 +451,10 @@ func (r *BackupReconciler) finalize(ctx context.Context, backup *kbov1.Backup) (
 	if !controllerutil.ContainsFinalizer(backup, kbov1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
+	// A run deleted while it reads snapshots leaves none behind.
+	if err := r.removeSnapshots(ctx, backup); err != nil {
+		return ctrl.Result{}, err
+	}
 	// A run deleted while it is in progress still runs the post-backup
 	// hooks of the pods whose pre-backup hooks ran.
 	if result, waits, err := r.settleHooksAndSave(ctx, backup); waits || err != nil {
@@ -458,8 +474,9 @@ func (r *BackupReconciler) finalize(ctx context.Context, backup *kbov1.Backup) (
 		}
 		return ctrl.Result{RequeueAfter: notReadyRequeue}, nil
 	}
+	original := backup.DeepCopy()
 	controllerutil.RemoveFinalizer(backup, kbov1.Finalizer)
-	if err := r.Update(ctx, backup); err != nil {
+	if err := r.Patch(ctx, backup, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	return ctrl.Result{}, nil

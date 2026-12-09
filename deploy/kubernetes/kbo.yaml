@@ -420,8 +420,10 @@ spec:
                         default: true
                         description: |-
                           Enabled runs the hooks that workload pods declare in their
-                          annotations: a pre-backup command before their claims are copied and
-                          a post-backup command after. false copies the volumes without them.
+                          annotations: a pre-backup command before their claims are copied or
+                          snapshotted and a post-backup command after (for a claim read from a
+                          snapshot, as soon as the snapshot is ready to use). false copies the
+                          volumes without them.
                         type: boolean
                     type: object
                   includedNamespaces:
@@ -557,6 +559,29 @@ spec:
                     - Auto
                     - Root
                     - Workload
+                    type: string
+                  snapshot:
+                    default: IfAvailable
+                    description: |-
+                      Snapshot selects how a volume is read. IfAvailable (default) takes a
+                      CSI VolumeSnapshot of the claim, reads a temporary claim restored
+                      from it and deletes both afterwards; a claim that cannot be
+                      snapshotted (not a CSI volume, the VolumeSnapshot API not served, no
+                      VolumeSnapshotClass for its driver) is read live, as with Never.
+                      Always fails such a volume instead. Never reads every claim live,
+                      mounted next to the workload.
+                    enum:
+                    - Never
+                    - IfAvailable
+                    - Always
+                    type: string
+                  snapshotClassName:
+                    description: |-
+                      SnapshotClassName names the VolumeSnapshotClass of the snapshots. Its
+                      driver must be the claim's CSI driver; a claim of another driver
+                      cannot be snapshotted. Unset picks, per claim, the class of the
+                      claim's driver annotated as the default, else the first one by name.
+                    maxLength: 253
                     type: string
                 type: object
             required:
@@ -921,6 +946,14 @@ spec:
                           type: integer
                         message:
                           description: Message explains a failed or skipped volume.
+                          type: string
+                        method:
+                          description: |-
+                            Method says how the volume is read: Snapshot or Live. It is set when
+                            the copy starts.
+                          enum:
+                          - Snapshot
+                          - Live
                           type: string
                         name:
                           description: Name of the PersistentVolumeClaim.
@@ -1428,8 +1461,10 @@ spec:
                                 default: true
                                 description: |-
                                   Enabled runs the hooks that workload pods declare in their
-                                  annotations: a pre-backup command before their claims are copied and
-                                  a post-backup command after. false copies the volumes without them.
+                                  annotations: a pre-backup command before their claims are copied or
+                                  snapshotted and a post-backup command after (for a claim read from a
+                                  snapshot, as soon as the snapshot is ready to use). false copies the
+                                  volumes without them.
                                 type: boolean
                             type: object
                           includedNamespaces:
@@ -1566,6 +1601,29 @@ spec:
                             - Auto
                             - Root
                             - Workload
+                            type: string
+                          snapshot:
+                            default: IfAvailable
+                            description: |-
+                              Snapshot selects how a volume is read. IfAvailable (default) takes a
+                              CSI VolumeSnapshot of the claim, reads a temporary claim restored
+                              from it and deletes both afterwards; a claim that cannot be
+                              snapshotted (not a CSI volume, the VolumeSnapshot API not served, no
+                              VolumeSnapshotClass for its driver) is read live, as with Never.
+                              Always fails such a volume instead. Never reads every claim live,
+                              mounted next to the workload.
+                            enum:
+                            - Never
+                            - IfAvailable
+                            - Always
+                            type: string
+                          snapshotClassName:
+                            description: |-
+                              SnapshotClassName names the VolumeSnapshotClass of the snapshots. Its
+                              driver must be the claim's CSI driver; a claim of another driver
+                              cannot be snapshotted. Unset picks, per claim, the class of the
+                              claim's driver annotated as the default, else the first one by name.
+                            maxLength: 253
                             type: string
                         type: object
                     required:
@@ -2807,6 +2865,18 @@ rules:
   - apiGroups: [""]
     resources: [pods/exec]
     verbs: [get, create]
+  # Volumes read from a CSI snapshot: the VolumeSnapshot of a claim and the
+  # temporary claim restored from it, next to the claim, deleted after the
+  # copy. Without the snapshot API in the cluster these rules are unused.
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [create, delete]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshots]
+    verbs: [get, list, create, delete]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshotclasses]
+    verbs: [get, list]
   # The PersistentVolume that mounts an NFS storage into its gateway.
   - apiGroups: [""]
     resources: [persistentvolumes]

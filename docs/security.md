@@ -48,7 +48,7 @@ a **Restore** can apply any object of a backup with the restore agent's
 
 | Pod | Namespace | Kubernetes API | Storage | Privileges |
 |---|---|---|---|---|
-| manager | operator | its kinds; Jobs everywhere; Deployments, Services, Secrets and claims of the operator namespace; create and delete PersistentVolumes (NFS); read pods, claims, namespaces, nodes and events; `get` and `create` on `pods/exec` for hooks (chart value `rbac.hooks`) | through the gateway, admin tokens valid 10 minutes | non-root `65532`, `restricted` |
+| manager | operator | its kinds; Jobs everywhere; Deployments, Services, Secrets and claims of the operator namespace; create and delete PersistentVolumes (NFS); create and delete VolumeSnapshots and claims in any namespace (volumes read from a snapshot), read VolumeSnapshotClasses; read pods, claims, namespaces, nodes and events; `get` and `create` on `pods/exec` for hooks (chart value `rbac.hooks`) | through the gateway, admin tokens valid 10 minutes | non-root `65532`, `restricted` |
 | gateway | operator | none (`automountServiceAccountToken: false`) | the credentials or the mount | non-root (`spec.gateway.runAsUser`), `restricted` |
 | etcd agent | operator | none | a token for its directory | user 0, every capability dropped, read-only `hostPath` on a control-plane node, host network for a local etcd; `privileged` level |
 | manifests agent | operator | `get` and `list` on every resource, Secrets included | a token for its directory | non-root, `restricted` |

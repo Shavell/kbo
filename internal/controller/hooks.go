@@ -549,12 +549,15 @@ func hookWarning(volumes *kbov1.VolumesBackupStatus, item *kbov1.VolumeBackupSta
 // stepPostHooks settles the hooks of pods whose claims are all done: a
 // pre-backup hook that never started is skipped, and the post-backup hook
 // runs, whatever the copies' outcome, unless the pre-backup hook was
-// skipped. With force (the run was ended or deleted) the claims are not
-// waited for.
-func (r *BackupReconciler) stepPostHooks(backup *kbov1.Backup, volumes *kbov1.VolumesBackupStatus, slots *int, force bool) {
+// skipped. A claim is done when its copy ended or when it is in captured
+// ("<namespace>/<claim>"): read from a snapshot that is ready to use, so
+// that the application need not wait for the copy. With force (the run was
+// ended or deleted) the claims are not waited for.
+func (r *BackupReconciler) stepPostHooks(backup *kbov1.Backup, volumes *kbov1.VolumesBackupStatus, slots *int, captured map[string]bool, force bool) {
 	done := map[string]bool{}
 	for _, item := range volumes.Items {
-		done[item.Namespace+"/"+item.Name] = item.Phase.Finished()
+		key := item.Namespace + "/" + item.Name
+		done[key] = item.Phase.Finished() || captured[key]
 	}
 	now := metav1.NewTime(r.Config.now())
 	for i := range volumes.Hooks {
@@ -628,6 +631,6 @@ func (r *BackupReconciler) settleHooks(backup *kbov1.Backup) bool {
 	}
 	r.collectHooks(backup, volumes)
 	slots := backup.Spec.Volumes.ParallelismOrDefault() - runningHooks(volumes)
-	r.stepPostHooks(backup, volumes, &slots, true)
+	r.stepPostHooks(backup, volumes, &slots, nil, true)
 	return !hooksSettled(volumes)
 }

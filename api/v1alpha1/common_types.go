@@ -32,10 +32,12 @@ const (
 	// AnnotationVolume carries "<namespace>/<claim>" on a volume Job.
 	AnnotationVolume = GroupName + "/volume"
 	// AnnotationPreBackup on a pod holds a shell command (run with
-	// "/bin/sh -c" in the pod) that runs before the pod's claims are copied.
+	// "/bin/sh -c" in the pod) that runs before the pod's claims are copied
+	// or snapshotted.
 	AnnotationPreBackup = GroupName + "/pre-backup"
 	// AnnotationPostBackup on a pod holds a shell command that runs after
-	// the pod's claims were copied, also when a copy failed.
+	// the pod's claims were copied, also when a copy failed; for a claim
+	// read from a snapshot, as soon as the snapshot is ready to use.
 	AnnotationPostBackup = GroupName + "/post-backup"
 	// AnnotationHookContainer on a pod names the container the hooks run
 	// in; the first container by default.
@@ -50,6 +52,10 @@ const (
 	Finalizer = GroupName + "/finalizer"
 	// ManagedByValue is the value of LabelManagedBy and the field manager name.
 	ManagedByValue = "kbo"
+	// ComponentVolumeSnapshot is the value of LabelComponent on the
+	// VolumeSnapshots and temporary claims of volumes read from a
+	// snapshot. They exist only during a run and are never exported.
+	ComponentVolumeSnapshot = "volume-snapshot"
 )
 
 // Condition types.

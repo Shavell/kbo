@@ -17,6 +17,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`Fail` or `Continue`). The manager runs them through `pods/exec` and
   records each hook in `status.volumes.hooks`; `spec.volumes.hooks.enabled`
   turns them off for a run, the chart value `rbac.hooks` for the cluster.
+- Volume backups from CSI snapshots: with `spec.volumes.snapshot`
+  `IfAvailable` (the default) a claim of a CSI driver with a
+  VolumeSnapshotClass is read from a VolumeSnapshot through a temporary
+  claim, at one instant and away from the workload; both are deleted
+  after the copy, at the run's timeout and when the Backup is deleted.
+  Other claims are read live as before; `Always` fails them instead and
+  `Never` reads every claim live. `spec.volumes.snapshotClassName` picks
+  the class. The method (`Snapshot` or `Live`) is in each volume's status
+  and descriptor, and `kbo storage show` prints it.
+- Hooks and snapshots together: the pre-backup hook runs before the
+  VolumeSnapshot is requested and the post-backup hook as soon as the
+  snapshots of the pod's claims are ready to use, so the application is
+  paused only for the snapshot, not for the copy.
+- `make e2e-snapshots`: the end-to-end test of snapshot backups with the
+  CSI hostpath driver on k3d, also with a hook.
+
+### Changed
+
+- The chart's ClusterRole lets the operator create and delete
+  VolumeSnapshots and PersistentVolumeClaims in every namespace and read
+  VolumeSnapshotClasses. A cluster that serves the VolumeSnapshot API now
+  backs up its CSI claims from snapshots by default; set
+  `spec.volumes.snapshot: Never` to keep live copies.
+
+### Fixed
+
+- A Backup whose spec has a duration in a short form (`ttl: 720h`,
+  `timeout: 30m`) no longer stays without a phase: the operator patches
+  its finalizer instead of updating the object, which sent the spec back
+  as `720h0m0s` and was refused as a change of the immutable spec.
 
 ## [0.4.0] - 2026-12-09
 
