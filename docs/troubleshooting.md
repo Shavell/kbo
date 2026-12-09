@@ -149,7 +149,7 @@ way. Outside the chart pass `--namespace` and `--image`
 
 ### Images cannot be pulled
 
-**Symptom.** A storage stays `Pending` with
+**Symptom.** A storage is `Unavailable` with
 `The storage gateway does not start: ErrImagePull: …` or
 `ImagePullBackOff: …`, or a part shows
 `the agent's pod waits: ImagePullBackOff: …`.
@@ -222,9 +222,10 @@ a format it cannot read.
 
 ## Storages
 
-A storage that cannot be used is `Pending` (the gateway is not running
-yet) or `Unavailable` (the gateway runs but its probe fails); the
-`Ready` condition and a Warning Event carry the same message.
+A storage that cannot be used is `Unavailable`; only a new storage
+whose gateway is being created shows `Pending` first. The message is
+also in the `Ready` condition, and a storage that was ready records a
+Warning Event with it when it stops being ready.
 
 ### A Secret is missing or incomplete
 

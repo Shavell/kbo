@@ -43,8 +43,9 @@ on macOS the binary is the storage tool and the MCP server.
 - Flags follow Go's `flag` package: `-name` and `--name` are the same,
   a value goes after `=` or a space, and a boolean is turned off with
   `--name=false`. `kbo storage` also accepts flags after its arguments.
-- `-h` or `--help` prints the usage of a command and exits with 0
-  (`kbo gateway` has no flags and ignores them).
+- `-h` or `--help` prints the usage of a command and exits with 0.
+  `kbo agent` prints its usage with exit status 2, and `kbo gateway`
+  takes no arguments and ignores them.
 - `kbo manager`, `kbo gateway` and `kbo mcp` stop cleanly on `SIGTERM`
   or `SIGINT`.
 - Errors go to standard error as `kbo <command>: <error>`.
