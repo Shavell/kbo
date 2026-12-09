@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
 	"github.com/Shavell/kbo/internal/gateway"
@@ -424,6 +426,64 @@ func TestSnapshotTimeoutAndDeletionLeaveNothing(t *testing.T) {
 	e = newSnapshotEnv(t, kbov1.VolumeSnapshotAlways, false)
 	if err := e.r.removeSnapshots(context.Background(), e.backup); err != nil {
 		t.Fatalf("removeSnapshots without the API: %v", err)
+	}
+}
+
+// A temporary claim that is refused, or a snapshot that disappears before
+// it is read, falls back to a live copy with IfAvailable and fails the
+// volume with Always; nothing of the snapshot is left either way.
+func TestRefusedClaimAndLostSnapshot(t *testing.T) {
+	for _, mode := range []kbov1.VolumeSnapshotMode{kbov1.VolumeSnapshotIfAvailable, kbov1.VolumeSnapshotAlways} {
+		t.Run("refused claim/"+string(mode), func(t *testing.T) {
+			e := newSnapshotEnv(t, mode, true, snapshotClass("default", testDriver, true))
+			e.step(false)
+			e.setSnapshotStatus(map[string]any{"readyToUse": true})
+			e.r.Client = interceptor.NewClient(e.c.(client.WithWatch), interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+						return apierrors.NewForbidden(corev1.Resource("persistentvolumeclaims"), obj.GetName(), errors.New("exceeded quota"))
+					}
+					return c.Create(ctx, obj, opts...)
+				},
+			})
+			item := e.step(false)
+			if e.snapshot() != nil || e.claimExists(e.name()) {
+				t.Fatal("the snapshot or the temporary claim is left after the refusal")
+			}
+			checkFallback(t, e, mode, item, "exceeded quota")
+		})
+		t.Run("lost snapshot/"+string(mode), func(t *testing.T) {
+			e := newSnapshotEnv(t, mode, true, snapshotClass("default", testDriver, true))
+			e.step(false)
+			if err := e.c.Delete(context.Background(), e.snapshot()); err != nil {
+				t.Fatal(err)
+			}
+			checkFallback(t, e, mode, e.step(false), "disappeared")
+		})
+	}
+}
+
+// checkFallback checks a volume whose snapshot could not be used: failed
+// with Always, read live (and refused: the claim is ReadWriteOncePod and in
+// use) with IfAvailable, with an Event that says why.
+func checkFallback(t *testing.T, e *snapshotEnv, mode kbov1.VolumeSnapshotMode, item *kbov1.VolumeBackupStatus, reason string) {
+	t.Helper()
+	if mode == kbov1.VolumeSnapshotAlways {
+		if item.Phase != kbov1.ComponentFailed || !strings.Contains(item.Message, reason) {
+			t.Fatalf("Always: phase %s, message %q", item.Phase, item.Message)
+		}
+		return
+	}
+	if item.Method != kbov1.VolumeMethodLive || !strings.Contains(item.Message, "ReadWriteOncePod") {
+		t.Fatalf("IfAvailable: method %s, phase %s, message %q", item.Method, item.Phase, item.Message)
+	}
+	select {
+	case ev := <-e.events.Events:
+		if !strings.Contains(ev, "SnapshotUnavailable") || !strings.Contains(ev, reason) {
+			t.Fatalf("event = %q", ev)
+		}
+	default:
+		t.Fatal("no event explains the fallback")
 	}
 }
 
