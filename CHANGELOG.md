@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failed backup whose storage could not be reached when it failed kept
   the chunks it had stored until the Backup was deleted; they are now
   removed when the storage is ready again.
+- A part of a backup that failed half way (its storage went down) left
+  its chunks, and with S3 pending multipart uploads, next to the parts of
+  a `PartiallyFailed` backup; they are now removed before the index is
+  written.
 - S3: a multipart upload that a killed gateway, or a server that was
   down when the upload failed, left pending no longer stays in the
   bucket for good: deleting a backup or writing a part again aborts the

@@ -398,6 +398,11 @@ func (r *BackupReconciler) finish(ctx context.Context, backup *kbov1.Backup) err
 			final.Path = ""
 		}
 	} else {
+		// What a failed part stored before it failed is no part of the
+		// backup: its chunks, and uploads it left pending, go (best effort).
+		for _, prefix := range failedParts(backup.Name, final) {
+			_, _ = gw.DeletePrefix(ctx, prefix)
+		}
 		index := layout.Index{FormatVersion: int(final.FormatVersion), Backup: kbov1.Backup{
 			TypeMeta: metav1.TypeMeta{APIVersion: kbov1.GroupVersion.String(), Kind: "Backup"},
 			ObjectMeta: metav1.ObjectMeta{
@@ -417,6 +422,26 @@ func (r *BackupReconciler) finish(ctx context.Context, backup *kbov1.Backup) err
 	}
 	backup.Status = *final
 	return nil
+}
+
+// failedParts returns the artifact directories of the parts of a run that
+// failed and so may hold some of their data.
+func failedParts(backup string, status *kbov1.BackupStatus) []string {
+	var prefixes []string
+	if e := status.Etcd; e != nil && e.Phase == kbov1.ComponentFailed {
+		prefixes = append(prefixes, layout.EtcdPrefix(backup))
+	}
+	if m := status.Manifests; m != nil && m.Phase == kbov1.ComponentFailed {
+		prefixes = append(prefixes, layout.ManifestsPrefix(backup))
+	}
+	if v := status.Volumes; v != nil {
+		for i := range v.Items {
+			if item := &v.Items[i]; item.Phase == kbov1.ComponentFailed {
+				prefixes = append(prefixes, layout.VolumePrefix(backup, item.Namespace, item.Name))
+			}
+		}
+	}
+	return prefixes
 }
 
 // indexFormat returns the storage format of a backup's index: the format

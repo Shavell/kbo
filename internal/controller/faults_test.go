@@ -160,3 +160,40 @@ func TestFailedRunRemovesItsDataLater(t *testing.T) {
 		t.Fatalf("path = %q after the data was removed, want empty", f.backup.Status.Path)
 	}
 }
+
+// A copy that failed half way (its storage went down, the retry could not
+// clear it) leaves chunks and pending uploads in its directory; the index
+// does not list them, and the finished run removes them. The copies that
+// completed stay.
+func TestFinishRemovesWhatFailedPartsStored(t *testing.T) {
+	f := newHookFixture(t, 2, gatewaySecret())
+	f.r.Recorder = events.NewFakeRecorder(16)
+	s := newFakeStore(t)
+	f.r.Open = func(context.Context, string) (gatewayClient, error) { return fakeGateway{s}, nil }
+	ctx := context.Background()
+	failed := layout.VolumePrefix("b", "shop", "logs") + "/data.tar.zst.00000"
+	kept := layout.VolumePrefix("b", "shop", "data") + "/data.tar.zst.00000"
+	for _, key := range []string{failed, kept} {
+		if _, err := s.Put(ctx, key, strings.NewReader("chunk")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.backup.Status.Path = layout.BackupPrefix("b")
+	f.backup.Status.Volumes = &kbov1.VolumesBackupStatus{Items: []kbov1.VolumeBackupStatus{
+		{Namespace: "shop", Name: "data", Phase: kbov1.ComponentCompleted},
+		{Namespace: "shop", Name: "logs", Phase: kbov1.ComponentFailed, Message: "storage unavailable"},
+	}}
+	countVolumes(f.backup.Status.Volumes)
+	if err := f.r.finish(ctx, f.backup); err != nil {
+		t.Fatal(err)
+	}
+	if f.backup.Status.Phase != kbov1.BackupPartiallyFailed {
+		t.Fatalf("phase = %s, want PartiallyFailed", f.backup.Status.Phase)
+	}
+	if _, err := s.Stat(ctx, failed); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the chunk of the failed copy is still stored: %v", err)
+	}
+	if _, err := s.Stat(ctx, kept); err != nil {
+		t.Fatalf("the completed copy lost its chunk: %v", err)
+	}
+}

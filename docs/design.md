@@ -715,7 +715,8 @@ cached.
    `status.formatVersion`) has format 2 when an incremental volume copy
    completed, else 1. Before the index,
    the VolumeSnapshots and temporary claims of the run that still exist
-   are deleted (§5.4). `Failed` (no part completed) removes what was
+   are deleted (§5.4), and so is what a failed part stored before it
+   failed (best effort). `Failed` (no part completed) removes what was
    stored; when the storage cannot be reached then, the finished run
    removes it once the storage is ready again, and `status.path` is
    cleared when nothing is left. An index that cannot be written is
