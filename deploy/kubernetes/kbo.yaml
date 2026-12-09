@@ -435,6 +435,51 @@ spec:
                     maxItems: 256
                     type: array
                     x-kubernetes-list-type: set
+                  incremental:
+                    default: {}
+                    description: |-
+                      Incremental configures incremental copies, which store only what
+                      changed since an earlier copy of the same claim.
+                    properties:
+                      changeDetection:
+                        default: Metadata
+                        description: |-
+                          ChangeDetection selects how an unchanged file is recognized.
+                          Metadata (default): size, modification time, mode, owner and
+                          extended attributes match the parent's, and so do the change time and
+                          the inode number; a file whose change time or inode differs is read
+                          and compared by checksum. Content: every file whose metadata matches
+                          is read and compared by checksum, which reads the whole volume.
+                        enum:
+                        - Metadata
+                        - Content
+                        type: string
+                      fullEvery:
+                        description: |-
+                          FullEvery bounds a chain: a volume whose newest copy is the
+                          (fullEvery-1)th incremental copy after a full one is copied in full
+                          again, so that a restore reads at most fullEvery copies. A
+                          BackupSchedule sets it from its own spec.fullEvery. Defaults to 7.
+                        format: int32
+                        maximum: 100
+                        minimum: 1
+                        type: integer
+                      mode:
+                        default: Never
+                        description: |-
+                          Mode selects how volumes are copied. Never (default) copies every
+                          volume in full. Auto copies a volume incrementally when an earlier
+                          copy of the same claim can be its parent: the newest restorable
+                          Backup in the same storage (made by the same schedule, or for a
+                          Backup of no schedule by no schedule; not imported) whose copy of the
+                          claim completed, was made of the same claim (UID and
+                          PersistentVolume) and has a file index; and its chain is shorter
+                          than fullEvery. Otherwise the volume is copied in full.
+                        enum:
+                        - Never
+                        - Auto
+                        type: string
+                    type: object
                   labelSelector:
                     description: LabelSelector limits the copy to PersistentVolumeClaims
                       with matching labels.
@@ -939,6 +984,24 @@ spec:
                             compression.
                           format: int64
                           type: integer
+                        bytesSaved:
+                          description: |-
+                            BytesSaved is the size of the file contents an incremental copy did
+                            not store again because its parents hold them.
+                          format: int64
+                          type: integer
+                        claimUID:
+                          description: |-
+                            ClaimUID and VolumeName identify the claim that was copied: its UID
+                            and its PersistentVolume. A claim created again under the same name
+                            starts a new chain with a full copy.
+                          type: string
+                        depth:
+                          description: |-
+                            Depth is the copy's place in its chain: 0 for a full copy, 1 for the
+                            first incremental copy after it.
+                          format: int32
+                          type: integer
                         files:
                           description: Files is the number of files, directories and
                             links in the archive.
@@ -964,6 +1027,11 @@ spec:
                         node:
                           description: Node the volume was read on.
                           type: string
+                        parent:
+                          description: |-
+                            Parent is the Backup whose copy of the claim an incremental copy is
+                            based on. Its data is kept as long as this Backup exists.
+                          type: string
                         phase:
                           description: Phase of the copy.
                           enum:
@@ -979,6 +1047,18 @@ spec:
                             storage.
                           format: int64
                           type: integer
+                        type:
+                          description: |-
+                            Type says whether the copy is Full or Incremental. It is planned when
+                            the run starts and final when the copy completed; a copy without a
+                            type was made by a version of kbo without file indexes and cannot be
+                            the parent of an incremental copy.
+                          enum:
+                          - Full
+                          - Incremental
+                          type: string
+                        volumeName:
+                          type: string
                         warnings:
                           description: Warnings is the number of files that could
                             not be read completely.
@@ -1125,8 +1205,22 @@ spec:
                 - Forbid
                 - Allow
                 type: string
+              fullEvery:
+                default: 7
+                description: |-
+                  FullEvery bounds the chains of incremental volume copies of the
+                  schedule's Backups (template spec.volumes.incremental.mode: Auto): a
+                  volume is copied in full at least every fullEvery Backups that copy
+                  it. It is written into every Backup as
+                  spec.volumes.incremental.fullEvery. Defaults to 7.
+                format: int32
+                maximum: 100
+                minimum: 1
+                type: integer
               retention:
-                description: Retention says which backups of the schedule are kept.
+                description: |-
+                  Retention says which backups of the schedule are kept. A Backup that
+                  a kept Backup's incremental volume copy depends on is kept as well.
                 properties:
                   keepDaily:
                     description: KeepDaily keeps the newest backup of each of the
@@ -1476,6 +1570,51 @@ spec:
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                          incremental:
+                            default: {}
+                            description: |-
+                              Incremental configures incremental copies, which store only what
+                              changed since an earlier copy of the same claim.
+                            properties:
+                              changeDetection:
+                                default: Metadata
+                                description: |-
+                                  ChangeDetection selects how an unchanged file is recognized.
+                                  Metadata (default): size, modification time, mode, owner and
+                                  extended attributes match the parent's, and so do the change time and
+                                  the inode number; a file whose change time or inode differs is read
+                                  and compared by checksum. Content: every file whose metadata matches
+                                  is read and compared by checksum, which reads the whole volume.
+                                enum:
+                                - Metadata
+                                - Content
+                                type: string
+                              fullEvery:
+                                description: |-
+                                  FullEvery bounds a chain: a volume whose newest copy is the
+                                  (fullEvery-1)th incremental copy after a full one is copied in full
+                                  again, so that a restore reads at most fullEvery copies. A
+                                  BackupSchedule sets it from its own spec.fullEvery. Defaults to 7.
+                                format: int32
+                                maximum: 100
+                                minimum: 1
+                                type: integer
+                              mode:
+                                default: Never
+                                description: |-
+                                  Mode selects how volumes are copied. Never (default) copies every
+                                  volume in full. Auto copies a volume incrementally when an earlier
+                                  copy of the same claim can be its parent: the newest restorable
+                                  Backup in the same storage (made by the same schedule, or for a
+                                  Backup of no schedule by no schedule; not imported) whose copy of the
+                                  claim completed, was made of the same claim (UID and
+                                  PersistentVolume) and has a file index; and its chain is shorter
+                                  than fullEvery. Otherwise the volume is copied in full.
+                                enum:
+                                - Never
+                                - Auto
+                                type: string
+                            type: object
                           labelSelector:
                             description: LabelSelector limits the copy to PersistentVolumeClaims
                               with matching labels.

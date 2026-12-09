@@ -63,7 +63,7 @@ func archiveOf(t *testing.T, s store.Store, backup string) map[string]*tar.Heade
 	tr := tar.NewReader(rc)
 	for {
 		hdr, err := tr.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -93,7 +93,7 @@ func deletionsOf(t *testing.T, s store.Store, backup string) []layout.Deletion {
 	r := layout.NewDeletionReader(rc)
 	for {
 		d, err := r.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return out
 		}
 		if err != nil {
@@ -119,7 +119,7 @@ func indexOf(t *testing.T, s store.Store, backup string) []layout.FileEntry {
 	r := layout.NewFileIndexReader(rc, desc.Volume.Depth())
 	for {
 		e, err := r.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return out
 		}
 		if err != nil {

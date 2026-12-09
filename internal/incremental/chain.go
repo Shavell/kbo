@@ -69,8 +69,7 @@ func ReadChain(ctx context.Context, layers []Layer) (*Chain, error) {
 		}
 		c.Descriptors = append(c.Descriptors, desc)
 	}
-	for i := len(c.Descriptors) - 1; i >= 0; i-- {
-		desc := c.Descriptors[i]
+	for i, desc := range slices.Backward(c.Descriptors) {
 		inc := desc.Volume.Incremental
 		switch {
 		case i == 0 && inc != nil:
@@ -178,7 +177,7 @@ func (m *merger) run(w io.Writer) error {
 			return err
 		}
 		e, err := index.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -232,7 +231,7 @@ func (r *layerReader) find(e layout.FileEntry) (*tar.Header, error) {
 				return nil, fmt.Errorf("%w: the archive in backup %s lacks %q, which the file index places there", ErrBrokenChain, r.backup, e.Path)
 			}
 			hdr, err := r.tr.Next()
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				r.eof = true
 				continue
 			}

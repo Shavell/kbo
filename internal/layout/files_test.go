@@ -74,7 +74,7 @@ func TestFileIndexRoundTrip(t *testing.T) {
 			t.Errorf("read %+v, want %+v", got, want)
 		}
 	}
-	if _, err := r.Next(); err != io.EOF {
+	if _, err := r.Next(); !errors.Is(err, io.EOF) {
 		t.Errorf("after the last entry: %v, want EOF", err)
 	}
 }
@@ -105,7 +105,7 @@ func TestFileIndexRefuses(t *testing.T) {
 			for err == nil {
 				_, err = r.Next()
 			}
-			if err == io.EOF || !errors.Is(err, ErrInvalidFileIndex) || !strings.Contains(err.Error(), tc.want) {
+			if errors.Is(err, io.EOF) || !errors.Is(err, ErrInvalidFileIndex) || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("got %v, want an invalid index with %q", err, tc.want)
 			}
 		})
@@ -126,7 +126,7 @@ func TestDeletionsRoundTrip(t *testing.T) {
 	var got []Deletion
 	for {
 		d, err := r.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -168,7 +168,7 @@ func FuzzFileIndex(f *testing.F) {
 		for i := 0; ; i++ {
 			e, err := r.Next()
 			if err != nil {
-				if err != io.EOF && !errors.Is(err, ErrInvalidFileIndex) {
+				if !errors.Is(err, io.EOF) && !errors.Is(err, ErrInvalidFileIndex) {
 					t.Fatalf("unexpected error: %v", err)
 				}
 				return
@@ -200,7 +200,7 @@ func FuzzDeletions(f *testing.F) {
 		for i := 0; ; i++ {
 			d, err := r.Next()
 			if err != nil {
-				if err != io.EOF && !errors.Is(err, ErrInvalidFileIndex) {
+				if !errors.Is(err, io.EOF) && !errors.Is(err, ErrInvalidFileIndex) {
 					t.Fatalf("unexpected error: %v", err)
 				}
 				return

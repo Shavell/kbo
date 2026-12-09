@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 
 	"golang.org/x/sys/unix"
 
@@ -54,7 +55,7 @@ func Restore(ctx context.Context, s store.Store, prefix string, opts RestoreOpti
 	}
 	defer target.Close()
 
-	layers := append(opts.Parents[:len(opts.Parents):len(opts.Parents)], incremental.Layer{Backup: opts.Backup, Store: s, Prefix: prefix})
+	layers := slices.Concat(opts.Parents, []incremental.Layer{{Backup: opts.Backup, Store: s, Prefix: prefix}})
 	ch, err := incremental.ReadChain(ctx, layers)
 	if err != nil {
 		return failed(err)

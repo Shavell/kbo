@@ -89,7 +89,7 @@ func (p *parentIndex) advance() {
 	}
 	e, err := p.reader.Next()
 	switch {
-	case err == io.EOF:
+	case errors.Is(err, io.EOF):
 		p.cur = nil
 	case err != nil:
 		p.cur, p.err = nil, err
