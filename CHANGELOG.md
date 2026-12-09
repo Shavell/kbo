@@ -26,6 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `kbo-read-access`; the chart lets the MCP server get that one Secret
   (`mcp.storageContents`, on by default).
 
+### Fixed
+
+- A Backup whose `ttl` or `timeout` was written in a short form such as
+  `720h` stayed without a phase: the operator set its finalizer with an
+  update that re-encoded the spec (`720h0m0s`), which the rule that keeps
+  a Backup's spec unchanged refused. Finalizers are now set and removed
+  with a patch of the finalizers alone.
+
 ## [0.4.0] - 2026-12-09
 
 ### Added

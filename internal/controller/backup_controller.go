@@ -71,10 +71,8 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		// never be mistaken for a new run.
 		return ctrl.Result{}, nil
 	}
-	if controllerutil.AddFinalizer(&backup, kbov1.Finalizer) {
-		if err := r.Update(ctx, &backup); err != nil {
-			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
-		}
+	if err := patchFinalizer(ctx, r.Client, &backup, true); err != nil {
+		return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
 	}
 	if backup.Status.Phase.Finished() {
 		return r.afterFinish(ctx, &backup)
@@ -432,8 +430,7 @@ func (r *BackupReconciler) finalize(ctx context.Context, backup *kbov1.Backup) (
 		}
 		return ctrl.Result{RequeueAfter: notReadyRequeue}, nil
 	}
-	controllerutil.RemoveFinalizer(backup, kbov1.Finalizer)
-	if err := r.Update(ctx, backup); err != nil {
+	if err := patchFinalizer(ctx, r.Client, backup, false); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	return ctrl.Result{}, nil

@@ -200,7 +200,9 @@ export function backupFromForm(form: BackupForm): KboObject {
     manifests: { enabled: form.manifests, ...(form.namespaces.length ? { includedNamespaces: form.namespaces } : {}) },
     volumes: { enabled: form.volumes, ...(form.namespaces.length ? { includedNamespaces: form.namespaces } : {}) },
   }
-  if (form.ttlHours > 0) spec.ttl = `${form.ttlHours}h`
+  // Spelled as the operator encodes durations, so that the stored spec
+  // equals what the operator reads back.
+  if (form.ttlHours > 0) spec.ttl = `${form.ttlHours}h0m0s`
   return { apiVersion: API_VERSION, kind: 'Backup', metadata: { name: form.name }, spec }
 }
 

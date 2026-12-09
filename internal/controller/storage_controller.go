@@ -74,10 +74,8 @@ func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if !storage.DeletionTimestamp.IsZero() {
 		return r.finalize(ctx, &storage)
 	}
-	if controllerutil.AddFinalizer(&storage, kbov1.Finalizer) {
-		if err := r.Update(ctx, &storage); err != nil {
-			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
-		}
+	if err := patchFinalizer(ctx, r.Client, &storage, true); err != nil {
+		return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
 	}
 
 	before := storage.Status.DeepCopy()
@@ -407,8 +405,7 @@ func (r *StorageReconciler) finalize(ctx context.Context, storage *kbov1.BackupS
 	if err := r.removeReadAccess(ctx, storage.Name); err != nil {
 		return ctrl.Result{}, err
 	}
-	controllerutil.RemoveFinalizer(storage, kbov1.Finalizer)
-	if err := r.Update(ctx, storage); err != nil {
+	if err := patchFinalizer(ctx, r.Client, storage, false); err != nil {
 		return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", err)
 	}
 	return ctrl.Result{}, nil
