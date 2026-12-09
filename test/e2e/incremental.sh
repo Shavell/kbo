@@ -150,6 +150,7 @@ log "cluster"
 k3d cluster create "$prefix-a" --image "$k3s_image" --servers 1 --agents 0 --no-lb --network "$network" \
   --kubeconfig-update-default=false --kubeconfig-switch-context=false --wait --timeout 300s >/dev/null
 k3d kubeconfig get "$prefix-a" >"$kc"
+chmod 600 "$kc"
 k3d image import "$image" -c "$prefix-a" >/dev/null
 k create namespace kbo-system >/dev/null
 k label namespace kbo-system pod-security.kubernetes.io/enforce=privileged >/dev/null
