@@ -2,14 +2,19 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
 	"github.com/Shavell/kbo/internal/application"
@@ -158,5 +163,28 @@ func TestVolumePlanLeavesAReleaseItCannotSeeToTheManifestsPart(t *testing.T) {
 	}
 	if len(items) != 0 || apps == nil || apps.Failure != "" || !slices.Equal(apps.Claims, []int32{0}) {
 		t.Fatalf("planned %q, %+v; want nothing and no failure", itemNames(items), apps)
+	}
+}
+
+// A type the operator cannot list while looking for the workloads and
+// claims of a Helm release (a ClusterRole from before applications) must
+// not silently leave the release's claims out of the backup.
+func TestVolumePlanOfAReleaseFailsWhenAWorkloadTypeCannotBeListed(t *testing.T) {
+	f := newHookFixture(t, 2, appObjects()...)
+	f.r.Reader = interceptor.NewClient(f.r.Client.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if u, ok := list.(*unstructured.UnstructuredList); ok && u.GroupVersionKind().Kind == "CronJobList" {
+				return apierrors.NewForbidden(schema.GroupResource{Group: "batch", Resource: "cronjobs"}, "", errors.New("no rule"))
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+	f.backup.Spec.Applications = []kbov1.Application{{HelmRelease: &kbov1.HelmReleaseReference{Namespace: "shop", Name: "store"}}}
+	items, apps, err := f.r.planVolumes(context.Background(), f.backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 || apps == nil || !strings.Contains(apps.Failure, "cronjobs.batch could not be listed") {
+		t.Fatalf("planned %q, %+v; want a failure naming cronjobs.batch", itemNames(items), apps)
 	}
 }

@@ -71,7 +71,8 @@ func (s readerSource) List(ctx context.Context, r application.Resource, namespac
 
 // applicationClaims resolves the applications of a Backup to the claims
 // of their closures: for each application the set of its claims
-// ("<namespace>/<name>"). failure is set when an application is missing.
+// ("<namespace>/<name>"). failure is set when an application is missing
+// or a workload or claim type could not be listed for a Helm release.
 // A Helm release the operator finds no workload or claim of may still
 // exist: its Secrets are for the manifest agent to look at, so such a
 // release fails the volumes part only when the manifests part is off.
@@ -98,6 +99,10 @@ func (r *BackupReconciler) applicationClaims(ctx context.Context, backup *kbov1.
 		}
 		perApp = append(perApp, claims)
 	}
+	// The operator reads only workloads and claims: one of them that
+	// cannot be listed while looking for a release's objects would leave
+	// the release's claims out without a word.
+	missing = append(missing, res.Warnings...)
 	if len(missing) > 0 {
 		return nil, clip(strings.Join(missing, "; ")), nil
 	}

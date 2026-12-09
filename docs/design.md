@@ -765,7 +765,9 @@ closures**:
   part for a missing workload; a release of which it sees no workload and
   no claim fails it only when the manifests part is off (the manager may
   not read Secrets; the manifests part decides whether the release
-  exists). An export that stores no object of the applications at all
+  exists). A workload or claim type the manager cannot list while looking
+  for a release's objects fails the volumes part too, instead of leaving
+  the release's claims out. An export that stores no object of the applications at all
   (the filters left nothing) fails too; an application of which nothing
   is stored is a warning. A volumes part without a claim in the union
   completes with a message saying so.
