@@ -679,14 +679,7 @@ func (r *BackupReconciler) deleteData(ctx context.Context, backup *kbov1.Backup)
 }
 
 func (r *BackupReconciler) open(ctx context.Context, storage string) (gatewayClient, error) {
-	if r.Open != nil {
-		return r.Open(ctx, storage)
-	}
-	access, err := r.Config.loadAccess(ctx, r.Client, storage)
-	if err != nil {
-		return nil, err
-	}
-	return access.admin(r.Config.now())
+	return openGateway(ctx, r.Open, r.Config, r.Client, storage)
 }
 
 // settleHooksAndSave settles the hooks of a run that ended or is being

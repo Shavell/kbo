@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its chunks, and with S3 pending multipart uploads, next to the parts of
   a `PartiallyFailed` backup; they are now removed before the index is
   written.
+- An NFS server that went away from the gateway's (hard) mount held every
+  reconcile that asked the gateway something for up to 15 minutes: the
+  run past its timeout, its owed post-backup hooks, and with four such
+  runs every other Backup. Each call of the operator to a gateway now
+  ends after two minutes.
 - A Backup deleted while it runs deletes its agents' Jobs and waits (at
   most two minutes) for their pods to end before it deletes the stored
   data, so that an agent cannot write into the deleted directory.

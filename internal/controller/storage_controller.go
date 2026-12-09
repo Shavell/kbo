@@ -366,14 +366,7 @@ func (r *StorageReconciler) observe(ctx context.Context, storage *kbov1.BackupSt
 }
 
 func (r *StorageReconciler) open(ctx context.Context, storage string) (gatewayClient, error) {
-	if r.Open != nil {
-		return r.Open(ctx, storage)
-	}
-	access, err := r.Config.loadAccess(ctx, r.Client, storage)
-	if err != nil {
-		return nil, err
-	}
-	return access.admin(r.Config.now())
+	return openGateway(ctx, r.Open, r.Config, r.Client, storage)
 }
 
 // finalize removes the Backup objects of a storage that is being deleted.

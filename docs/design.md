@@ -229,6 +229,9 @@ Package `internal/gateway`; the package comment lists the protocol.
   directory and at most one hour.
 - A `PUT` carries the SHA-256 of its body as the trailer `X-Kbo-Sha256`;
   the gateway commits the object only when the bytes it received match.
+- The manager bounds each of its calls to a gateway to two minutes, so
+  that a storage that hangs (an NFS server gone from a hard mount) holds
+  no reconcile for longer.
 - `/readyz` is the pod's readiness probe: 200 when the last storage probe
   (write, read back, delete a small object; list only for a read-only
   storage) succeeded. `/v1/status` returns the probe's error to the manager.

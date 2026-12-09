@@ -633,14 +633,7 @@ func (r *RestoreReconciler) fail(restore *kbov1.Restore, message string) {
 }
 
 func (r *RestoreReconciler) open(ctx context.Context, storage string) (gatewayClient, error) {
-	if r.Open != nil {
-		return r.Open(ctx, storage)
-	}
-	access, err := r.Config.loadAccess(ctx, r.Client, storage)
-	if err != nil {
-		return nil, err
-	}
-	return access.admin(r.Config.now())
+	return openGateway(ctx, r.Open, r.Config, r.Client, storage)
 }
 
 // SetupWithManager registers the reconciler.

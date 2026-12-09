@@ -251,3 +251,48 @@ func TestDeletedRunStopsItsAgentsBeforeItsDataGoes(t *testing.T) {
 		t.Fatalf("the data of the deleted backup stays once its agent ended: %v", err)
 	}
 }
+
+// hangingStore never answers, like a gateway whose NFS server went away
+// from a hard mount.
+type hangingStore struct{ store.Store }
+
+func (hangingStore) Get(ctx context.Context, _ string) (io.ReadCloser, store.Object, error) {
+	<-ctx.Done()
+	return nil, store.Object{}, ctx.Err()
+}
+
+func (hangingStore) Stat(ctx context.Context, _ string) (store.Object, error) {
+	<-ctx.Done()
+	return store.Object{}, ctx.Err()
+}
+
+// A storage that hangs held the reconcile of a run for the gateway
+// client's timeout of 15 minutes, far past the run's own timeout, with
+// the post-backup hooks it owed; with four workers, four such runs held
+// every other Backup too. Every call to a gateway now has a deadline.
+func TestHangingStorageDoesNotHoldTheRun(t *testing.T) {
+	defer func(d time.Duration) { gatewayCallTimeout = d }(gatewayCallTimeout)
+	gatewayCallTimeout = 100 * time.Millisecond
+	f := newHookFixture(t, 2, gatewaySecret())
+	f.r.Recorder = events.NewFakeRecorder(16)
+	s := newFakeStore(t)
+	f.r.Open = func(context.Context, string) (gatewayClient, error) { return fakeGateway{hangingStore{s}}, nil }
+	f.backup.Status.Manifests = &kbov1.ManifestsBackupStatus{Phase: kbov1.ComponentCompleted}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.r.run(context.Background(), f.backup)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the run waits for a storage that does not answer")
+	}
+	if f.backup.Status.Phase != kbov1.BackupInProgress {
+		t.Fatalf("phase = %s, want InProgress until the timeout", f.backup.Status.Phase)
+	}
+}
