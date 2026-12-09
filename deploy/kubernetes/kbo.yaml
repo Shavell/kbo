@@ -409,6 +409,21 @@ spec:
                     maxItems: 256
                     type: array
                     x-kubernetes-list-type: set
+                  hooks:
+                    default: {}
+                    description: |-
+                      Hooks configures the commands that pods using the selected claims
+                      declare with the annotations kbo.kubebench.io/pre-backup and
+                      kbo.kubebench.io/post-backup.
+                    properties:
+                      enabled:
+                        default: true
+                        description: |-
+                          Enabled runs the hooks that workload pods declare in their
+                          annotations: a pre-backup command before their claims are copied and
+                          a post-backup command after. false copies the volumes without them.
+                        type: boolean
+                    type: object
                   includedNamespaces:
                     description: |-
                       Namespaces to include. Entries are names or patterns with "*" (for
@@ -770,6 +785,124 @@ spec:
                     description: Failed is the number of volumes whose copy failed.
                     format: int32
                     type: integer
+                  hooks:
+                    description: |-
+                      Hooks lists the pods that use selected claims and declare hooks, with
+                      the state of each hook. It is recorded when the run is planned.
+                    items:
+                      description: PodHooksStatus is the state of the hooks of one
+                        pod that uses selected claims.
+                      properties:
+                        claims:
+                          description: Claims are the selected PersistentVolumeClaims
+                            the pod uses.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: set
+                        container:
+                          description: Container the commands run in.
+                          type: string
+                        namespace:
+                          description: Namespace of the pod.
+                          type: string
+                        onError:
+                          description: OnError says what a failed pre-backup hook
+                            does to the pod's volumes.
+                          enum:
+                          - Fail
+                          - Continue
+                          type: string
+                        pod:
+                          description: Pod is the name of the pod.
+                          type: string
+                        postBackup:
+                          description: |-
+                            PostBackup is the state of the post-backup hook; unset when the pod
+                            declares none.
+                          properties:
+                            completionTime:
+                              description: CompletionTime is when the hook reached
+                                its final phase.
+                              format: date-time
+                              type: string
+                            exitCode:
+                              description: ExitCode is the exit status of the command,
+                                when it ended.
+                              format: int32
+                              type: integer
+                            message:
+                              description: Message explains a failed or skipped hook,
+                                with the end of its output.
+                              type: string
+                            phase:
+                              description: Phase of the hook.
+                              enum:
+                              - Pending
+                              - Running
+                              - Succeeded
+                              - Failed
+                              - Skipped
+                              type: string
+                            startTime:
+                              description: StartTime is when the command was started.
+                              format: date-time
+                              type: string
+                          required:
+                          - phase
+                          type: object
+                        preBackup:
+                          description: |-
+                            PreBackup is the state of the pre-backup hook; unset when the pod
+                            declares none.
+                          properties:
+                            completionTime:
+                              description: CompletionTime is when the hook reached
+                                its final phase.
+                              format: date-time
+                              type: string
+                            exitCode:
+                              description: ExitCode is the exit status of the command,
+                                when it ended.
+                              format: int32
+                              type: integer
+                            message:
+                              description: Message explains a failed or skipped hook,
+                                with the end of its output.
+                              type: string
+                            phase:
+                              description: Phase of the hook.
+                              enum:
+                              - Pending
+                              - Running
+                              - Succeeded
+                              - Failed
+                              - Skipped
+                              type: string
+                            startTime:
+                              description: StartTime is when the command was started.
+                              format: date-time
+                              type: string
+                          required:
+                          - phase
+                          type: object
+                        timeout:
+                          description: Timeout of each command.
+                          type: string
+                        uid:
+                          description: |-
+                            UID of the pod when the run was planned: a pod that was replaced by
+                            another of the same name is not the one the hooks were planned for.
+                          type: string
+                      required:
+                      - namespace
+                      - pod
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - namespace
+                    - pod
+                    x-kubernetes-list-type: map
                   items:
                     description: Items lists the selected PersistentVolumeClaims.
                     items:
@@ -1284,6 +1417,21 @@ spec:
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                          hooks:
+                            default: {}
+                            description: |-
+                              Hooks configures the commands that pods using the selected claims
+                              declare with the annotations kbo.kubebench.io/pre-backup and
+                              kbo.kubebench.io/post-backup.
+                            properties:
+                              enabled:
+                                default: true
+                                description: |-
+                                  Enabled runs the hooks that workload pods declare in their
+                                  annotations: a pre-backup command before their claims are copied and
+                                  a post-backup command after. false copies the volumes without them.
+                                type: boolean
+                            type: object
                           includedNamespaces:
                             description: |-
                               Namespaces to include. Entries are names or patterns with "*" (for

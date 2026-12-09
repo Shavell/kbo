@@ -401,6 +401,21 @@ spec:
                             maxItems: 256
                             type: array
                             x-kubernetes-list-type: set
+                          hooks:
+                            default: {}
+                            description: |-
+                              Hooks configures the commands that pods using the selected claims
+                              declare with the annotations kbo.kubebench.io/pre-backup and
+                              kbo.kubebench.io/post-backup.
+                            properties:
+                              enabled:
+                                default: true
+                                description: |-
+                                  Enabled runs the hooks that workload pods declare in their
+                                  annotations: a pre-backup command before their claims are copied and
+                                  a post-backup command after. false copies the volumes without them.
+                                type: boolean
+                            type: object
                           includedNamespaces:
                             description: |-
                               Namespaces to include. Entries are names or patterns with "*" (for

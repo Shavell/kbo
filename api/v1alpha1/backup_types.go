@@ -227,6 +227,23 @@ type VolumesBackupSpec struct {
 	// operator's settings.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// Hooks configures the commands that pods using the selected claims
+	// declare with the annotations kbo.kubebench.io/pre-backup and
+	// kbo.kubebench.io/post-backup.
+	// +optional
+	// +kubebuilder:default={}
+	Hooks VolumeHooksSpec `json:"hooks,omitempty"`
+}
+
+// VolumeHooksSpec configures the application hooks of a run.
+type VolumeHooksSpec struct {
+	// Enabled runs the hooks that workload pods declare in their
+	// annotations: a pre-backup command before their claims are copied and
+	// a post-backup command after. false copies the volumes without them.
+	// +optional
+	// +kubebuilder:default=true
+	Enabled *bool `json:"enabled,omitempty"`
 }
 
 // BackupPhase is the state of a Backup.
@@ -424,6 +441,110 @@ type VolumesBackupStatus struct {
 	// +listMapKey=namespace
 	// +listMapKey=name
 	Items []VolumeBackupStatus `json:"items,omitempty"`
+
+	// Hooks lists the pods that use selected claims and declare hooks, with
+	// the state of each hook. It is recorded when the run is planned.
+	// +optional
+	// +listType=map
+	// +listMapKey=namespace
+	// +listMapKey=pod
+	Hooks []PodHooksStatus `json:"hooks,omitempty"`
+}
+
+// HookOnError says what a failed pre-backup hook does to the volumes of its pod.
+// +kubebuilder:validation:Enum=Fail;Continue
+type HookOnError string
+
+const (
+	// HookOnErrorFail marks the volumes of the pod Failed without copying them.
+	HookOnErrorFail HookOnError = "Fail"
+	// HookOnErrorContinue copies the volumes anyway, with a warning.
+	HookOnErrorContinue HookOnError = "Continue"
+)
+
+// HookPhase is the state of one hook.
+// +kubebuilder:validation:Enum=Pending;Running;Succeeded;Failed;Skipped
+type HookPhase string
+
+const (
+	// HookPending: not started yet.
+	HookPending HookPhase = "Pending"
+	// HookRunning: the command runs in the pod.
+	HookRunning HookPhase = "Running"
+	// HookSucceeded: the command exited with status 0.
+	HookSucceeded HookPhase = "Succeeded"
+	// HookFailed: the command failed, timed out or could not be started.
+	HookFailed HookPhase = "Failed"
+	// HookSkipped: the hook was not run (the message says why).
+	HookSkipped HookPhase = "Skipped"
+)
+
+// Finished reports whether the phase is final.
+func (p HookPhase) Finished() bool {
+	return p == HookSucceeded || p == HookFailed || p == HookSkipped
+}
+
+// HookStatus is the state of one hook command of a pod.
+type HookStatus struct {
+	// Phase of the hook.
+	Phase HookPhase `json:"phase"`
+
+	// Message explains a failed or skipped hook, with the end of its output.
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// ExitCode is the exit status of the command, when it ended.
+	// +optional
+	ExitCode *int32 `json:"exitCode,omitempty"`
+
+	// StartTime is when the command was started.
+	// +optional
+	StartTime *metav1.Time `json:"startTime,omitempty"`
+
+	// CompletionTime is when the hook reached its final phase.
+	// +optional
+	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
+}
+
+// PodHooksStatus is the state of the hooks of one pod that uses selected claims.
+type PodHooksStatus struct {
+	// Namespace of the pod.
+	Namespace string `json:"namespace"`
+
+	// Pod is the name of the pod.
+	Pod string `json:"pod"`
+
+	// UID of the pod when the run was planned: a pod that was replaced by
+	// another of the same name is not the one the hooks were planned for.
+	// +optional
+	UID string `json:"uid,omitempty"`
+
+	// Container the commands run in.
+	// +optional
+	Container string `json:"container,omitempty"`
+
+	// Claims are the selected PersistentVolumeClaims the pod uses.
+	// +optional
+	// +listType=set
+	Claims []string `json:"claims,omitempty"`
+
+	// Timeout of each command.
+	// +optional
+	Timeout *metav1.Duration `json:"timeout,omitempty"`
+
+	// OnError says what a failed pre-backup hook does to the pod's volumes.
+	// +optional
+	OnError HookOnError `json:"onError,omitempty"`
+
+	// PreBackup is the state of the pre-backup hook; unset when the pod
+	// declares none.
+	// +optional
+	PreBackup *HookStatus `json:"preBackup,omitempty"`
+
+	// PostBackup is the state of the post-backup hook; unset when the pod
+	// declares none.
+	// +optional
+	PostBackup *HookStatus `json:"postBackup,omitempty"`
 }
 
 // BackupStatus is the observed state of a Backup.
@@ -573,6 +694,9 @@ func (s *VolumesBackupSpec) ParallelismOrDefault() int {
 	}
 	return int(*s.Parallelism)
 }
+
+// HooksEnabled reports whether the hooks of workload pods run.
+func (s *VolumesBackupSpec) HooksEnabled() bool { return isTrue(s.Hooks.Enabled) }
 
 // RunAsOrDefault returns the configured identity selection, Auto when unset.
 func (s *VolumesBackupSpec) RunAsOrDefault() VolumeRunAs {

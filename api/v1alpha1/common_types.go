@@ -31,6 +31,21 @@ const (
 	AnnotationSkipDataDeletion = GroupName + "/skip-data-deletion"
 	// AnnotationVolume carries "<namespace>/<claim>" on a volume Job.
 	AnnotationVolume = GroupName + "/volume"
+	// AnnotationPreBackup on a pod holds a shell command (run with
+	// "/bin/sh -c" in the pod) that runs before the pod's claims are copied.
+	AnnotationPreBackup = GroupName + "/pre-backup"
+	// AnnotationPostBackup on a pod holds a shell command that runs after
+	// the pod's claims were copied, also when a copy failed.
+	AnnotationPostBackup = GroupName + "/post-backup"
+	// AnnotationHookContainer on a pod names the container the hooks run
+	// in; the first container by default.
+	AnnotationHookContainer = GroupName + "/hook-container"
+	// AnnotationHookTimeout on a pod bounds each hook command (a duration
+	// such as "30s"; 5m by default).
+	AnnotationHookTimeout = GroupName + "/hook-timeout"
+	// AnnotationHookOnError on a pod says what a failed pre-backup hook
+	// does: "Fail" (default) or "Continue".
+	AnnotationHookOnError = GroupName + "/hook-on-error"
 	// Finalizer is set on kbo objects that own data or pods to clean up.
 	Finalizer = GroupName + "/finalizer"
 	// ManagedByValue is the value of LabelManagedBy and the field manager name.
