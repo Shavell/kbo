@@ -271,15 +271,22 @@ func TestListManifestObjectsRefusesDamagedArchives(t *testing.T) {
 		"an incomplete item": index(`{"formatVersion":1,"objects":[{"kind":"ConfigMap"}]}`),
 		"not JSON":           index(`formatVersion`),
 		"an array":           index(`[]`),
+		"objects not a list": index(`{"formatVersion":1,"objects":5}`),
 		"not a tar archive":  []byte("hello"),
 	} {
 		if _, err := listManifestObjects(bytes.NewReader(archive), objectFilter{}, 10); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	got, err := listManifestObjects(bytes.NewReader(index(`{"formatVersion":1,"failed":[{"resource":"x","message":"y"}],"objects":[]}`)), objectFilter{}, 10)
-	if err != nil || got.Total != 0 || got.Objects == nil {
-		t.Fatalf("empty index = %+v, %v", got, err)
+	for _, doc := range []string{
+		`{"formatVersion":1,"failed":[{"resource":"x","message":"y"}],"objects":[]}`,
+		// The manifests agent writes a nil slice when nothing matched.
+		`{"formatVersion":1,"cleaned":true,"objects":null}`,
+	} {
+		got, err := listManifestObjects(bytes.NewReader(index(doc)), objectFilter{}, 10)
+		if err != nil || got.Total != 0 || got.Objects == nil {
+			t.Fatalf("empty index %s = %+v, %v", doc, got, err)
+		}
 	}
 }
 

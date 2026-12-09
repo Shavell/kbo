@@ -311,8 +311,17 @@ func decodeManifestIndex(r io.Reader, f objectFilter, limit int) (ObjectListing,
 				return listing, err
 			}
 		case "objects":
-			if err := expectDelim(dec, '['); err != nil {
+			// An archive without objects has "objects": null (the writer
+			// marshals a nil slice).
+			tok, err := dec.Token()
+			if err != nil {
 				return listing, err
+			}
+			if tok == nil {
+				continue
+			}
+			if tok != json.Delim('[') {
+				return listing, fmt.Errorf("unexpected %v, want [", tok)
 			}
 			for dec.More() {
 				var e layout.ManifestEntry
