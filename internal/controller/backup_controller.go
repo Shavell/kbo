@@ -152,6 +152,12 @@ func (r *BackupReconciler) run(ctx context.Context, backup *kbov1.Backup) (ctrl.
 		if status.Phase.Finished() {
 			return ctrl.Result{}, nil
 		}
+		// The parents of incremental copies are in the stored status
+		// before a Job reads one: the deletion of a parent looks there for
+		// the Backups that depend on it (docs/design.md §6.2).
+		if plansIncremental(status) {
+			return ctrl.Result{RequeueAfter: time.Millisecond}, nil
+		}
 	}
 
 	adopted, err := r.adoptIndex(ctx, backup)
@@ -498,9 +504,24 @@ func (r *BackupReconciler) deleteData(ctx context.Context, backup *kbov1.Backup)
 	// Only a run that got as far as planning owns a directory. A Backup
 	// that was refused because its name was taken must not delete the
 	// backup it collided with.
-	if backup.Status.Path == "" ||
-		backup.Spec.DeletionPolicy == kbov1.DeletionPolicyRetain ||
-		backup.Annotations[kbov1.AnnotationSkipDataDeletion] == "true" {
+	if backup.Status.Path == "" || backup.Spec.DeletionPolicy == kbov1.DeletionPolicyRetain {
+		return "", nil
+	}
+	// The Backup waits while incremental copies of other Backups are based
+	// on its data (docs/design.md §6.2), also when its own data is kept
+	// this time: its object is what holds back the deletion of its
+	// parents, which those copies need as well. (A Retain Backup is based
+	// only on Retain Backups, whose data never goes.) The list comes from
+	// the API server: a run that just chose this Backup as a parent may
+	// not be in the cache yet.
+	var backups kbov1.BackupList
+	if err := r.Reader.List(ctx, &backups); err != nil {
+		return "", err
+	}
+	if names := dependents(backup, backups.Items); len(names) > 0 {
+		return dependentsMessage(names), nil
+	}
+	if backup.Annotations[kbov1.AnnotationSkipDataDeletion] == "true" {
 		return "", nil
 	}
 	var storage kbov1.BackupStorage
@@ -509,15 +530,6 @@ func (r *BackupReconciler) deleteData(ctx context.Context, backup *kbov1.Backup)
 	}
 	if !storage.DeletionTimestamp.IsZero() || storage.Spec.ReadOnly {
 		return "", nil
-	}
-	// The data stays while incremental copies of other Backups are based
-	// on it (docs/design.md §6.2).
-	var backups kbov1.BackupList
-	if err := r.List(ctx, &backups); err != nil {
-		return "", err
-	}
-	if names := dependents(backup, backups.Items); len(names) > 0 {
-		return dependentsMessage(names), nil
 	}
 	if storage.Status.Phase != kbov1.BackupStorageReady {
 		return fmt.Sprintf("waiting for BackupStorage %s to delete the stored data; set the annotation %s=true to delete the object without it",

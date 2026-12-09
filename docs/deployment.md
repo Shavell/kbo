@@ -529,9 +529,11 @@ spec:
   the cluster depends on it. Retention keeps the parents of every backup
   it keeps (so `keepLast: N` holds up to `N + fullEvery - 1` backups); a
   parent deleted by hand or by its `ttl` stays in phase `Deleting`, with
-  the names of its dependents in its message, until they are gone. A
+  the names of its dependents in its message, until they are gone. This
+  holds also with the annotation `kbo.kubebench.io/skip-data-deletion`
+  or a storage that is gone or read-only: delete the dependents first. A
   Backup with `deletionPolicy: Retain` is only based on backups that
-  retain their data too.
+  retain their data too, and never waits.
 - Older kbo versions cannot read backups with incremental copies (their
   index and descriptors have storage format 2) and say so; backups with
   full copies only stay readable by them.

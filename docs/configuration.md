@@ -229,7 +229,7 @@ Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 | `kbo.kubebench.io/hook-container` | Pod | Container the hooks run in; the first container by default |
 | `kbo.kubebench.io/hook-timeout` | Pod | Bound of each hook, `1s` to `24h`; `5m` by default |
 | `kbo.kubebench.io/hook-on-error` | Pod | `Fail` (default): a failed pre-backup hook fails the pod's volumes without copying them; `Continue`: they are copied with a warning |
-| `kbo.kubebench.io/skip-data-deletion: "true"` | Backup | Delete the object without deleting its data, for example when its storage is gone for good |
+| `kbo.kubebench.io/skip-data-deletion: "true"` | Backup | Delete the object without deleting its data, for example when its storage is gone for good; a Backup that incremental copies of other Backups are based on still waits for them |
 | `kbo.kubebench.io/schedule` | Backup | Set by kbo: the BackupSchedule that created it; retention works on these |
 | `kbo.kubebench.io/imported: "true"` | Backup | Set by kbo: found in a storage, not taken by this cluster |
 | `kbo.kubebench.io/restore` | any restored object, restore Jobs | Set by kbo: the Restore that created or updated it |

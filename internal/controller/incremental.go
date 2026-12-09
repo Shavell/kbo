@@ -10,6 +10,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -92,6 +93,42 @@ func chooseParent(backup *kbov1.Backup, backups []kbov1.Backup, item *kbov1.Volu
 		return "", 0
 	}
 	return best.Name, bestItem.Depth + 1
+}
+
+// plansIncremental reports whether a run plans an incremental copy that
+// has not started.
+func plansIncremental(status *kbov1.BackupStatus) bool {
+	if status.Volumes == nil {
+		return false
+	}
+	for _, v := range status.Volumes.Items {
+		if v.Type == kbov1.VolumeCopyIncremental && v.Phase == kbov1.ComponentPending {
+			return true
+		}
+	}
+	return false
+}
+
+// confirmParent makes the planned incremental copy item a full one when
+// its parent, read from the API server, is gone, being deleted or not
+// restorable. The plan came from the cache. The run's stored status names
+// the parent, so a deletion of the parent that starts after this check
+// waits for the run (deleteData).
+func (r *BackupReconciler) confirmParent(ctx context.Context, item *kbov1.VolumeBackupStatus) error {
+	if item.Type != kbov1.VolumeCopyIncremental || item.Parent == "" {
+		return nil
+	}
+	var parent kbov1.Backup
+	err := r.Reader.Get(ctx, client.ObjectKey{Name: item.Parent}, &parent)
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return err
+	case parent.DeletionTimestamp.IsZero() && parent.Status.Phase.Restorable():
+		return nil
+	}
+	item.Type, item.Parent, item.Depth = kbov1.VolumeCopyFull, "", 0
+	return nil
 }
 
 // retains reports whether deleting the Backup object keeps its data.

@@ -18,9 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every file). A schedule's `spec.fullEvery` (default 7) bounds the
   chains. Every volume copy now has a file index. Restores and
   `kbo storage download` merge the chain into the whole tree in one pass
-  and verify every copy; `kbo storage verify` checks the chain. The data
-  of a backup stays while incremental copies of other backups depend on
-  it, and retention keeps the parents of the backups it keeps. Each
+  and verify every copy; `kbo storage verify` checks the chain. A Backup
+  with `deletionPolicy: Delete` is not deleted, and its data stays, while
+  incremental copies of other backups depend on it, also with the
+  skip-data-deletion annotation; retention keeps the parents of the
+  backups it keeps. Each
   volume's status has `type`, `parent`, `depth` and `bytesSaved`.
   Backups with incremental copies use storage format 2, which older kbo
   versions refuse; all other backups keep format 1.

@@ -720,12 +720,20 @@ cached.
    Backup wakes its parents). This covers `kubectl delete`, `ttl` (an
    expired parent goes when its dependents have) and retention (§6.3).
    Children never wait for their parents, so nothing waits in a circle.
-   The rule only holds back deletions that would delete data: with
-   `deletionPolicy: Retain`, the skip annotation or no reachable storage
-   nothing is deleted and nothing waits. Because a `Retain` Backup is
-   based only on `Retain` Backups (§5.4), data that is kept never depends
-   on data that goes; a dependent whose data is kept with the skip
-   annotation does not hold its parents back. Dependencies are those of
+   The rule holds for every Backup with `deletionPolicy: Delete`, also
+   when its data would be kept this time (the skip annotation, a storage
+   that is gone, being deleted or read-only): its object is what holds
+   back the deletion of its own parents, which its dependents need as
+   well. Only `deletionPolicy: Retain` never waits: a `Retain` Backup is
+   based only on `Retain` Backups (§5.4), so data that is kept never
+   depends on data that goes. The dependents are listed from the API
+   server, not from the manager's cache, and a run stores its plan (the
+   parents) before it starts a Job; when the Job starts, a parent that is
+   gone or being deleted by then makes the copy a full one. So a parent
+   is either seen as needed by its deletion, or not read at all. A
+   dependent that itself goes with its data kept by the skip annotation
+   no longer holds its parents back: its kept data then cannot be
+   restored once a parent is deleted. Dependencies are those of
    the Backup objects of this cluster; a backup imported elsewhere (with
    `Retain`) does not hold back the deletion here, and its restore then
    fails with a message that names the missing parent.

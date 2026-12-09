@@ -319,6 +319,9 @@ func (r *BackupReconciler) startVolumeJob(ctx context.Context, backup *kbov1.Bac
 	if err != nil {
 		return err
 	}
+	if err := r.confirmParent(ctx, item); err != nil {
+		return err
+	}
 	incremental, err := parentEnv(backup, access, expires, item)
 	if err != nil {
 		return err
