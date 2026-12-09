@@ -153,9 +153,14 @@ func runManager(args []string, stderr io.Writer) error {
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("set up the BackupStorage controller: %w", err)
 	}
+	executor, err := controller.NewRemoteExecutor(restConfig)
+	if err != nil {
+		return fmt.Errorf("set up the hook executor: %w", err)
+	}
 	if err := (&controller.BackupReconciler{
 		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(),
 		Recorder: mgr.GetEventRecorder("kbo"), Config: cfg, KubernetesVersion: serverVersion.GitVersion,
+		Exec: executor,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("set up the Backup controller: %w", err)
 	}

@@ -107,7 +107,7 @@ func countVolumes(v *kbov1.VolumesBackupStatus) {
 		}
 	}
 	switch {
-	case active > 0:
+	case active > 0, !hooksSettled(v):
 		v.Phase = kbov1.ComponentInProgress
 	case v.Failed == 0:
 		v.Phase = kbov1.ComponentCompleted
@@ -119,13 +119,18 @@ func countVolumes(v *kbov1.VolumesBackupStatus) {
 }
 
 // stepVolumes reads the results of the volume Jobs that run and starts
-// waiting ones, up to the run's parallelism.
+// waiting ones, up to the run's parallelism, each after the pre-backup
+// hooks of the pods that use its claim; post-backup hooks follow the last
+// copy of their pod's claims.
 func (r *BackupReconciler) stepVolumes(ctx context.Context, backup *kbov1.Backup, access *storageAccess, expires time.Time, timedOut bool) error {
 	volumes := backup.Status.Volumes
 	if volumes == nil || volumes.Phase.Finished() {
 		return nil
 	}
 	now := r.Config.now()
+	parallelism := backup.Spec.Volumes.ParallelismOrDefault()
+	r.collectHooks(backup, volumes)
+	hookSlots := parallelism - runningHooks(volumes)
 	running := 0
 	for i := range volumes.Items {
 		item := &volumes.Items[i]
@@ -148,6 +153,7 @@ func (r *BackupReconciler) stepVolumes(ctx context.Context, backup *kbov1.Backup
 			item.Phase, item.Message = kbov1.ComponentCompleted, ""
 			item.Node = firstNonEmpty(res.Node, outcome.Node, item.Node)
 			item.Files, item.Bytes, item.StoredBytes, item.Warnings = res.Files, res.Bytes, res.StoredBytes, res.Warnings
+			item.Message = hookWarning(volumes, item)
 		}
 	}
 	for i := range volumes.Items {
@@ -159,8 +165,18 @@ func (r *BackupReconciler) stepVolumes(ctx context.Context, backup *kbov1.Backup
 			item.Phase, item.Message = kbov1.ComponentFailed, timedOutMessage
 			continue
 		}
-		if running >= backup.Spec.Volumes.ParallelismOrDefault() {
+		if running >= parallelism {
 			break
+		}
+		failure, waiting := r.preHookGate(backup, volumes, item, &hookSlots, expires.Add(-tokenMargin))
+		if failure != "" {
+			item.Phase, item.Message = kbov1.ComponentFailed, clip(failure)
+			continue
+		}
+		if waiting != "" {
+			item.Message = waiting
+			running++ // the hook is the first step of this copy
+			continue
 		}
 		if err := r.startVolume(ctx, backup, access, expires, item); err != nil {
 			return err
@@ -169,6 +185,7 @@ func (r *BackupReconciler) stepVolumes(ctx context.Context, backup *kbov1.Backup
 			running++
 		}
 	}
+	r.stepPostHooks(backup, volumes, &hookSlots, false)
 	countVolumes(volumes)
 	return nil
 }

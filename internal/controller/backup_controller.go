@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -21,8 +22,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
 	"github.com/Shavell/kbo/internal/layout"
@@ -51,10 +54,17 @@ type BackupReconciler struct {
 	KubernetesVersion string
 	// Open opens a storage's gateway; nil uses the real one.
 	Open gatewayOpener
+	// Exec runs hook commands in workload pods; nil makes every hook fail.
+	Exec PodExecutor
+
+	hooks      *hookRunner
+	hooksOnce  sync.Once
+	hookEvents chan event.GenericEvent
 }
 
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=pods;persistentvolumeclaims;persistentvolumes;namespaces;nodes;events,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=pods/exec,verbs=create
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile moves one Backup forward.
@@ -231,6 +241,11 @@ func (r *BackupReconciler) start(ctx context.Context, backup *kbov1.Backup) erro
 			return err
 		}
 		volumes = &kbov1.VolumesBackupStatus{Phase: kbov1.ComponentPending, Items: items}
+		if backup.Spec.Volumes.HooksEnabled() {
+			if volumes.Hooks, err = r.planHooks(ctx, items); err != nil {
+				return err
+			}
+		}
 		countVolumes(volumes)
 	}
 
@@ -303,6 +318,7 @@ func (r *BackupReconciler) finish(ctx context.Context, backup *kbov1.Backup) err
 		for i := range v.Items {
 			final.Warnings += v.Items[i].Warnings
 		}
+		final.Warnings += hookWarnings(v)
 		if v.Failed > 0 {
 			messages = append(messages, fmt.Sprintf("volumes: %d of %d failed", v.Failed, v.Total))
 		}
@@ -376,6 +392,11 @@ func (r *BackupReconciler) fail(backup *kbov1.Backup, message string) {
 // afterFinish cleans up after a finished run and deletes the Backup when
 // its TTL has passed.
 func (r *BackupReconciler) afterFinish(ctx context.Context, backup *kbov1.Backup) (ctrl.Result, error) {
+	// A run that ended early (the storage went away) may still owe a
+	// post-backup hook.
+	if result, waits, err := r.settleHooksAndSave(ctx, backup); waits || err != nil {
+		return result, err
+	}
 	if err := r.removeSucceededJobs(ctx, kbov1.LabelBackup, backup.Name); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -417,6 +438,11 @@ func removeSucceededJobs(ctx context.Context, c client.Client, label, owner stri
 func (r *BackupReconciler) finalize(ctx context.Context, backup *kbov1.Backup) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(backup, kbov1.Finalizer) {
 		return ctrl.Result{}, nil
+	}
+	// A run deleted while it is in progress still runs the post-backup
+	// hooks of the pods whose pre-backup hooks ran.
+	if result, waits, err := r.settleHooksAndSave(ctx, backup); waits || err != nil {
+		return result, err
 	}
 	wait, err := r.deleteData(ctx, backup)
 	if err != nil {
@@ -483,6 +509,36 @@ func (r *BackupReconciler) open(ctx context.Context, storage string) (gatewayCli
 	return access.admin(r.Config.now())
 }
 
+// settleHooksAndSave settles the hooks of a run that ended or is being
+// deleted and stores the status. waits says that hooks still run.
+func (r *BackupReconciler) settleHooksAndSave(ctx context.Context, backup *kbov1.Backup) (ctrl.Result, bool, error) {
+	before := backup.Status.DeepCopy()
+	waits := r.settleHooks(backup)
+	if !equality.Semantic.DeepEqual(before, &backup.Status) {
+		if err := r.Status().Update(ctx, backup); err != nil {
+			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+				return ctrl.Result{RequeueAfter: time.Second}, true, nil
+			}
+			return ctrl.Result{}, true, fmt.Errorf("update status: %w", err)
+		}
+	}
+	if waits {
+		return ctrl.Result{RequeueAfter: runRequeue}, true, nil
+	}
+	return ctrl.Result{}, false, nil
+}
+
+// notifyHook asks for a reconcile of a Backup whose hook ended.
+func (r *BackupReconciler) notifyHook(backup types.NamespacedName) {
+	if r.hookEvents == nil {
+		return
+	}
+	select {
+	case r.hookEvents <- event.GenericEvent{Object: &kbov1.Backup{ObjectMeta: metav1.ObjectMeta{Name: backup.Name}}}:
+	default: // the periodic requeue picks it up
+	}
+}
+
 // joinMessages joins the failure messages of the parts.
 func joinMessages(messages []string) string {
 	var out strings.Builder
@@ -495,12 +551,15 @@ func joinMessages(messages []string) string {
 
 // SetupWithManager registers the reconciler.
 func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.hookEvents = make(chan event.GenericEvent, 64)
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("backup").
 		For(&kbov1.Backup{}).
 		Owns(&batchv1.Job{}).
 		// A storage that becomes ready wakes the Backups that wait for it.
 		Watches(&kbov1.BackupStorage{}, handler.EnqueueRequestsFromMapFunc(r.waitingBackups)).
+		// A hook that ended moves its run on at once.
+		WatchesRawSource(source.Channel(r.hookEvents, &handler.EnqueueRequestForObject{})).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
 		Complete(r)
 }
