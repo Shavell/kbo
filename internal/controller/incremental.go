@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -113,13 +114,29 @@ func plansIncremental(status *kbov1.BackupStatus) bool {
 // its parent, read from the API server, is gone, being deleted or not
 // restorable. The plan came from the cache. The run's stored status names
 // the parent, so a deletion of the parent that starts after this check
-// waits for the run (deleteData).
-func (r *BackupReconciler) confirmParent(ctx context.Context, item *kbov1.VolumeBackupStatus) error {
+// waits for the run (deleteData). A Job that exists already (its creation
+// was not recorded before a restart) reads the parent it was given, and
+// the status keeps naming that one.
+func (r *BackupReconciler) confirmParent(ctx context.Context, backup *kbov1.Backup, item *kbov1.VolumeBackupStatus) error {
+	key := client.ObjectKey{Namespace: item.Namespace, Name: jobName(RoleVolumeBackup, string(backup.UID), item.Namespace, item.Name)}
+	job, err := getJob(ctx, r.Reader, key)
+	if err != nil {
+		return err
+	}
+	if job != nil {
+		if p := jobEnvValue(job, EnvParentBackup); p != item.Parent {
+			item.Type, item.Parent = kbov1.VolumeCopyIncremental, p
+			if p == "" {
+				item.Type, item.Depth = kbov1.VolumeCopyFull, 0
+			}
+		}
+		return nil
+	}
 	if item.Type != kbov1.VolumeCopyIncremental || item.Parent == "" {
 		return nil
 	}
 	var parent kbov1.Backup
-	err := r.Reader.Get(ctx, client.ObjectKey{Name: item.Parent}, &parent)
+	err = r.Reader.Get(ctx, client.ObjectKey{Name: item.Parent}, &parent)
 	switch {
 	case apierrors.IsNotFound(err):
 	case err != nil:
@@ -129,6 +146,19 @@ func (r *BackupReconciler) confirmParent(ctx context.Context, item *kbov1.Volume
 	}
 	item.Type, item.Parent, item.Depth = kbov1.VolumeCopyFull, "", 0
 	return nil
+}
+
+// jobEnvValue returns the value of an environment variable of the agent
+// container of a Job.
+func jobEnvValue(job *batchv1.Job, name string) string {
+	for _, c := range job.Spec.Template.Spec.Containers {
+		for _, e := range c.Env {
+			if e.Name == name {
+				return e.Value
+			}
+		}
+	}
+	return ""
 }
 
 // retains reports whether deleting the Backup object keeps its data.

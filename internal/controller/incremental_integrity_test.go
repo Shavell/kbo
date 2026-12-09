@@ -165,6 +165,29 @@ func TestIncrementalCopyOfAParentThatGoesIsFull(t *testing.T) {
 	}
 }
 
+// A Job created before a restart whose status was not stored reads the
+// parent it was given: the status keeps naming it, so that its data stays.
+func TestExistingJobKeepsItsParentInTheStatus(t *testing.T) {
+	a := copied("a", 1, "Full", 0)
+	a.Finalizers = []string{kbov1.Finalizer}
+	a.DeletionTimestamp = &metav1.Time{Time: testNow}
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "app", Name: jobName(RoleVolumeBackup, "uid-1", "app", "data")},
+		Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+			Name: agentContainer, Env: []corev1.EnvVar{{Name: EnvParentBackup, Value: "a"}},
+		}}}}},
+	}
+	e := newSnapshotEnv(t, kbov1.VolumeSnapshotNever, false, &a, job)
+	item := &e.backup.Status.Volumes.Items[0]
+	item.Type, item.Parent, item.Depth = kbov1.VolumeCopyIncremental, "a", 1
+	if err := e.r.confirmParent(context.Background(), e.backup, item); err != nil {
+		t.Fatal(err)
+	}
+	if item.Type != kbov1.VolumeCopyIncremental || item.Parent != "a" {
+		t.Fatalf("item: type %s, parent %q; want the parent the running Job reads", item.Type, item.Parent)
+	}
+}
+
 // The plan of a run with incremental copies is stored before any Job
 // reads a parent: until then a deletion of the parent cannot see that it
 // is needed.
