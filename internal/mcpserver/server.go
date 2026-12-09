@@ -62,7 +62,7 @@ func New(opts Options) *mcp.Server {
 		Description: "Lists the Backups, newest first, optionally only those of one storage, one schedule or one phase."}, t.listBackups)
 	mcp.AddTool(s, &mcp.Tool{Name: "get_backup", Title: "Describe a backup", Annotations: read,
 		OutputSchema: outputSchema[BackupDetails](),
-		Description: "Describes one Backup: its phase, size, parts (datastore, manifests, volumes), the result of every volume and the hooks of the pods that use them."}, t.getBackup)
+		Description:  "Describes one Backup: its phase, size, parts (datastore, manifests, volumes), the result of every volume and the hooks of the pods that use them."}, t.getBackup)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_schedules", Title: "List backup schedules", Annotations: read,
 		Description: "Lists the BackupSchedules with their cron schedule, retention, last backup and next run."}, t.listSchedules)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_restores", Title: "List restores", Annotations: read,

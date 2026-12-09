@@ -2802,10 +2802,11 @@ rules:
     verbs: [get, list, watch]
   # Hooks: the operator runs the pre-backup and post-backup commands that a
   # pod declares in its kbo.kubebench.io/* annotations inside that pod. It
-  # never runs a command of its own choosing.
+  # never runs a command of its own choosing. An exec over WebSocket is a
+  # GET request (get), one over SPDY a POST (create).
   - apiGroups: [""]
     resources: [pods/exec]
-    verbs: [create]
+    verbs: [get, create]
   # The PersistentVolume that mounts an NFS storage into its gateway.
   - apiGroups: [""]
     resources: [persistentvolumes]

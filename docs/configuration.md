@@ -255,7 +255,7 @@ documents the same values; `values.schema.json` refuses unknown keys.
 | `serviceAccount.name` | the release fullname | Its name |
 | `serviceAccount.annotations` | `{}` | Its annotations |
 | `rbac.create` | `true` | Create the roles of the manager and the agents |
-| `rbac.hooks` | `true` | Grant the manager `create` on `pods/exec` to run the hooks pods declare; without it every hook fails |
+| `rbac.hooks` | `true` | Grant the manager `get` and `create` on `pods/exec` to run the hooks pods declare; without it every hook fails |
 | `rbac.restore` | `true` | Bind the restore agent's ServiceAccount `<fullname>-agent-restore` to `cluster-admin`; without it a restore of manifests fails until you grant what it needs |
 | `metrics.enabled` | `true` | Serve metrics on port 8080 with the Service `<fullname>-metrics` |
 | `metrics.service.port` | `8080` | Port of that Service |

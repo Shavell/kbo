@@ -303,7 +303,7 @@ func TestHooksRunAroundTheCopy(t *testing.T) {
 
 	f.step(false)
 	pre := f.hooks("web").PreBackup
-	if pre.Phase != kbov1.HookSucceeded || *pre.ExitCode != 0 || pre.CompletionTime == nil {
+	if pre.Phase != kbov1.HookSucceeded || *pre.ExitCode != 0 || pre.CompletionTime.IsZero() || pre.StartTime.IsZero() {
 		t.Fatalf("pre-backup hook = %+v, want Succeeded with exit code 0", pre)
 	}
 	if f.jobs() != 1 || f.item("data").Phase != kbov1.ComponentInProgress {

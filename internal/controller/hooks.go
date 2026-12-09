@@ -309,8 +309,8 @@ func (h *hookRunner) forget(backup types.UID) {
 func (h *hookRunner) wait() { h.wg.Wait() }
 
 // run runs one hook command and says how it ended.
-func (h *hookRunner) run(req hookRequest) hookOutcome {
-	out := hookOutcome{Start: h.now(), ExitCode: -1}
+func (h *hookRunner) run(req hookRequest) (out hookOutcome) {
+	out = hookOutcome{Start: h.now(), ExitCode: -1}
 	defer func() { out.End = h.now() }()
 	ctx, cancel := context.WithTimeout(context.Background(), req.Timeout)
 	defer cancel()
