@@ -21,8 +21,9 @@ Goals, in priority order:
 5. **Distribution** — one image and one binary; Helm chart and a plain
    manifest; k3s, k3d and kubeadm clusters.
 
-Out of scope for v0.1 (see [ROADMAP.md](../ROADMAP.md)): volume snapshots through CSI, hooks in workload pods, block
+Out of scope for v0.1 (see [ROADMAP.md](../ROADMAP.md)): hooks in workload pods, block
 volumes, restoring etcd from inside the cluster, incremental backups.
+Volume snapshots through CSI were added later (§5.4).
 
 ---
 
@@ -318,13 +319,67 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
   namespace, and never a claim that a BackupStorage of type `pvc` uses.
   A selected claim that holds nothing to copy (not bound, being deleted)
   is listed as `Skipped`; one that cannot be copied (a block volume, a
-  `ReadWriteOncePod` claim in use) as `Failed`, with the reason, because
-  the backup then lacks data its spec asked for. Exclude such a claim with
-  the annotation to get a complete backup without it.
-- **Placement**: a claim in use by a pod pins the Job to that pod's node
-  (node affinity) and makes it tolerate every taint; an unused claim is
-  placed by the scheduler (the volume's node affinity applies). A
-  `ReadWriteOncePod` claim that is in use cannot be mounted a second time.
+  `ReadWriteOncePod` claim in use that is read live) as `Failed`, with the
+  reason, because the backup then lacks data its spec asked for. Exclude
+  such a claim with the annotation to get a complete backup without it.
+- **Method** (manager, `spec.volumes.snapshot`; recorded as `method` in
+  the status item and in the descriptor's `volume.method`, `KBO_VOLUME_METHOD`):
+  - `Snapshot`: the claim is read from a CSI snapshot (below);
+  - `Live`: the claim itself is mounted next to the workload.
+
+  `IfAvailable` (the default) uses `Snapshot` when the claim can be
+  snapshotted and `Live` otherwise; `Always` fails a claim that cannot be
+  snapshotted (`cannot snapshot the claim: <reason>`); `Never` is always
+  `Live`. A claim can be snapshotted when its PersistentVolume is a CSI
+  volume, the API server serves `snapshot.storage.k8s.io/v1`, a
+  VolumeSnapshotClass exists for the volume's driver
+  (`volumes.snapshotClassName`, which must be the driver's; else the
+  driver's class annotated `snapshot.storage.kubernetes.io/is-default-class:
+  "true"`, else its first by name) and the claim or its volume names a
+  StorageClass. The method is decided once per volume, when its copy
+  starts.
+- **Snapshot** (manager): for a claim read from a snapshot,
+  1. a VolumeSnapshot `kbo-snapshot-<hash>` (the hash covers the Backup's
+     UID, namespace and claim) is created in the claim's namespace, with
+     the class, the claim as source, the labels
+     `app.kubernetes.io/managed-by: kbo`,
+     `app.kubernetes.io/component: volume-snapshot` and
+     `kbo.kubebench.io/backup`, the Backup as controller owner, and the
+     StorageClass and size for step 3 as annotations;
+  2. the volume is `InProgress` while the snapshot is not
+     `readyToUse` (it counts against `parallelism`); the run's timeout
+     bounds the wait;
+  3. once it is ready, a claim of the same name is created from it
+     (`dataSource` the VolumeSnapshot; the StorageClass; the larger of
+     the volume's capacity, the claim's request and the snapshot's
+     `restoreSize`; `ReadWriteOnce`; `Filesystem`; the same labels and
+     owner; annotated `kbo.kubebench.io/exclude: "true"`, so that no
+     other backup selects it), and the Job that mounts it read-only. The
+     Job is not pinned to a node and does not tolerate taints; the
+     identity is decided from the pods of the original claim, and
+     `KBO_CLAIM` names the original claim;
+  4. when the Job is done, successful or not, the temporary claim and
+     the VolumeSnapshot are deleted before the volume's outcome is
+     recorded.
+
+  A snapshot that reports an error, disappears, or whose VolumeSnapshot
+  or temporary claim is refused (forbidden, invalid) fails the volume with
+  `Always`; with `IfAvailable` both objects are deleted, the volume goes
+  back to `Pending` with `method: Live`, and a Warning Event
+  `SnapshotUnavailable` on the Backup says why. A volume still waiting
+  for its snapshot when the run times out fails with the timeout, and its
+  objects are deleted. When the run finishes, and when the Backup is
+  deleted (finalizer), every VolumeSnapshot and claim labelled with the
+  component and the Backup and controlled by it is deleted, so that an
+  interrupted clean-up leaves nothing behind; owner references let the
+  garbage collector remove the rest. VolumeSnapshots are read from the
+  API server (never cached); a cluster without the API is a reason for
+  `Live`, not an error.
+- **Placement**: a claim read live and in use by a pod pins the Job to
+  that pod's node (node affinity) and makes it tolerate every taint; an
+  unused claim and a temporary claim are placed by the scheduler (the
+  volume's node affinity applies). A `ReadWriteOncePod` claim that is in
+  use cannot be mounted a second time.
 - **Identity** (`runAs`):
 
   | | user | capabilities added | admitted by Pod Security level |
@@ -402,8 +457,9 @@ objects needs it); the binding exists only when the chart value
 
 Package `internal/controller`. The manager caches kbo's kinds and, in
 every namespace, the Jobs labelled `app.kubernetes.io/managed-by=kbo`;
-pods, claims, volumes, namespaces and nodes are read from the API server
-when needed, not cached.
+pods, claims, volumes, namespaces, nodes, VolumeSnapshots and
+VolumeSnapshotClasses are read from the API server when needed, not
+cached.
 
 ### 6.1 BackupStorage
 
@@ -432,8 +488,9 @@ when needed, not cached.
    name already in the storage: `Failed` (nothing is overwritten).
 2. Plan: resolve the etcd distribution, list the claims (§5.4). Record
    the plan in the status, set `InProgress`.
-3. Run: the etcd and manifests Jobs at once, the volume Jobs
-   `parallelism` at a time. A Job has `backoffLimit: 1`, an
+3. Run: the etcd and manifests Jobs at once, the volumes
+   `parallelism` at a time (a volume read from a snapshot first waits for
+   its snapshot, §5.4). A Job has `backoffLimit: 1`, an
    `activeDeadlineSeconds` from the backup's timeout and
    `ttlSecondsAfterFinished` of one day; its owner is the Backup. Results
    come from the termination message of the Job's last pod; a pod that
@@ -441,10 +498,13 @@ when needed, not cached.
    deadline exceeded, a rejected pod with the admission message).
 4. Finish when every part is final: write the index through the gateway,
    set the phase, `completionTime`, `expiresAt` (start + `ttl`), sizes and
-   conditions, emit an Event, delete the succeeded Jobs. `Failed` (no part
-   completed) removes what was stored.
+   conditions, emit an Event, delete the succeeded Jobs. Before the index,
+   the VolumeSnapshots and temporary claims of the run that still exist
+   are deleted (§5.4). `Failed` (no part completed) removes what was
+   stored.
 5. `ttl` expired: the Backup object is deleted.
-6. Deletion (finalizer): with `deletionPolicy: Delete` the directory of
+6. Deletion (finalizer): the run's VolumeSnapshots and temporary claims
+   are deleted; then, with `deletionPolicy: Delete`, the directory of
    the backup is deleted through the gateway first; this waits while the
    storage is not ready. It is skipped when the storage is gone, being
    deleted or read-only, or when the Backup carries the annotation
@@ -489,7 +549,7 @@ cluster is gone.
 
 | Pod | Namespace | Kubernetes API | Storage | Privileges |
 |---|---|---|---|---|
-| manager | operator | kbo kinds, Jobs everywhere, gateway objects, read of pods, claims, volumes, namespaces, nodes | through the gateway, short-lived admin tokens | non-root, restricted |
+| manager | operator | kbo kinds, Jobs everywhere, gateway objects, read of pods, claims, volumes, namespaces, nodes; VolumeSnapshots and temporary claims in the claims' namespaces, read of VolumeSnapshotClasses | through the gateway, short-lived admin tokens | non-root, restricted |
 | gateway | operator | none | credentials or mount | non-root, restricted |
 | etcd agent | operator | none | token for one directory | user 0 without capabilities, host network, one `hostPath` (read-only) |
 | manifests agent | operator | read everything | token for one directory | non-root, restricted |
@@ -518,4 +578,7 @@ cluster is gone.
   and an NFS server in containers: backup and restore of a workload with
   a `local-path` volume to each destination type, the SQLite and the
   embedded etcd datastore, schedule and retention, import into a second
-  cluster.
+  cluster. `make e2e-snapshots` (`test/e2e/snapshots.sh`) installs the
+  snapshot API, its controller and the CSI hostpath driver and backs up a
+  CSI claim from a snapshot next to a `local-path` claim read live, then
+  checks that timeouts and deletions leave no VolumeSnapshot or claim.

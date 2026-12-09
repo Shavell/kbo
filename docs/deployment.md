@@ -37,6 +37,10 @@ The image runs on linux/amd64 and linux/arm64.
   the reason, and manifests and volumes are still backed up.
 - **NFS.** Nodes that run an NFS storage gateway need an NFS client, as
   for every NFS volume.
+- **Volume snapshots** (optional). Claims of a CSI driver are copied
+  from a snapshot when the cluster serves the VolumeSnapshot API and has
+  a VolumeSnapshotClass for the driver; see
+  [Volume snapshots](#volume-snapshots).
 
 ## Install
 
@@ -300,15 +304,79 @@ a claim failed (the status says which and why); `Failed` means nothing
 usable was stored.
 
 - A claim that cannot be copied (a block volume, a `ReadWriteOncePod`
-  claim in use) makes the backup `PartiallyFailed`. To leave it out on
-  purpose, annotate it (or its namespace):
+  claim in use that is read live) makes the backup `PartiallyFailed`. To
+  leave it out on purpose, annotate it (or its namespace):
   `kubectl annotate pvc <claim> -n <namespace> kbo.kubebench.io/exclude=true`.
-- A backup copies files from the live file system. For a database,
+- A claim of a CSI driver with a VolumeSnapshotClass is copied from a
+  snapshot (see [Volume snapshots](#volume-snapshots)); any other claim
+  is copied from the live file system. For a database on a live copy,
   prefer a consistent dump of its own in the volume, or stop writes while
   the volume is copied.
 - The agents' Jobs stay for a day when they fail; their logs explain
   more: `kubectl -n kbo-system logs job/<job>` (the volume Jobs run in the
   claim's namespace).
+
+## Volume snapshots
+
+A claim whose volume is provided by a CSI driver that supports snapshots
+is copied from a snapshot by default (`spec.volumes.snapshot:
+IfAvailable`): the files are those of one instant, and the copy does not
+run next to the workload. For each such claim the operator
+
+1. creates a `snapshot.storage.k8s.io/v1` VolumeSnapshot of the claim in
+   its namespace, with the VolumeSnapshotClass of the claim's driver
+   (the one annotated `snapshot.storage.kubernetes.io/is-default-class:
+   "true"`, else the first by name, or `spec.volumes.snapshotClassName`);
+2. waits until the snapshot is ready to use, at most until the run's
+   `timeout`;
+3. creates a temporary claim from the snapshot (same StorageClass, at
+   least the same size, `ReadWriteOnce`, annotated
+   `kbo.kubebench.io/exclude: "true"`), and runs the volume agent on it
+   read-only, wherever the scheduler places it;
+4. deletes the temporary claim and the snapshot when the agent is done,
+   whatever its outcome.
+
+The status of each volume says how it was read (`method: Snapshot` or
+`Live`), and so does its descriptor in the storage.
+
+| `snapshot` | Claim that can be snapshotted | Claim that cannot |
+|---|---|---|
+| `IfAvailable` (default) | from a snapshot | live; a snapshot that fails or is refused also falls back to live, with a `SnapshotUnavailable` Event on the Backup |
+| `Always` | from a snapshot | `Failed`, with the reason |
+| `Never` | live | live |
+
+A claim cannot be snapshotted when its volume is not a CSI volume (for
+example `local-path` or `hostPath`), when the cluster does not serve the
+VolumeSnapshot API, when no VolumeSnapshotClass is for its driver, or when
+neither the claim nor its volume names a StorageClass to restore the
+snapshot with.
+
+Requirements:
+
+- The snapshot CustomResourceDefinitions and the snapshot controller,
+  the CSI driver's snapshot sidecar, and a VolumeSnapshotClass for the
+  driver. Without them every claim is copied live (with `IfAvailable`).
+- The operator's ClusterRole (from the chart) may create and delete
+  VolumeSnapshots and PersistentVolumeClaims in every namespace and read
+  VolumeSnapshotClasses.
+- Room for the temporary claim: it is a full volume restored from the
+  snapshot, for the time of the copy. A ResourceQuota that refuses it
+  makes `IfAvailable` copy the claim live.
+- A VolumeSnapshotClass with `deletionPolicy: Delete`. With `Retain` the
+  snapshot's content and its data stay in the storage system after kbo
+  deleted the VolumeSnapshot; remove them there. Likewise, a StorageClass
+  with `reclaimPolicy: Retain` keeps the volume of each temporary claim.
+
+Nothing is left behind: the VolumeSnapshot and the temporary claim are
+owned by the Backup and labelled `kbo.kubebench.io/backup: <backup>` and
+`app.kubernetes.io/component: volume-snapshot`. A run that finishes or
+times out deletes the ones it still has, and so does the Backup's
+finalizer when it is deleted during the run. To look for them:
+`kubectl get volumesnapshots,pvc -A -l app.kubernetes.io/component=volume-snapshot`.
+
+A snapshot is crash-consistent: what the application had written to the
+volume at that moment, like after a power cut. Databases recover from
+that state; one that keeps data in memory only still needs its own dump.
 
 ## Schedules and retention
 

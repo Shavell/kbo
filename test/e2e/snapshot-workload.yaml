@@ -1,0 +1,56 @@
+# The workload of test/e2e/snapshots.sh: one Deployment with two claims,
+# one of the CSI hostpath driver (it can be snapshotted) and one of the
+# local-path provisioner (it cannot). The data is written once.
+apiVersion: v1
+kind: Namespace
+metadata: {name: snap}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: csi-data, namespace: snap}
+spec:
+  storageClassName: csi-hostpath-sc
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: local-data, namespace: snap}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: app, namespace: snap, labels: {app: app}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: app}}
+  template:
+    metadata: {labels: {app: app}}
+    spec:
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+      containers:
+        - name: app
+          image: busybox:1.37
+          command:
+            - sh
+            - -c
+            - |
+              for d in /csi /local; do
+                if [ ! -e "$d/sub/blob.sha256" ]; then
+                  mkdir -p "$d/sub"
+                  echo "hello from $d" > "$d/hello.txt"
+                  dd if=/dev/urandom of="$d/sub/blob.bin" bs=1M count=8 2>/dev/null
+                  (cd "$d" && sha256sum sub/blob.bin > sub/blob.sha256)
+                fi
+              done
+              exec sleep infinity
+          volumeMounts:
+            - {name: csi, mountPath: /csi}
+            - {name: local, mountPath: /local}
+      volumes:
+        - name: csi
+          persistentVolumeClaim: {claimName: csi-data}
+        - name: local
+          persistentVolumeClaim: {claimName: local-data}

@@ -122,7 +122,9 @@ Pending ─► plan ─► InProgress ─► etcd Job ┐
 2. Plan: resolve the datastore (k3s, RKE2, kubeadm or external; a node
    and its mounts) and select the claims; record the plan in the status.
 3. Run the etcd and manifests Jobs at once and the volume Jobs
-   `parallelism` at a time. Each Job has `backoffLimit: 1`, a deadline
+   `parallelism` at a time. A CSI claim is first snapshotted: the volume
+   Job reads a temporary claim restored from the VolumeSnapshot, and both
+   are deleted when it is done (`spec.volumes.snapshot`). Each Job has `backoffLimit: 1`, a deadline
    from the backup's `timeout` and a TTL of one day.
 4. When every part is final, write the index through the gateway, set the
    phase, sizes, `expiresAt` and conditions, emit an Event and delete the

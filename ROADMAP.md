@@ -42,7 +42,6 @@ The candidates come from the "out of scope" list of the v0.1 contract
 
 | Item | Value | Size |
 |---|---|---|
-| CSI volume snapshots | Copy a volume from a snapshot taken at one moment instead of from the live file system | L |
 | Pre and post hooks in workload pods | Run a command in the workload (flush, freeze, dump a database) before and after its volume is copied | M |
 | Block volumes | Back up claims with `volumeMode: Block`, which are reported as failed today | M |
 | Incremental volume backups | Store only what changed since the previous backup of a claim | L |

@@ -110,6 +110,8 @@ The spec cannot be changed after the Backup was created.
 | `spec.volumes.parallelism` | `2` | Volumes copied at the same time, 1 to 32 |
 | `spec.volumes.runAs` | `Auto` | `Root`, `Workload`, or `Auto` (`Workload` in namespaces that enforce `restricted`, else `Root`); see [security.md](security.md#volume-agents) |
 | `spec.volumes.resources` | the chart's `agents.resources` | Resources of the volume agents |
+| `spec.volumes.snapshot` | `IfAvailable` | How a claim is read. `IfAvailable`: from a CSI VolumeSnapshot of the claim where one can be taken, live elsewhere; `Always`: from a snapshot, and a claim that cannot be snapshotted fails; `Never`: live, next to the workload. See [Volume snapshots](deployment.md#volume-snapshots) |
+| `spec.volumes.snapshotClassName` | the driver's default | VolumeSnapshotClass of the snapshots; its driver must be the claim's. Unset picks, per claim, the class of the claim's CSI driver annotated `snapshot.storage.kubernetes.io/is-default-class: "true"`, else the first by name |
 
 A resource type that is never exported by default (events, nodes, leases
 and the others in [backup-contents.md](backup-contents.md#never-exported))
@@ -122,8 +124,9 @@ Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 `version` (of kbo), `cluster` (`uid` of `kube-system`,
 `kubernetesVersion`, `distribution`), `etcd`, `manifests` and `volumes`
 with the phase (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
-`Failed`, `Skipped`), counters and sizes of each part and each claim, and
-the conditions `Complete` and `Failed`.
+`Failed`, `Skipped`), counters and sizes of each part and each claim (with
+`method`, `Snapshot` or `Live`, once its copy started), and the conditions
+`Complete` and `Failed`.
 
 ```yaml
 apiVersion: kbo.kubebench.io/v1alpha1
@@ -210,10 +213,10 @@ Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 | `kbo.kubebench.io/schedule` | Backup | Set by kbo: the BackupSchedule that created it; retention works on these |
 | `kbo.kubebench.io/imported: "true"` | Backup | Set by kbo: found in a storage, not taken by this cluster |
 | `kbo.kubebench.io/restore` | any restored object, restore Jobs | Set by kbo: the Restore that created or updated it |
-| `kbo.kubebench.io/backup` | backup Jobs | Set by kbo: the Backup the Job works for |
+| `kbo.kubebench.io/backup` | backup Jobs, VolumeSnapshots and temporary claims | Set by kbo: the Backup the object works for |
 | `kbo.kubebench.io/storage` | gateway objects, agent Jobs | Set by kbo: the BackupStorage they serve or use |
 | `app.kubernetes.io/managed-by: kbo` | every object kbo creates | The manager watches Jobs with this label |
-| `app.kubernetes.io/component` | pods kbo creates | `gateway`, `etcd`, `manifests`, `volume-backup`, `volume-restore` or `manifests-restore` |
+| `app.kubernetes.io/component` | objects kbo creates | `gateway`, `etcd`, `manifests`, `volume-backup`, `volume-restore` or `manifests-restore` on pods; `volume-snapshot` on the VolumeSnapshots and temporary claims of a run |
 
 To find what a restore created:
 `kubectl get all -A -l kbo.kubebench.io/restore=<restore>`.
