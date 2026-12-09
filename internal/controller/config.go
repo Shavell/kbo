@@ -76,6 +76,7 @@ const (
 	EnvTLSCert         = "KBO_TLS_CERT"
 	EnvTLSKey          = "KBO_TLS_KEY"
 	EnvTokenKey        = "KBO_TOKEN_KEY"
+	EnvReaderTokenKey  = "KBO_READER_TOKEN_KEY"
 	EnvListen          = "KBO_LISTEN"
 	EnvAgeIdentities   = "KBO_AGE_IDENTITY_FILE"
 	EnvAgeRecipients   = "KBO_AGE_RECIPIENTS_FILE"
@@ -107,6 +108,7 @@ const (
 	SecretKeySecretAccessKey = "secretAccessKey"
 	SecretKeySessionToken    = "sessionToken"
 	SecretKeyTokenKey        = "token-key"
+	SecretKeyReaderTokenKey  = "reader-token-key"
 	SecretKeyTLSCert         = "tls.crt"
 	SecretKeyTLSKey          = "tls.key"
 	SecretKeyCACert          = "ca.crt"
@@ -188,8 +190,12 @@ func DefaultGatewayResources() corev1.ResourceRequirements {
 func gatewayName(storage string) string { return "kbo-gateway-" + storage }
 
 // gatewayURL returns the address agents and the operator reach a gateway at.
-func (c *Config) gatewayURL(storage string) string {
-	return fmt.Sprintf("https://%s.%s.svc:%d", gatewayName(storage), c.Namespace, gateway.DefaultPort)
+func (c *Config) gatewayURL(storage string) string { return gatewayURLIn(c.Namespace, storage) }
+
+// gatewayURLIn returns the address of a storage's gateway in the operator
+// namespace.
+func gatewayURLIn(namespace, storage string) string {
+	return fmt.Sprintf("https://%s.%s.svc:%d", gatewayName(storage), namespace, gateway.DefaultPort)
 }
 
 // gatewayDNSNames returns the names a gateway's certificate is issued for.

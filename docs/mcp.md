@@ -14,6 +14,7 @@ operator then does the work.
 | `list_storages` | | BackupStorages with type, target, phase and number of backups |
 | `list_backups` | | Backups, newest first; filters `storage`, `schedule`, `phase`, `limit` |
 | `get_backup` | | One Backup: phase, size, datastore, manifests and every volume |
+| `list_backup_contents` | | The parts of a Backup; with `manifests: true` the objects in its manifest archive (filters `namespace`, `kind`); with `volume: <namespace>/<claim>` the files of that volume (path, type, size, mode, owner; filter `pathPrefix`); `limit` (default 200, at most 2000) |
 | `list_schedules` | | BackupSchedules with schedule, time zone, retention, last and next run |
 | `list_restores` | | Restores, newest first |
 | `get_restore` | | One Restore: objects created, updated, skipped and failed, every volume |
@@ -25,6 +26,41 @@ operator then does the work.
 The writing tools exist only with `--allow-write`. Every tool carries the
 MCP annotations (`readOnlyHint`, `destructiveHint`) so that clients can ask
 before calling the destructive ones.
+
+## What a backup holds
+
+`list_backup_contents` always lists the parts of a backup from its status:
+the datastore snapshot, the manifests and every volume with phase, sizes
+and message. Asked for the objects or the files of a volume, it reads the
+archive itself, as a stream, through the storage's gateway:
+
+- The server signs a read token (access `r`) for the directory of that
+  one part (`backups/<backup>/manifests` or
+  `backups/<backup>/volumes/<namespace>/<claim>`), valid for 10 minutes,
+  with the storage's **reader key**. The gateway accepts tokens of a
+  reader key only for reading, so the server cannot write or delete
+  anything in a storage, and it never sees storage credentials.
+- The reader keys and gateway certificates are in the Secret
+  `kbo-read-access` of the operator namespace (`--namespace`, default
+  `$POD_NAMESPACE` or `kbo-system`). The chart's Role lets the server get
+  that Secret and no other.
+- Objects come from the archive's `index.json`, which is decoded record by
+  record; the whole archive is read, so its checksums are verified. A
+  volume listing stops at the limit, so a large volume is not read to its
+  end (`truncated: true` then says that more entries may follow).
+- Encrypted storages are listed like others: the gateway decrypts.
+
+The listings need `--storage-contents` (chart value
+`mcp.storageContents: true`); without it, the default, the tool lists
+the parts from the status only. The gateways are only reachable inside
+the cluster, so the listings work from the in-cluster server.
+
+The tool returns names, never contents, but a reader key is not limited
+to names: whoever takes over the server's pod, or may get the Secret
+`kbo-read-access`, can read every byte of every backup, the Secrets of
+the manifest archives and the datastore snapshots included. Turn the
+listings on only where the MCP server is protected like a component that
+may read every Secret of the cluster.
 
 ## On your machine (standard input and output)
 
@@ -68,13 +104,17 @@ without it is refused with 401. The chart generates the token once and
 keeps it across upgrades, or uses `mcp.existingSecret` (key `token`).
 The server's ServiceAccount may only read kbo's kinds, and with
 `mcp.allowWrite` also create and delete Backups and Restores and patch
-BackupSchedules; it cannot read Secrets or any other resource. Expose the
-Service outside the cluster only through TLS (an Ingress or a gateway).
+BackupSchedules; with `mcp.storageContents` it may also get the Secret
+`kbo-read-access` (see above). It cannot read any other Secret or
+resource. Expose the Service outside the cluster only through TLS (an
+Ingress or a gateway).
 
 ## Security
 
-An assistant with the writing tools can start a restore, which writes
-objects into the cluster, and delete backups with their data. Give
+An assistant with `list_backup_contents` sees the names of every object
+and file in a backup, not their contents (the server itself could read
+them, see above). An assistant with the writing tools can start a
+restore, which writes objects into the cluster, and delete backups with their data. Give
 `--allow-write` only to assistants whose actions you review, and prefer
 the read-only server for monitoring. Everything the tools do is visible as
 changes of kbo's objects and in the API server's audit log under the

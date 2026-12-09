@@ -39,6 +39,7 @@ tolerations:
 mcp:
   enabled: true
   allowWrite: true
+  storageContents: true
 prometheusRule:
   enabled: true
   labels: {release: monitoring}

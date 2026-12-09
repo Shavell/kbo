@@ -1,15 +1,17 @@
 import type { TabDescriptor, TableColumn } from '@kubebench/sdk'
 import { useState } from 'react'
+import { NewBackupDialog, NewRestoreDialog } from './Dialogs'
 import {
   API_VERSION,
   applyObject,
   deleteObject,
-  generatedName,
   type KboObject,
   type Kind,
   listObjects,
+  openBackup,
   openYaml,
   PLUGIN_ID,
+  restorable,
   topic,
 } from './kbo'
 
@@ -22,8 +24,11 @@ interface Pending {
   run: () => Promise<void>
 }
 
+/** An open form: a new backup (of a storage) or a new restore (of a backup). */
+type Form = { type: 'backup'; storage?: string } | { type: 'restore'; backup?: string }
+
 function age(timestamp?: string): string {
-  return timestamp ? new Date(timestamp).toLocaleString(document.documentElement.lang) : '—'
+  return timestamp ? new Date(timestamp).toLocaleString(document.documentElement.lang || undefined) : '—'
 }
 
 function phase(value?: string) {
@@ -33,6 +38,7 @@ function phase(value?: string) {
 
 /** The columns of a kind, as the kind's printer columns show them. */
 function columnsOf(kind: Kind, t: (key: string) => string): TableColumn<KboObject>[] {
+  const { ui } = window.KubeBench
   const name: TableColumn<KboObject> = {
     key: 'name',
     header: t('columns.name'),
@@ -53,6 +59,12 @@ function columnsOf(kind: Kind, t: (key: string) => string): TableColumn<KboObjec
         { key: 'type', header: t('columns.type'), render: (o) => o.status?.type ?? '—' },
         { key: 'target', header: t('columns.target'), render: (o) => o.status?.target ?? '—' },
         { key: 'phase', header: t('columns.phase'), render: (o) => phase(o.status?.phase) },
+        {
+          key: 'encrypted',
+          header: t('columns.encryption'),
+          render: (o) => (o.status?.encrypted ? <ui.Badge tone="success">{t('encrypted')}</ui.Badge> : '—'),
+          sortValue: (o) => (o.status?.encrypted ? 1 : 0),
+        },
         { key: 'backups', header: t('columns.backups'), render: (o) => o.status?.backups ?? 0 },
         message,
       ]
@@ -104,6 +116,7 @@ export function ListTab({ tab }: { tab: TabDescriptor }) {
   const canWrite = perms.canWrite && !perms.readOnly
   const query = data.usePluginQuery(() => listObjects(kind), [kind], { topics: [topic(kind)] })
   const [pending, setPending] = useState<Pending | null>(null)
+  const [form, setForm] = useState<Form | null>(null)
 
   if (query.errorCode === 'not_found') {
     return <ui.EmptyState icon="archive" title={t('notInstalled.title')} hint={t('notInstalled.hint')} />
@@ -139,42 +152,16 @@ export function ListTab({ tab }: { tab: TabDescriptor }) {
         case 'BackupStorage':
           return action(
             t('actions.backupNow'),
-            () =>
-              ask({
-                title: t('confirm.backupTitle'),
-                message: t('confirm.backupMessage', { storage: name }),
-                confirm: t('actions.backupNow'),
-                danger: false,
-                run: () =>
-                  applyObject({
-                    apiVersion: API_VERSION,
-                    kind: 'Backup',
-                    metadata: { name: generatedName(name) },
-                    spec: { storageRef: { name } },
-                  }),
-              }),
-            o.status?.phase === 'Ready' ? undefined : t('actions.notReady'),
+            () => setForm({ type: 'backup', storage: name }),
+            o.spec.readOnly ? t('actions.readOnly') : o.status?.phase === 'Ready' ? undefined : t('actions.notReady'),
           )
         case 'Backup':
           return (
             <span style={{ display: 'inline-flex', gap: 6 }}>
               {action(
                 t('actions.restore'),
-                () =>
-                  ask({
-                    title: t('confirm.restoreTitle'),
-                    message: t('confirm.restoreMessage', { backup: name }),
-                    confirm: t('actions.restore'),
-                    danger: true,
-                    run: () =>
-                      applyObject({
-                        apiVersion: API_VERSION,
-                        kind: 'Restore',
-                        metadata: { name: generatedName(name) },
-                        spec: { backupRef: { name } },
-                      }),
-                  }),
-                o.status?.phase === 'Completed' || o.status?.phase === 'PartiallyFailed' ? undefined : t('actions.notRestorable'),
+                () => setForm({ type: 'restore', backup: name }),
+                restorable(o.status?.phase) ? undefined : t('actions.notRestorable'),
               )}
               {action(t('actions.delete'), () =>
                 ask({
@@ -219,25 +206,41 @@ export function ListTab({ tab }: { tab: TabDescriptor }) {
     },
   }
 
+  const toolbarAction = (label: string, next: Form) => (
+    <button
+      type="button"
+      className="kb-button"
+      disabled={!canWrite}
+      title={canWrite ? undefined : t('actions.noWrite')}
+      onClick={() => setForm(next)}
+    >
+      {label}
+    </button>
+  )
+
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
       <ui.Toolbar title={t(`list.title.${kind}`, { count: rows.length })}>
         <button type="button" className="kb-button kb-button--secondary" onClick={data.refreshData}>
           {t('list.refresh')}
         </button>
+        {kind === 'Backup' && toolbarAction(t('actions.newBackup'), { type: 'backup' })}
+        {(kind === 'Backup' || kind === 'Restore') && toolbarAction(t('actions.newRestore'), { type: 'restore' })}
       </ui.Toolbar>
       <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
         {rows.length === 0 ? (
-          <ui.EmptyState icon="archive" title={t(`list.empty.${kind}`)} hint={t('list.emptyHint')} />
+          <ui.EmptyState icon="archive" title={t(`list.empty.${kind}`)} hint={t(`list.emptyHint.${kind}`)} />
         ) : (
           <ui.Table
             columns={[...columnsOf(kind, t), actions]}
             rows={rows}
             rowKey={(o) => o.metadata.name}
-            onRowClick={(o) => openYaml(kind, o.metadata.name)}
+            onRowClick={(o) => (kind === 'Backup' ? openBackup(o.metadata.name) : openYaml(kind, o.metadata.name))}
           />
         )}
       </div>
+      {form?.type === 'backup' && <NewBackupDialog storage={form.storage} onClose={() => setForm(null)} />}
+      {form?.type === 'restore' && <NewRestoreDialog backup={form.backup} onClose={() => setForm(null)} />}
       <ui.ConfirmDialog
         open={pending !== null}
         title={pending?.title ?? ''}

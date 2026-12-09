@@ -74,3 +74,25 @@ func apply(ctx context.Context, c client.Client, reader client.Reader, scheme *r
 	}
 	return nil
 }
+
+// patchFinalizer adds (add) or removes kbo's finalizer with a merge patch
+// of the finalizers alone. An update would send the whole spec as the
+// client encodes it, which differs from what was stored when a user wrote
+// a value in another form (a ttl of "720h" comes back as "720h0m0s"), and
+// the rule that keeps a Backup's spec unchanged would refuse it.
+func patchFinalizer(ctx context.Context, c client.Client, obj client.Object, add bool) error {
+	before, ok := obj.DeepCopyObject().(client.Object)
+	if !ok {
+		return fmt.Errorf("%T cannot be copied", obj)
+	}
+	var changed bool
+	if add {
+		changed = controllerutil.AddFinalizer(obj, kbov1.Finalizer)
+	} else {
+		changed = controllerutil.RemoveFinalizer(obj, kbov1.Finalizer)
+	}
+	if !changed {
+		return nil
+	}
+	return c.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+}

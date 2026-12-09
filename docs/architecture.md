@@ -93,8 +93,11 @@ The manager starts every gateway and agent with its own image
 1. Check the references: the credentials Secret with `accessKeyId` and
    `secretAccessKey`, the CA bundle key, the claim.
 2. Ensure the gateway Secret `kbo-gateway-<storage>` (a 32-byte signing
-   key and a self-signed certificate for the Service's names), for NFS a
-   PersistentVolume and a pre-bound claim, the Deployment and the Service.
+   key, a reader key that signs read tokens only and a self-signed
+   certificate for the Service's names) and the storage's entries in the
+   Secret `kbo-read-access` (reader key and certificate, for the MCP
+   server), for NFS a PersistentVolume and a pre-bound claim, the
+   Deployment and the Service.
    The pod template carries a hash of everything the gateway depends on,
    so a changed Secret restarts it.
 3. `Ready` follows the gateway's readiness, which follows its storage

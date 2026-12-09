@@ -19,6 +19,10 @@ change what a restore brings back.
 - The gateway's signing key and TLS key live in the Secret
   `kbo-gateway-<storage>` of the operator namespace. Whoever reads it can
   mint tokens for that storage.
+- The gateways' reader keys (they sign read tokens only) and certificates
+  live in the Secret `kbo-read-access` of the operator namespace. Whoever
+  reads it can read every backup of every storage, but cannot write or
+  delete anything.
 - Agents and the operator never log credentials, tokens or stored data.
 
 ## Threat model
@@ -54,6 +58,7 @@ a **Restore** can apply any object of a backup with the restore agent's
 | manifests agent | operator | `get` and `list` on every resource, Secrets included | a token for its directory | non-root, `restricted` |
 | manifests-restore agent | operator | `cluster-admin` (chart value `rbac.restore`) | a read token for the manifests, a write-only token for its report | non-root, `restricted` |
 | volume agents | the claim's | none | a token for one volume's directory | see below |
+| MCP server (chart, `mcp.enabled`) | operator | read kbo's kinds (with `mcp.allowWrite` also create and delete Backups and Restores, patch BackupSchedules); `get` on the Secret `kbo-read-access` with `mcp.storageContents` | read tokens it signs with a reader key, for one part of one backup, valid 10 minutes | non-root, `restricted` |
 
 Every pod kbo creates has `allowPrivilegeEscalation: false`, every
 capability dropped (only the volume agents add a few back), a read-only
@@ -130,6 +135,19 @@ follows:
 - a restore agent: `r` for the artifact it reads; the manifests-restore
   agent also `w` for `restores/<restore>`;
 - the manager itself: `a` without a prefix, for 10 minutes.
+
+Every gateway Secret also holds a second key, `reader-token-key`. The
+gateway accepts a token signed with it only when its access is `r`, so
+that key cannot sign a write or a deletion. The manager copies each
+storage's reader key and certificate into the Secret `kbo-read-access`
+(keys `<storage>.reader-token-key` and `<storage>.tls.crt`); the MCP
+server, the only reader outside the operator, may get that one Secret and
+signs `r` tokens for the directory of the part it lists, valid for 10
+minutes. The reader keys themselves are not limited to a prefix or a
+time: whoever holds them reads every backup in full, Secrets and
+datastore snapshots included. `mcp.storageContents` is therefore off by
+default; turn it on only where the MCP server is protected like a
+component that may read every Secret of the cluster.
 
 Tokens are passed to agents as environment variables of their Jobs, so
 whoever may read Pods or Jobs in the agent's namespace can see them

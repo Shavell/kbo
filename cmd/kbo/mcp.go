@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"errors"
@@ -14,12 +15,15 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
+	"github.com/Shavell/kbo/internal/controller"
 	"github.com/Shavell/kbo/internal/mcpserver"
+	"github.com/Shavell/kbo/internal/store"
 	"github.com/Shavell/kbo/internal/version"
 )
 
@@ -35,8 +39,19 @@ can also take a backup, start a restore, suspend or resume a schedule and
 delete a backup. They act with the identity of the kubeconfig (or, in a
 pod, of its ServiceAccount).
 
+With --storage-contents, list_backup_contents also lists the objects and
+files inside a backup. It reads them through the storage's gateway with
+short-lived read tokens, signed with the reader key from the Secret
+kbo-read-access in the operator namespace; that needs get on that Secret
+and a network path to the gateways, so in practice the server must run in
+the cluster. The reader keys read every backup in full.
+
 Flags:
 `
+
+// mcpReadTokenLifetime is how long a read token of list_backup_contents
+// is valid: longer than one call may take.
+const mcpReadTokenLifetime = 10 * time.Minute
 
 // runMCP runs the MCP server until ctx ends or the client disconnects.
 func runMCP(ctx context.Context, args []string, stderr io.Writer) error {
@@ -48,6 +63,8 @@ func runMCP(ctx context.Context, args []string, stderr io.Writer) error {
 	allowWrite := fs.Bool("allow-write", false, "add the tools that create, change or delete objects")
 	listen := fs.String("listen", "", "serve streamable HTTP on this address, e.g. :8090, instead of standard input and output")
 	tokenFile := fs.String("token-file", "", "file with the bearer token HTTP clients must send (default: $KBO_MCP_TOKEN)")
+	namespace := fs.String("namespace", cmp.Or(os.Getenv("POD_NAMESPACE"), "kbo-system"), "the operator namespace, with the gateways and the Secret "+controller.ReadAccessSecret)
+	storageContents := fs.Bool("storage-contents", false, "let list_backup_contents read manifest and volume archives through the gateways")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -60,7 +77,18 @@ func runMCP(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	server := mcpserver.New(mcpserver.Options{Client: c, AllowWrite: *allowWrite, Version: version.Version})
+	opts := mcpserver.Options{Client: c, AllowWrite: *allowWrite, Version: version.Version}
+	if *storageContents {
+		opts.OpenStorage = func(ctx context.Context, storage, prefix string) (store.Store, func(), error) {
+			now := time.Now()
+			reader, err := controller.OpenReader(ctx, c, *namespace, storage, prefix, "mcp", now, now.Add(mcpReadTokenLifetime))
+			if err != nil {
+				return nil, nil, err
+			}
+			return reader, reader.Close, nil
+		}
+	}
+	server := mcpserver.New(opts)
 	if *listen == "" {
 		return server.Run(ctx, &mcp.StdioTransport{})
 	}
@@ -124,6 +152,10 @@ func kboClient(kubeconfig, kubeContext string) (client.Client, error) {
 	cfg.UserAgent = "kbo-mcp/" + version.Version
 	scheme := runtime.NewScheme()
 	if err := kbov1.AddToScheme(scheme); err != nil {
+		return nil, err
+	}
+	// Secrets: the read access Secret of list_backup_contents.
+	if err := corev1.AddToScheme(scheme); err != nil {
 		return nil, err
 	}
 	return client.New(cfg, client.Options{Scheme: scheme})

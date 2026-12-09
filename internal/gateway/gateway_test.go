@@ -187,6 +187,36 @@ func TestAReadTokenReadsOnlyBelowItsPrefixAndCannotChangeAnything(t *testing.T) 
 	}
 }
 
+func TestTheReaderKeySignsOnlyReadTokens(t *testing.T) {
+	readerKey, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t, func(s *Server) { s.ReaderKey = readerKey })
+	ctx := context.Background()
+	if _, err := f.client(AccessAdmin, "").Put(ctx, "backups/b1/x", strings.NewReader("data")); err != nil {
+		t.Fatal(err)
+	}
+	sign := func(access Access) *Client {
+		token, err := Sign(readerKey, Claims{Access: access, Prefix: "backups/b1", Expires: time.Now().Add(time.Hour).Unix(), Subject: "reader"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.clientWithToken(token)
+	}
+	r, _, err := sign(AccessRead).Get(ctx, "backups/b1/x")
+	if err != nil {
+		t.Fatalf("Get with a read token of the reader key: %v", err)
+	}
+	r.Close()
+	if _, err := sign(AccessWrite).Put(ctx, "backups/b1/y", strings.NewReader("x")); !errors.Is(err, ErrToken) {
+		t.Errorf("Put with a write token of the reader key = %v, want ErrToken", err)
+	}
+	if err := sign(AccessAdmin).Delete(ctx, "backups/b1/x"); !errors.Is(err, ErrToken) {
+		t.Errorf("Delete with an admin token of the reader key = %v, want ErrToken", err)
+	}
+}
+
 func TestAnAdminTokenWithAPrefixCannotLeaveIt(t *testing.T) {
 	f := newFixture(t, nil)
 	ctx := context.Background()

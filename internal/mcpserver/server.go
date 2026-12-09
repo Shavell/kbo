@@ -1,6 +1,6 @@
 // Package mcpserver exposes kbo to AI assistants over the Model Context
 // Protocol: tools that list and describe storages, backups, schedules and
-// restores, and, when writes are allowed, take a backup, start a restore,
+// restores and what a backup holds, and, when writes are allowed, take a backup, start a restore,
 // suspend or resume a schedule and delete a backup. Every tool works on
 // kbo's custom resources through the Kubernetes API with the identity the
 // server runs as; the operator does the rest.
@@ -21,6 +21,9 @@ type Options struct {
 	Client client.Client
 	// AllowWrite adds the tools that create, change or delete objects.
 	AllowWrite bool
+	// OpenStorage lets list_backup_contents read the manifest archive and
+	// volume archives of a backup. Nil limits it to the backup's status.
+	OpenStorage StorageOpener
 	// Version of kbo, reported to clients.
 	Version string
 }
@@ -53,7 +56,7 @@ func outputSchema[T any]() *jsonschema.Schema {
 func New(opts Options) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "kbo", Title: "kbo backups", Version: opts.Version},
 		&mcp.ServerOptions{Instructions: instructions})
-	t := &tools{c: opts.Client}
+	t := &tools{c: opts.Client, open: opts.OpenStorage}
 
 	read := &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: new(false)}
 	mcp.AddTool(s, &mcp.Tool{Name: "list_storages", Title: "List backup storages", Annotations: read,
@@ -63,6 +66,10 @@ func New(opts Options) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "get_backup", Title: "Describe a backup", Annotations: read,
 		OutputSchema: outputSchema[BackupDetails](),
 		Description:  "Describes one Backup: its phase, size, parts (datastore, manifests, volumes), the result of every volume and the hooks of the pods that use them."}, t.getBackup)
+	mcp.AddTool(s, &mcp.Tool{Name: "list_backup_contents", Title: "List what a backup holds", Annotations: read,
+		Description: "Lists the parts of a Backup and, on request, the objects in its manifest archive (filtered by namespace " +
+			"and kind) or the files of one of its volumes (path, type, size, mode, owner; filtered by a path prefix). " +
+			"Listings are limited; truncated says that more entries match."}, t.listBackupContents)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_schedules", Title: "List backup schedules", Annotations: read,
 		Description: "Lists the BackupSchedules with their cron schedule, retention, last backup and next run."}, t.listSchedules)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_restores", Title: "List restores", Annotations: read,

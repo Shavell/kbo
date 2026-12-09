@@ -39,6 +39,9 @@ type Server struct {
 	Store store.Store
 	// Key verifies the tokens of requests.
 	Key []byte
+	// ReaderKey, when set, verifies tokens too, but only read tokens: it
+	// is the key that readers outside the operator sign with.
+	ReaderKey []byte
 	// ReadOnly refuses every write and delete.
 	ReadOnly bool
 	// MaxUploads bounds the PUT requests served at the same time; each of
@@ -208,7 +211,7 @@ func (s *Server) authenticate(r *http.Request) (Claims, error) {
 	if !ok || token == "" {
 		return Claims{}, errors.New("a bearer token is required")
 	}
-	return Verify(s.Key, token, time.Now())
+	return VerifyWithReader(s.Key, s.ReaderKey, token, time.Now())
 }
 
 func (s *Server) object(w http.ResponseWriter, r *http.Request, c Claims, key string) {

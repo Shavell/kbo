@@ -127,6 +127,13 @@ prometheusRule:
 mcp:
   enabled: false
   allowWrite: false
+  # Let list_backup_contents list the objects and files inside a backup.
+  # The server then reads storages through their gateways with read-only
+  # tokens it signs with the reader keys in the Secret kbo-read-access,
+  # and gets a Role that allows get on that one Secret. Those keys read
+  # every byte of every backup (Secrets and datastore snapshots
+  # included), so whoever takes over the MCP pod can too: off by default.
+  storageContents: false
   # Secret with the key "token". Empty: the chart generates one, kept
   # across upgrades.
   existingSecret: ""

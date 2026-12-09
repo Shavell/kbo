@@ -1,10 +1,23 @@
 # kbo plugin for KubeBench
 
 An external UI plugin for KubeBench that shows kbo's objects of the active
-cluster: storages, backups, schedules and restores, with their phase, size,
-parts and messages. Users with write access can back up to a storage now,
-restore a backup, delete a backup or a restore, and suspend or resume a
-schedule; each action asks for confirmation. Rows open the object's YAML.
+cluster: storages (with whether the gateway encrypts them), backups,
+schedules and restores, with their phase, size, parts and messages. A
+click on a backup opens its details: a summary, its parts, every volume
+with phase, size and message, and its conditions, with the raw YAML one
+button away; other rows open the object's YAML.
+
+Users with write access can take a backup and start a restore with a
+form, delete a backup or a restore, and suspend or resume a schedule.
+"New backup" (Backups list, or "Back up" on a storage) asks for the
+storage, the namespaces (names or `*` patterns, empty for all), which
+parts to include (datastore snapshot, manifests, volume data) and how
+long to keep the backup. "New restore" (Backups and Restores lists, or
+"Restore" on a completed backup and in its details) asks for the backup,
+the namespaces, namespace mapping rows, whether existing objects are
+skipped or updated, and whether volume data is restored; it then asks
+for confirmation with a summary. Deletions and schedule changes ask for
+confirmation too.
 
 The plugin reads through KubeBench's read-only Kubernetes API and changes
 objects through KubeBench's apply and delete routes, so every change is

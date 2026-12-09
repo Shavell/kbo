@@ -20,6 +20,13 @@ const KeySize = 32
 // ErrToken is returned for a token that is malformed, forged or expired.
 var ErrToken = errors.New("invalid token")
 
+// errExpired is returned for a token with a valid signature whose time is up.
+var errExpired = fmt.Errorf("%w: expired", ErrToken)
+
+// errReaderAccess is returned for a token signed with a reader key that
+// asks for more than reading.
+var errReaderAccess = fmt.Errorf("%w: a reader key only signs read tokens", ErrToken)
+
 // Access is what a token allows.
 type Access string
 
@@ -100,9 +107,27 @@ func Verify(key []byte, token string, now time.Time) (Claims, error) {
 		return Claims{}, ErrToken
 	}
 	if now.Unix() >= c.Expires {
-		return Claims{}, fmt.Errorf("%w: expired", ErrToken)
+		return Claims{}, errExpired
 	}
 	return c, nil
+}
+
+// VerifyWithReader checks a token that was signed either with key, which
+// signs every access, or with readerKey, which only signs read tokens
+// (AccessRead). An empty readerKey disables the second key.
+func VerifyWithReader(key, readerKey []byte, token string, now time.Time) (Claims, error) {
+	c, err := Verify(key, token, now)
+	if err == nil || len(readerKey) == 0 || errors.Is(err, errExpired) {
+		return c, err
+	}
+	c, rerr := Verify(readerKey, token, now)
+	switch {
+	case rerr == nil && c.Access != AccessRead:
+		return Claims{}, errReaderAccess
+	case rerr == nil || errors.Is(rerr, errExpired):
+		return c, rerr
+	}
+	return Claims{}, err
 }
 
 // AllowsRead reports whether the claims allow reading key, or listing the

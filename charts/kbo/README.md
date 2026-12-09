@@ -64,6 +64,7 @@ when its `deletionPolicy` is `Delete` and the operator still runs.
 | `prometheusRule.labels`, `severity`, `maxBackupAgeSeconds` | `{}`, `warning`, `93600` | Rule labels, alert severity, the age of the newest completed backup that alerts |
 | `mcp.enabled` | `false` | Run the MCP server for AI assistants (`kbo mcp` over HTTP at `/mcp`, behind a bearer token) |
 | `mcp.allowWrite` | `false` | Add the tools that take backups, start restores, suspend schedules and delete backups |
+| `mcp.storageContents` | `false` | Let `list_backup_contents` list the objects and files inside a backup, read through the gateways with read-only tokens (grants `get` on the Secret `kbo-read-access`, whose keys read every backup in full) |
 | `mcp.existingSecret` | `""` | Secret with the key `token`; empty generates one, kept across upgrades |
 | `mcp.service.port` | `8090` | Port of the MCP Service |
 | `mcp.resources` | requests 10m/32Mi, limit 128Mi | Resources of the MCP server |
@@ -84,6 +85,7 @@ when its `deletionPolicy` is `Delete` and the operator still runs.
 | manifest agent | cluster | `get` and `list` on every resource, Secrets included |
 | restore agent | cluster | `cluster-admin` (with `rbac.restore`) |
 | MCP server | cluster | read kbo's kinds; with `mcp.allowWrite` also create and delete Backups and Restores and patch BackupSchedules |
+| MCP server | its namespace | with `mcp.storageContents`, `get` on the Secret `kbo-read-access` (reader keys that sign read-only gateway tokens, and the gateways' certificates) |
 
 Whoever may create a Backup can copy every Secret and volume of the cluster
 to a storage they choose: grant the kbo kinds like `cluster-admin`

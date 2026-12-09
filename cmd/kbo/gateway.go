@@ -42,6 +42,17 @@ func runGateway(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("token key: %w", err)
 	}
+	// The reader key is optional: a gateway Secret of an earlier version
+	// has none.
+	var readerKey []byte
+	if file := os.Getenv(controller.EnvReaderTokenKey); file != "" {
+		if readerKey, err = os.ReadFile(file); err != nil && !errors.Is(err, iofs.ErrNotExist) { //nolint:gosec // a path the operator sets
+			return fmt.Errorf("reader token key: %w", err)
+		}
+		if len(readerKey) > 0 && len(readerKey) < gateway.KeySize {
+			return fmt.Errorf("reader token key: shorter than %d bytes", gateway.KeySize)
+		}
+	}
 	certFile, err := requireEnv(controller.EnvTLSCert)
 	if err != nil {
 		return err
@@ -54,7 +65,7 @@ func runGateway(ctx context.Context, log *slog.Logger) error {
 	if backend, err = encrypted(backend); err != nil {
 		return err
 	}
-	server := &gateway.Server{Store: backend, Key: key, ReadOnly: readOnly, Log: log}
+	server := &gateway.Server{Store: backend, Key: key, ReaderKey: readerKey, ReadOnly: readOnly, Log: log}
 	go server.RunProbes(ctx)
 
 	httpServer := &http.Server{

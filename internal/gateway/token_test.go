@@ -169,3 +169,65 @@ func FuzzVerify(f *testing.F) {
 		}
 	})
 }
+
+func TestVerifyWithReaderAcceptsOnlyReadTokensOfTheReaderKey(t *testing.T) {
+	key, readerKey := testKey(t), testKey(t)
+	now := time.Unix(1_800_000_000, 0)
+	sign := func(k []byte, access Access, expires time.Time) string {
+		t.Helper()
+		token, err := Sign(k, Claims{Access: access, Prefix: "backups/b1", Expires: expires.Unix(), Subject: "reader"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	later := now.Add(time.Hour)
+	for _, tc := range []struct {
+		name  string
+		token string
+		ok    bool
+	}{
+		{"admin token of the key", sign(key, AccessAdmin, later), true},
+		{"read token of the reader key", sign(readerKey, AccessRead, later), true},
+		{"write token of the reader key", sign(readerKey, AccessWrite, later), false},
+		{"admin token of the reader key", sign(readerKey, AccessAdmin, later), false},
+		{"expired read token of the reader key", sign(readerKey, AccessRead, now), false},
+		{"read token of a third key", sign(testKey(t), AccessRead, later), false},
+	} {
+		c, err := VerifyWithReader(key, readerKey, tc.token, now)
+		if tc.ok && err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if !tc.ok && (err == nil || !errors.Is(err, ErrToken)) {
+			t.Errorf("%s: accepted (%+v, %v)", tc.name, c, err)
+		}
+	}
+	if _, err := VerifyWithReader(key, nil, sign(readerKey, AccessRead, later), now); !errors.Is(err, ErrToken) {
+		t.Errorf("a reader token is accepted without a reader key: %v", err)
+	}
+}
+
+// FuzzVerifyWithReader checks that no input makes VerifyWithReader panic
+// and that a token accepted through the reader key only reads.
+func FuzzVerifyWithReader(f *testing.F) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	readerKey := []byte("fedcba9876543210fedcba9876543210")
+	now := time.Unix(1_800_000_000, 0)
+	for _, access := range []Access{AccessRead, AccessWrite, AccessAdmin} {
+		token, err := Sign(readerKey, Claims{Access: access, Prefix: "backups/a", Expires: now.Add(time.Hour).Unix()})
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(token)
+	}
+	f.Add("")
+	f.Fuzz(func(t *testing.T, token string) {
+		claims, err := VerifyWithReader(key, readerKey, token, now)
+		if err != nil {
+			return
+		}
+		if _, err := Verify(key, token, now); err != nil && claims.Access != AccessRead {
+			t.Fatalf("the reader key granted %q", claims.Access)
+		}
+	})
+}

@@ -81,14 +81,18 @@ func gatewaySecretData(current map[string][]byte, dnsNames []string, now time.Ti
 	data := map[string][]byte{}
 	changed := false
 
-	if key := current[SecretKeyTokenKey]; len(key) >= gateway.KeySize {
-		data[SecretKeyTokenKey] = key
-	} else {
+	// The token key signs every token; the reader key only read tokens
+	// (it is handed to readers outside the operator, see readAccess).
+	for _, name := range []string{SecretKeyTokenKey, SecretKeyReaderTokenKey} {
+		if key := current[name]; len(key) >= gateway.KeySize {
+			data[name] = key
+			continue
+		}
 		key, err := gateway.NewKey()
 		if err != nil {
-			return nil, false, fmt.Errorf("generate token key: %w", err)
+			return nil, false, fmt.Errorf("generate %s: %w", name, err)
 		}
-		data[SecretKeyTokenKey] = key
+		data[name] = key
 		changed = true
 	}
 
