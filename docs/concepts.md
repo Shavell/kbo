@@ -353,7 +353,8 @@ imports and restores; it never writes or deletes.
   (`kbo storage list`, `show`, `verify` and `download`) and makes
   encryption keys (`kbo storage keygen`):
   [CLI reference](reference/cli.md).
-- `kbo mcp` serves kbo's tools to AI assistants:
+- `kbo mcp` serves kbo's tools to AI assistants, on an administrator's
+  machine or in the cluster as an optional Deployment of the chart:
   [MCP server](mcp.md).
 - The KubeBench plugin shows and manages kbo's objects in KubeBench:
   [kubebench-plugin/README.md](../kubebench-plugin/README.md).
