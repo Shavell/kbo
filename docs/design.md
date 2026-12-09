@@ -158,6 +158,14 @@ Package `internal/gateway`; the package comment lists the protocol.
   - a restore agent gets `r` for the artifact it reads, and the
     manifests-restore agent a second token `w` for `restores/<restore>`;
   - the manager uses `a` without a prefix, valid for minutes.
+- **Reader key**: the gateway Secret also holds `reader-token-key`, a
+  second signing key. The gateway accepts tokens signed with it only for
+  access `r`. The manager copies every storage's reader key and
+  certificate into the shared Secret `kbo-read-access` of the operator
+  namespace (keys `<storage>.reader-token-key`, `<storage>.tls.crt`;
+  entries are removed with the storage). Readers outside the operator (the
+  MCP server's `list_backup_contents`) get only that Secret and sign `r`
+  tokens limited to one artifact directory and at most one hour.
 - A `PUT` carries the SHA-256 of its body as the trailer `X-Kbo-Sha256`;
   the gateway commits the object only when the bytes it received match.
 - `/readyz` is the pod's readiness probe: 200 when the last storage probe
@@ -410,8 +418,8 @@ when needed, not cached.
 1. Validate the references (credentials Secret with both keys, CA bundle
    key, claim). A missing one: `Ready=False`, reason `SecretNotFound` or
    `ClaimNotFound`.
-2. Ensure the gateway Secret, the NFS volume pair, the Deployment and the
-   Service. The pod template carries a checksum of everything it depends
+2. Ensure the gateway Secret, the storage's entries in `kbo-read-access`
+   (§4), the NFS volume pair, the Deployment and the Service. The pod template carries a checksum of everything it depends
    on, so a change of credentials restarts the gateway.
 3. `Ready` follows the Deployment's availability; when it is not ready the
    message is the gateway's probe error (`/v1/status`) or the pod's waiting
@@ -422,7 +430,8 @@ when needed, not cached.
    storage, label `kbo.kubebench.io/imported: "true"`) and set its status
    from the index. `status.backups` counts the indexes.
 5. Deletion: the finalizer deletes the Backup objects that reference the
-   storage, without touching stored data, then lets the owned objects go.
+   storage, without touching stored data, removes the storage's entries
+   from `kbo-read-access`, then lets the owned objects go.
    Deleting a BackupStorage never deletes data.
 
 ### 6.2 Backup
@@ -495,6 +504,7 @@ cluster is gone.
 | manifests agent | operator | read everything | token for one directory | non-root, restricted |
 | manifests-restore agent | operator | `cluster-admin` | read token, report token | non-root, restricted |
 | volume agents | the claim's | none | token for one directory | §5.4 |
+| MCP server | operator (chart) | read kbo kinds (writes with `allowWrite`), `get` on Secret `kbo-read-access` | read tokens it signs with a reader key, one artifact directory | non-root, restricted |
 
 - The operator namespace needs the `privileged` Pod Security level for the
   etcd agent; every other pod there meets `restricted`.

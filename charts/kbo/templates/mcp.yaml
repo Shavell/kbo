@@ -2,7 +2,9 @@
 {{- $name := printf "%s-mcp" (include "kbo.fullname" . | trunc 59 | trimSuffix "-") }}
 {{- $secret := .Values.mcp.existingSecret | default $name }}
 # The MCP server: kbo's tools for AI assistants over streamable HTTP at
-# /mcp, behind a bearer token. It only touches kbo's own kinds.
+# /mcp, behind a bearer token. It only touches kbo's own kinds and, with
+# storageContents, reads backups through the gateways with read-only
+# tokens signed with the reader keys of the Secret kbo-read-access.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -47,6 +49,41 @@ subjects:
   - kind: ServiceAccount
     name: {{ $name }}
     namespace: {{ .Release.Namespace }}
+{{- if .Values.mcp.storageContents }}
+---
+# The reader keys of the gateways: they sign read-only tokens. No other
+# Secret, so no storage credentials and no key that signs writes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [kbo-read-access]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kbo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- if not .Values.mcp.existingSecret }}
 ---
 # The bearer token clients send. Generated once and kept across upgrades.
@@ -106,6 +143,8 @@ spec:
             - mcp
             - --listen=:8090
             - --token-file=/etc/kbo/mcp/token
+            - --namespace={{ .Release.Namespace }}
+            - --storage-contents={{ .Values.mcp.storageContents }}
             {{- if .Values.mcp.allowWrite }}
             - --allow-write
             {{- end }}

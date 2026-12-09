@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- MCP tool `list_backup_contents`: the parts of a backup and, on request,
+  the objects in its manifest archive (filtered by namespace and kind) or
+  the files of one volume (path, type, size, mode, owner; filtered by a
+  path prefix), with a limit. The server reads the archives as a stream
+  through the storage gateway with short-lived read tokens for one part.
+- Every storage gateway has a reader key that signs read tokens only. The
+  operator keeps the reader keys and gateway certificates in the Secret
+  `kbo-read-access`; the chart lets the MCP server get that one Secret
+  (`mcp.storageContents`, on by default).
+
 ## [0.4.0] - 2026-12-09
 
 ### Added

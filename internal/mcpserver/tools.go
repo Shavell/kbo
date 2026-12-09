@@ -20,6 +20,8 @@ import (
 // tools implements the tool handlers.
 type tools struct {
 	c client.Client
+	// open reads storages; nil when the server may not.
+	open StorageOpener
 	// now is the clock of generated names; nil means time.Now.
 	now func() time.Time
 }

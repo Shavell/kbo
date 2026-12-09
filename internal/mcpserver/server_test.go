@@ -22,12 +22,20 @@ import (
 // session and the fake cluster behind it.
 func connect(t *testing.T, allowWrite bool, objects ...client.Object) (*mcp.ClientSession, client.Client) {
 	t.Helper()
+	return connectWith(t, Options{AllowWrite: allowWrite}, objects...)
+}
+
+// connectWith is connect with more options; their Client and Version are
+// set here.
+func connectWith(t *testing.T, opts Options, objects ...client.Object) (*mcp.ClientSession, client.Client) {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := kbov1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
-	server := New(Options{Client: c, AllowWrite: allowWrite, Version: "test"})
+	opts.Client, opts.Version = c, "test"
+	server := New(opts)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	st, ct := mcp.NewInMemoryTransports()
@@ -108,7 +116,7 @@ var (
 
 func TestReadOnlyServerOffersOnlyReadingTools(t *testing.T) {
 	s, _ := connect(t, false)
-	want := []string{"get_backup", "get_restore", "list_backups", "list_restores", "list_schedules", "list_storages"}
+	want := []string{"get_backup", "get_restore", "list_backup_contents", "list_backups", "list_restores", "list_schedules", "list_storages"}
 	if got := toolNames(t, s); !slices.Equal(got, want) {
 		t.Fatalf("tools = %v, want %v", got, want)
 	}

@@ -132,6 +132,7 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "allowWrite": { "type": "boolean" },
+        "storageContents": { "type": "boolean" },
         "existingSecret": { "type": "string" },
         "service": {
           "type": "object",
