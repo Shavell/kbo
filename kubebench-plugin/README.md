@@ -4,7 +4,8 @@ An external UI plugin for KubeBench that shows kbo's objects of the active
 cluster: storages (with whether the gateway encrypts them), backups,
 schedules and restores, with their phase, size, parts and messages. A
 click on a backup opens its details: a summary, its parts, every volume
-with phase, size and message, and its conditions, with the raw YAML one
+with phase, method, copy (full, or incremental on which backup), size
+and message, and its conditions, with the raw YAML one
 button away; other rows open the object's YAML.
 
 Users with write access can take a backup and start a restore with a
