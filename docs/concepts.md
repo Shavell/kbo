@@ -143,8 +143,9 @@ Each part, each volume and each hook has a phase of its own. A part is
 `Skipped` (turned off, or not possible on this cluster; the message says
 why). A Restore has the phases of a Backup without `Deleting`; it is
 `Pending` until its Backup can be restored and its storage is ready. A
-BackupStorage is `Pending` while its gateway starts, then `Ready` or
-`Unavailable`, with the reason in its message.
+new BackupStorage is `Pending` while its gateway is first created;
+after that it is `Ready` or `Unavailable`, with the reason in its
+message.
 
 The conditions follow the pattern of a Job:
 
