@@ -124,8 +124,9 @@ Pending ─► plan ─► InProgress ─► etcd Job ┐
 3. Run the etcd and manifests Jobs at once and the volume Jobs
    `parallelism` at a time. A CSI claim is first snapshotted: the volume
    Job reads a temporary claim restored from the VolumeSnapshot, and both
-   are deleted when it is done (`spec.volumes.snapshot`). Each Job has `backoffLimit: 1`, a deadline
-   from the backup's `timeout` and a TTL of one day.
+   are deleted when it is done (`spec.volumes.snapshot`). Each Job has
+   `backoffLimit: 1`, a deadline from the backup's `timeout` and a TTL of
+   one day.
 4. When every part is final, write the index through the gateway, set the
    phase, sizes, `expiresAt` and conditions, emit an Event and delete the
    Jobs that succeeded. A backup in which no part completed removes what
