@@ -43,6 +43,7 @@
 # prefixed "kbo-e2e-chaos" (KBO_E2E_PREFIX) is created or touched; the
 # default kubeconfig is never used. KBO_CHAOS_WORK=<dir> reuses the
 # environment in <dir> (and keeps it), or creates it there.
+# KBO_E2E_API_PORT pins the host port of the API server.
 set -Eeuo pipefail
 unset KUBECONFIG
 
@@ -80,7 +81,7 @@ cleanup() {
     KUBECONFIG="$work/kubeconfig" kubectl -n kbo-system logs deploy/kbo --tail=60 2>&1 || true
   fi
   # A fault that was injected is undone, whatever happened.
-  docker start "$prefix-s3" "$prefix-nfs" "$cluster-server-0" "$cluster-agent-0" "$cluster-agent-1" >/dev/null 2>&1 || true
+  docker start "$prefix-s3" "$prefix-nfs" "k3d-$cluster-server-0" "k3d-$cluster-agent-0" "k3d-$cluster-agent-1" >/dev/null 2>&1 || true
   docker network connect --alias nfs "$network" "$prefix-nfs" >/dev/null 2>&1 || true
   if ((keep)); then
     echo "kept: cluster $cluster, servers $prefix-s3 $prefix-nfs; reuse with KBO_CHAOS_WORK=$work"
@@ -128,7 +129,10 @@ setup() {
   wait_for 60 s3curl -X PUT "http://$s3_ip:7070/kbo"
 
   log "cluster"
-  k3d cluster create "$cluster" --image "$k3s_image" --servers 1 --agents 2 --no-lb --network "$network" \
+  local api=()
+  # KBO_E2E_API_PORT pins the host port of the API server (default: a free one).
+  [[ -n "${KBO_E2E_API_PORT:-}" ]] && api=(--api-port "127.0.0.1:$KBO_E2E_API_PORT")
+  k3d cluster create "$cluster" --image "$k3s_image" --servers 1 --agents 2 --no-lb --network "$network" "${api[@]}" \
     --kubeconfig-update-default=false --kubeconfig-switch-context=false --wait --timeout 300s >/dev/null
   k3d kubeconfig get "$cluster" >"$work/kubeconfig"
   chmod 600 "$work/kubeconfig"
@@ -650,9 +654,9 @@ scenario_node_stop() {
   node="$(kubectl -n data get pods -l "kbo.kubebench.io/backup=$b" -o json |
     jq -r '.items[] | select(.metadata.annotations["kbo.kubebench.io/volume"] == "data/three") | .spec.nodeName' | head -1)"
   [[ -n $node ]] || fail "no agent copies data/three"
-  docker stop "${node#k3d-}" >/dev/null
+  docker stop "$node" >/dev/null
   sleep 90
-  docker start "${node#k3d-}" >/dev/null
+  docker start "$node" >/dev/null
   wait_final backup "$b" 600
   check_hooks
   kubectl wait --for=condition=Ready "node/$node" --timeout=300s >/dev/null
@@ -748,9 +752,9 @@ scenario_apiserver() {
   local b=api-$id
   backup "$b" s3 Never
   wait_copying "$b" 5
-  docker stop "$cluster-server-0" >/dev/null
+  docker stop "k3d-$cluster-server-0" >/dev/null
   sleep 30
-  docker start "$cluster-server-0" >/dev/null
+  docker start "k3d-$cluster-server-0" >/dev/null
   wait_for 300 kubectl get --raw /readyz || fail "the API server did not come back"
   manager_back
   wait_final backup "$b" 900
