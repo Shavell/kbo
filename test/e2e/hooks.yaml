@@ -1,0 +1,95 @@
+# Workload pods with backup hooks, for the end-to-end test:
+#   app:      the pre-backup hook writes a marker into the volume, the
+#             post-backup hook removes the lock file the pod created; the
+#             backup must hold the marker and the lock (the post-backup hook
+#             runs after the copy), the pod must end without the lock;
+#   fail:     the pre-backup hook fails (hook-on-error Fail by default): the
+#             volume is Failed and not copied, the post-backup hook still runs;
+#   continue: the pre-backup hook fails with hook-on-error Continue: the
+#             volume is copied with a warning.
+apiVersion: v1
+kind: Namespace
+metadata: {name: hooks}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: app-data, namespace: hooks}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: fail-data, namespace: hooks}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: continue-data, namespace: hooks}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: app
+  namespace: hooks
+  annotations:
+    kbo.kubebench.io/pre-backup: "date > /data/hook-marker && sync"
+    kbo.kubebench.io/post-backup: "rm -f /data/lock"
+    kbo.kubebench.io/hook-container: main
+    kbo.kubebench.io/hook-timeout: 30s
+spec:
+  securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+  containers:
+    - name: helper
+      image: busybox:1.37
+      command: [sh, -c, "exec sleep infinity"]
+    - name: main
+      image: busybox:1.37
+      command: [sh, -c, "touch /data/lock && echo hello > /data/file && exec sleep infinity"]
+      volumeMounts: [{name: data, mountPath: /data}]
+  volumes:
+    - name: data
+      persistentVolumeClaim: {claimName: app-data}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: fail
+  namespace: hooks
+  annotations:
+    kbo.kubebench.io/pre-backup: "echo cannot quiesce >&2; exit 7"
+    kbo.kubebench.io/post-backup: "rm -f /data/lock"
+spec:
+  securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+  containers:
+    - name: main
+      image: busybox:1.37
+      command: [sh, -c, "touch /data/lock && exec sleep infinity"]
+      volumeMounts: [{name: data, mountPath: /data}]
+  volumes:
+    - name: data
+      persistentVolumeClaim: {claimName: fail-data}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: continue
+  namespace: hooks
+  annotations:
+    kbo.kubebench.io/pre-backup: "exit 1"
+    kbo.kubebench.io/hook-on-error: Continue
+spec:
+  securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+  containers:
+    - name: main
+      image: busybox:1.37
+      command: [sh, -c, "echo hello > /data/file && exec sleep infinity"]
+      volumeMounts: [{name: data, mountPath: /data}]
+  volumes:
+    - name: data
+      persistentVolumeClaim: {claimName: continue-data}

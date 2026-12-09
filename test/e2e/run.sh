@@ -5,19 +5,21 @@
 #   1. cluster "a" (SQLite datastore): install the chart, back up a workload
 #      with a local-path volume to S3 and to NFS, delete its namespace and
 #      restore it; check the volume content and the restored objects;
+#      backup hooks of workload pods (test/e2e/hooks.yaml);
 #   2. a schedule with retention prunes its old backups, data included;
 #   3. cluster "b" (embedded etcd): the same storage imports the backups of
 #      "a"; restore into a mapped namespace; back up the etcd datastore and
 #      check the snapshot with "kbo storage verify".
 #
 # Usage: test/e2e/run.sh [--keep]     (--keep leaves clusters and servers running)
-# Needs: docker, k3d, kubectl, helm, go. The NFS server loads the host's
+# Needs: docker, k3d, kubectl, helm, go, jq. The NFS server loads the host's
 # nfsd kernel module (it runs privileged). Nothing outside the names
-# prefixed "kbo-e2e" is created or touched; the default kubeconfig is never used.
+# prefixed "kbo-e2e" (KBO_E2E_PREFIX) is created or touched; the default
+# kubeconfig is never used.
 set -Eeuo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-prefix=kbo-e2e
+prefix="${KBO_E2E_PREFIX:-kbo-e2e}"
 network=$prefix
 work="$(mktemp -d)"
 keep=0
@@ -198,6 +200,52 @@ curl -sf -o "$work/stored-index" --aws-sigv4 "aws:amz:us-east-1:s3" --user "$acc
   "http://$s3_ip:7070/kbo/encrypted/backups/encrypted/kbo-backup.json" || fail "the stored index cannot be fetched"
 [[ "$(head -c 21 "$work/stored-index")" == "age-encryption.org/v1" ]] || fail "the stored index is not encrypted"
 ! grep -q '"formatVersion"' "$work/stored-index" || fail "the stored index holds plaintext"
+
+log "backup hooks"
+kubectl apply -f "$root/test/e2e/hooks.yaml" >/dev/null
+kubectl -n hooks wait --for=condition=Ready pod/app pod/fail pod/continue --timeout=180s >/dev/null
+wait_for 60 kubectl -n hooks exec fail -- test -e /data/lock || fail "the pod fail has no lock file"
+wait_for 60 kubectl -n hooks exec app -c main -- test -e /data/lock || fail "the pod app has no lock file"
+kubectl apply -f - >/dev/null <<'EOF'
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Backup
+metadata: {name: hooks}
+spec:
+  storageRef: {name: s3}
+  etcd: {enabled: false}
+  manifests: {enabled: false}
+  volumes: {includedNamespaces: [hooks]}
+EOF
+wait_for 300 bash -c "kubectl get backup hooks -o jsonpath='{.status.phase}' | grep -qE 'Completed|Failed'" ||
+  fail "backup hooks did not finish"
+hooks_json="$(kubectl get backup hooks -o json)"
+jq_hooks() { jq -r "$1" <<<"$hooks_json"; }
+item() { jq_hooks ".status.volumes.items[] | select(.name == \"$1\") | .$2"; }
+hook() { jq_hooks ".status.volumes.hooks[] | select(.pod == \"$1\") | .$2"; }
+[[ "$(jq_hooks .status.phase)" == PartiallyFailed ]] || { echo "$hooks_json"; fail "backup hooks is $(jq_hooks .status.phase), want PartiallyFailed"; }
+[[ "$(item app-data phase)" == Completed ]] || fail "app-data is $(item app-data phase)"
+[[ "$(hook app preBackup.phase) $(hook app postBackup.phase) $(hook app container)" == "Succeeded Succeeded main" ]] ||
+  fail "the hooks of pod app: $(hook app preBackup) $(hook app postBackup)"
+[[ "$(item fail-data phase)" == Failed ]] || fail "fail-data is $(item fail-data phase)"
+item fail-data message | grep -q 'exit code 7.*cannot quiesce' ||
+  fail "the message of fail-data lacks the hook's exit code and output: $(item fail-data message)"
+[[ "$(hook fail preBackup.exitCode) $(hook fail postBackup.phase)" == "7 Succeeded" ]] ||
+  fail "the hooks of pod fail: $(hook fail preBackup) $(hook fail postBackup)"
+[[ "$(item continue-data phase)" == Completed ]] || fail "continue-data is $(item continue-data phase)"
+item continue-data message | grep -q 'copied although the pre-backup hook' ||
+  fail "continue-data has no warning: $(item continue-data message)"
+(($(jq_hooks .status.warnings) >= 1)) || fail "the failed hook with Continue is not counted as a warning"
+! kubectl get jobs -n hooks -o jsonpath='{.items[*].metadata.annotations}' | grep -q 'hooks/fail-data' ||
+  fail "a Job copied fail-data although its pre-backup hook failed"
+s3_flags=(--s3-endpoint "http://$s3_ip:7070" --s3-bucket kbo --prefix e2e)
+"$work/kbo" storage download hooks volume/hooks/app-data -o "$work/app-data.tar" "${s3_flags[@]}"
+tar -tf "$work/app-data.tar" | grep -qE '(^|/)hook-marker$' || fail "the pre-backup hook's marker is not in the backup"
+tar -tf "$work/app-data.tar" | grep -qE '(^|/)lock$' || fail "the lock is not in the backup: the post-backup hook ran before the copy"
+! kubectl -n hooks exec app -c main -- test -e /data/lock || fail "the post-backup hook of pod app did not remove the lock"
+! kubectl -n hooks exec fail -- test -e /data/lock || fail "the post-backup hook of pod fail did not run"
+! "$work/kbo" storage download hooks volume/hooks/fail-data -o "$work/fail-data.tar" "${s3_flags[@]}" >/dev/null 2>&1 ||
+  fail "fail-data was stored although its pre-backup hook failed"
+kubectl delete namespace hooks --wait=false >/dev/null
 
 log "restore after losing the namespace"
 kubectl delete namespace shop --wait --timeout=180s >/dev/null
