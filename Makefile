@@ -31,7 +31,7 @@ PROMTOOL       := go run github.com/prometheus/prometheus/cmd/promtool@v0.316.0
 
 SHELL_SCRIPTS := $(wildcard scripts/*.sh test/e2e/*.sh test/e2e/nfs-server/*.sh)
 
-.PHONY: help version generate build test test-race fuzz lint vuln chart-lint alert-test manifests image e2e e2e-datastore e2e-snapshots e2e-incremental clean
+.PHONY: help version generate build test test-race fuzz lint vuln chart-lint alert-test manifests image e2e e2e-datastore e2e-snapshots e2e-incremental e2e-drill e2e-upgrade clean
 
 ##@ General
 
@@ -116,6 +116,12 @@ e2e-snapshots: ## Run the volume snapshot test with the CSI hostpath driver on k
 
 e2e-incremental: ## Run the incremental volume copy test (schedule, chain, retention) on k3d
 	test/e2e/incremental.sh
+
+e2e-drill: ## Run the disaster-recovery drill (PostgreSQL, schedule, lost cluster, restore) on k3d, about 15 min
+	test/e2e/drill.sh
+
+e2e-upgrade: ## Run the upgrade test from KBO_UPGRADE_FROM (default v0.4.0) to this code on k3d
+	test/e2e/upgrade.sh
 
 clean: ## Remove build outputs
 	go clean -cache -testcache >/dev/null 2>&1 || true

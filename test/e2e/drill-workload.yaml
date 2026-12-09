@@ -1,0 +1,301 @@
+# Workload of the disaster-recovery drill (test/e2e/drill.sh):
+#
+#   pg:    PostgreSQL 17 on a local-path claim, with backup hooks that
+#          freeze the table "ticks" (an EXCLUSIVE lock held by a background
+#          session) and write a checkpoint before the copy, and release the
+#          lock after it; a ballast table that does not change, so that
+#          incremental copies have something not to store again;
+#   files: a file writer on a second claim that appends to a log every
+#          second and writes a new chunk every 10 seconds; its hooks pause
+#          it during the copy; /data/STOP stops it for good;
+#   both:  ConfigMaps, Secrets, Services, an Ingress, a ServiceAccount, a
+#          Role and RoleBinding, a ClusterRole and ClusterRoleBinding, and
+#          custom resources of the CustomResourceDefinition below.
+#
+# The writer Job (drill-writer.yaml) inserts a row every 100 ms.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pg
+  labels: {drill: "true"}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: files
+  labels: {drill: "true"}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.drill.kbo.test
+spec:
+  group: drill.kbo.test
+  scope: Namespaced
+  names: {plural: widgets, singular: widget, kind: Widget}
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                size: {type: integer}
+                color: {type: string}
+                tags: {type: array, items: {type: string}}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: pg-auth, namespace: pg}
+stringData:
+  POSTGRES_PASSWORD: drill-superuser-password
+  APP_PASSWORD: drill-app-password
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: pg-init, namespace: pg}
+data:
+  init.sh: |
+    set -e
+    psql -v ON_ERROR_STOP=1 -U postgres <<SQL
+    CREATE ROLE app LOGIN PASSWORD '$APP_PASSWORD';
+    CREATE DATABASE app OWNER app;
+    SQL
+    psql -v ON_ERROR_STOP=1 -U app -d app <<'SQL'
+    CREATE TABLE ticks (
+      id   bigserial PRIMARY KEY,
+      seq  bigint NOT NULL,
+      ts   timestamptz NOT NULL DEFAULT clock_timestamp(),
+      pad  text NOT NULL DEFAULT md5(random()::text)
+    );
+    CREATE INDEX ticks_ts ON ticks (ts);
+    CREATE TABLE ballast AS
+      SELECT g AS id, repeat(md5(g::text), 16) AS payload FROM generate_series(1, 120000) g;
+    ALTER TABLE ballast ADD PRIMARY KEY (id);
+    SQL
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: pg-hooks, namespace: pg}
+data:
+  # The lock is held by a session in the background that outlives the
+  # hook; the hook waits until the lock is granted, then checkpoints.
+  freeze.sh: |
+    set -e
+    q() { psql -U postgres -d app -Atq -c "$1"; }
+    q "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'kbo-freeze'" >/dev/null
+    PGAPPNAME=kbo-freeze setsid nohup psql -U postgres -d app -q \
+      -c "BEGIN; LOCK TABLE ticks IN EXCLUSIVE MODE; SELECT pg_sleep(600);" >/dev/null 2>&1 &
+    i=0
+    until [ "$(q "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE a.application_name = 'kbo-freeze' AND l.relation = 'ticks'::regclass AND l.mode = 'ExclusiveLock' AND l.granted")" = 1 ]; do
+      i=$((i + 1)); [ $i -lt 300 ] || { echo "ticks not locked" >&2; exit 1; }
+      sleep 0.1
+    done
+    q CHECKPOINT
+    echo "frozen at $(q 'SELECT clock_timestamp()')"
+  thaw.sh: |
+    psql -U postgres -d app -Atq -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'kbo-freeze'" >/dev/null
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: pg-data, namespace: pg}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 2Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: pg
+  labels: {app: postgres}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata:
+      labels: {app: postgres}
+      annotations:
+        kbo.kubebench.io/pre-backup: "sh /hooks/freeze.sh"
+        kbo.kubebench.io/post-backup: "sh /hooks/thaw.sh"
+        kbo.kubebench.io/hook-container: postgres
+        kbo.kubebench.io/hook-timeout: 2m
+    spec:
+      serviceAccountName: drill-app
+      # The freeze hook leaves a psql in the background. Without a shared
+      # process namespace the postmaster is PID 1, inherits it when the
+      # hook ends, takes its exit for a crashed backend and restarts.
+      shareProcessNamespace: true
+      containers:
+        - name: postgres
+          image: postgres:17
+          env:
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: pg-auth, key: POSTGRES_PASSWORD}}
+            - name: APP_PASSWORD
+              valueFrom: {secretKeyRef: {name: pg-auth, key: APP_PASSWORD}}
+          ports: [{name: pg, containerPort: 5432}]
+          readinessProbe:
+            exec: {command: [sh, -c, "pg_isready -U postgres -d app -h 127.0.0.1"]}
+            periodSeconds: 3
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: init, mountPath: /docker-entrypoint-initdb.d}
+            - {name: hooks, mountPath: /hooks}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: pg-data}
+        - name: init
+          configMap: {name: pg-init}
+        - name: hooks
+          configMap: {name: pg-hooks}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: pg}
+spec:
+  selector: {app: postgres}
+  ports: [{name: pg, port: 5432, targetPort: pg}]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: drill-app, namespace: pg}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: drill-config-reader, namespace: pg}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: drill-config-reader, namespace: pg}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: drill-config-reader}
+subjects:
+  - {kind: ServiceAccount, name: drill-app, namespace: pg}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: drill-widget-reader}
+rules:
+  - apiGroups: [drill.kbo.test]
+    resources: [widgets]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: drill-widget-reader}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: drill-widget-reader}
+subjects:
+  - {kind: ServiceAccount, name: drill-app, namespace: pg}
+---
+apiVersion: drill.kbo.test/v1
+kind: Widget
+metadata: {name: alpha, namespace: pg, labels: {tier: db}}
+spec: {size: 3, color: blue, tags: [a, b]}
+---
+apiVersion: drill.kbo.test/v1
+kind: Widget
+metadata: {name: beta, namespace: files}
+spec: {size: 7, color: green}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: files-settings, namespace: files}
+data:
+  interval: "1"
+  motd: "drill"
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: files-token, namespace: files}
+type: Opaque
+stringData: {token: drill-files-token}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: files-data, namespace: files}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: writer
+  namespace: files
+  labels: {app: writer}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: writer}}
+  template:
+    metadata:
+      labels: {app: writer}
+      annotations:
+        kbo.kubebench.io/pre-backup: "touch /tmp/pause && sleep 2"
+        kbo.kubebench.io/post-backup: "rm -f /tmp/pause"
+    spec:
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, fsGroupChangePolicy: OnRootMismatch}
+      containers:
+        - name: writer
+          image: busybox:1.37
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              cd /data
+              if [ ! -e .init ]; then
+                mkdir -p big logs chunks private
+                for i in 1 2 3 4; do dd if=/dev/urandom of=big/b$i.bin bs=1M count=8 2>/dev/null; done
+                ln -s big/b1.bin latest
+                echo secret > private/key && chmod 600 private/key && chmod 700 private
+                touch .init
+              fi
+              httpd -p 8080 -h /data
+              i=0
+              while [ ! -e STOP ]; do
+                if [ ! -e /tmp/pause ]; then
+                  date +%s.%N >> logs/ticks.log
+                  i=$((i + 1))
+                  if [ $((i % 10)) = 0 ]; then dd if=/dev/urandom of=chunks/c$i.bin bs=64k count=4 2>/dev/null; fi
+                fi
+                sleep 1
+              done
+              exec sleep infinity
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe:
+            exec: {command: [test, -e, /data/.init]}
+            periodSeconds: 2
+          volumeMounts: [{name: data, mountPath: /data}]
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: files-data}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: writer, namespace: files}
+spec:
+  selector: {app: writer}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: writer, namespace: files}
+spec:
+  rules:
+    - host: files.drill.test
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: writer, port: {name: http}}}

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `make e2e-drill`: a disaster-recovery drill on k3d. PostgreSQL with
+  freeze hooks and a writer, a file writer and their objects are backed
+  up by an incremental schedule to an encrypted storage; the cluster is
+  deleted, and a new one imports the backups and restores the newest and
+  an older one, which must hold exactly the expected rows and files.
+- `make e2e-upgrade`: installs an older release built from its tag,
+  upgrades it to the current code during a backup and checks the old
+  backups, incremental copies after the upgrade, metrics and alerts.
+
 ### Fixed
 
 - Chart: after `helm upgrade --reuse-values` from 0.4.0 the operator's

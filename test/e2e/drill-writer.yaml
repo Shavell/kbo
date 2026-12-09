@@ -1,0 +1,34 @@
+# The writer of the disaster-recovery drill (test/e2e/drill.sh): inserts a
+# row into pg/ticks every 100 ms over one connection, continuing the
+# sequence after a reconnect. Deleting the Job stops it.
+apiVersion: batch/v1
+kind: Job
+metadata: {name: ticker, namespace: pg}
+spec:
+  backoffLimit: 100
+  template:
+    metadata:
+      labels: {app: ticker}
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: ticker
+          image: postgres:17
+          env:
+            - {name: PGHOST, value: postgres}
+            - {name: PGUSER, value: app}
+            - {name: PGDATABASE, value: app}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: pg-auth, key: APP_PASSWORD}}
+          command:
+            - bash
+            - -c
+            - |
+              set -o pipefail
+              until pg_isready -q; do sleep 1; done
+              n=$(psql -Atc "SELECT coalesce(max(seq), 0) FROM ticks")
+              while :; do
+                n=$((n + 1))
+                echo "INSERT INTO ticks (seq) VALUES ($n);"
+                sleep 0.1
+              done | psql -q -v ON_ERROR_STOP=1
