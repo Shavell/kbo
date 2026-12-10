@@ -2,10 +2,18 @@ package gateway
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"io"
 	"log/slog"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -29,8 +37,46 @@ import (
 // answer on a real network; the server closes in the background instead.
 func serveTLS(t *testing.T, h http.Handler, requests *inflight) *httptest.Server {
 	t.Helper()
-	return serve(t, h, requests, httptest.NewTLSServer)
+	cert, err := gatewayCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return serve(t, h, requests, func(h http.Handler) *httptest.Server {
+		ts := httptest.NewUnstartedServer(h)
+		// As the gateway command serves: TLS 1.3, HTTP/1.1.
+		ts.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
+		ts.StartTLS()
+		return ts
+	})
 }
+
+// gatewayCertificate is the certificate of every gateway in the tests,
+// made once per run. Its key is ECDSA P-256 like the keys the operator
+// issues (internal/controller/pki.go); httptest's own RSA certificate
+// costs a millisecond of CPU per handshake.
+var gatewayCertificate = sync.OnceValues(func() (tls.Certificate, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "kbo gateway tests"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
+		DNSNames:              []string{"localhost"},
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
+})
 
 // serveHTTP is serveTLS without TLS.
 func serveHTTP(t *testing.T, h http.Handler) *httptest.Server {

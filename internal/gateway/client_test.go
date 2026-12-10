@@ -686,8 +686,7 @@ func TestClientTLS(t *testing.T) {
 
 		wantEqual(t, "List", listingOf{l, failureOf(err)}, listingOf{Err: failure{
 			fmt.Sprintf(`storage unavailable: gateway: Get "%s/v1/list/tls-other": tls: failed to verify certificate: `+
-				`x509: certificate signed by unknown authority (possibly because of "x509: signature algorithm specifies an RSA public key, `+
-				`but have public key of type *ecdsa.PublicKey" while trying to verify candidate authority certificate "Acme Co")`, gw.url),
+				`x509: certificate signed by unknown authority`, gw.url),
 			is("ErrUnavailable"),
 		}})
 	})
