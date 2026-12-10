@@ -228,7 +228,9 @@ a format it cannot read.
 ## Storages
 
 A storage that cannot be used is `Unavailable`; only a new storage
-whose gateway is being created shows `Pending` first. The message is
+whose gateway is being created shows `Pending` first, for one look of
+the operator (about 15 seconds), and then `Unavailable` with
+`The storage gateway is starting` until its gateway is ready. The message is
 also in the `Ready` condition, and a storage that was ready records a
 Warning Event with it when it stops being ready.
 
@@ -245,8 +247,10 @@ kubectl -n kbo-system logs deploy/kbo-gateway-<storage> | grep 'storage probe fa
 
 The status shows the probe's error itself
 (`The storage cannot be used: …`, reason `StorageUnavailable`) only
-while a failing gateway is still ready, for a few seconds after a ready
-storage starts to fail.
+while a failing gateway is still ready: for up to about 30 seconds after
+a ready storage starts to fail, and only if the operator looks at it
+then. The Warning Event of that moment then has that reason; usually
+it has `GatewayNotReady`.
 
 ### A Secret is missing or incomplete
 
@@ -315,7 +319,9 @@ authority with `caBundleSecretRef` instead of `insecureSkipTLSVerify`.
 **Symptom.** `The storage gateway does not start: FailedMount: …`, or
 the storage stays `Unavailable` with `The storage gateway is starting`
 and the gateway logs `storage probe failed` with
-`write: storage access denied: …: permission denied`.
+`write: storage access denied: …: permission denied`. When the prefix
+directory does not exist yet, the gateway instead restarts and logs
+`kbo gateway: storage directory: …: permission denied`.
 
 **Cause.** Nodes without the `mount.nfs` helper (a stock k3d node) mount
 only with an explicit version. The gateway runs as user and group
@@ -348,7 +354,9 @@ the gateway runs.
 **Symptom.** A `pvc` storage stays `Unavailable` with
 `The storage gateway is starting`, and the gateway logs
 `storage probe failed` with
-`write: storage access denied: …: permission denied`.
+`write: storage access denied: …: permission denied`, or, when the
+prefix directory does not exist yet, restarts and logs
+`kbo gateway: storage directory: …: permission denied`.
 
 **Cause.** The gateway sets `fsGroup` to its group, but volume types
 without `fsGroup` support (`hostPath` volumes, for example) keep the
@@ -378,7 +386,8 @@ storage in one family.
 **Symptom.** One of:
 
 - an `ImportFailed` Event
-  `Backup <backup> cannot be imported: cannot decrypt the object backups/<backup>/kbo-backup.json: no identity matched any of the recipients`;
+  `Backup <backup> cannot be imported: cannot decrypt the object backups/<backup>/kbo-backup.json: identity did not match any of the recipients: …`
+  (with several identities: `no identity matched any of the recipients`);
 - an `ImportFailed` Event for every backup with
   `Backup <backup> cannot be imported: invalid backup index: invalid character 'a' looking for beginning of value`,
   while the storage is `Ready` and `ENCRYPTED` is empty;

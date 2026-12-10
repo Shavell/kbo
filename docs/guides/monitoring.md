@@ -310,13 +310,15 @@ after their `timeout`; Restores from it wait; no backups are imported.
 | `SecretInvalid` | `Secret kbo-system/<secret> has no key "accessKeyId"`; age keys that cannot be used |
 | `ClaimNotFound` | `PersistentVolumeClaim kbo-system/<claim> does not exist` |
 | `GatewayNotReady` | `The storage gateway is starting`, `… is being created`, `… does not start: <reason>` |
-| `StorageUnavailable` | `The storage cannot be used: <probe error>` |
+| `StorageUnavailable` | `The storage cannot be used: <probe error>`, only briefly (below) |
 
 The gateway probes the storage every minute; a gateway whose probe
-fails is not ready. When that happens from the gateway's start (wrong
-credentials, a missing bucket), the operator cannot ask it, and the
-message stays `The storage gateway is starting`: the cause is then in
-the gateway's log as `storage probe failed`.
+fails is not ready, and the operator cannot ask it. Whenever the probe
+fails, from the gateway's start (wrong credentials, a missing bucket)
+or later, the message soon becomes `The storage gateway is starting`,
+and the cause is only in the gateway's log as `storage probe failed`.
+`StorageUnavailable` shows only in the half minute before the gateway
+is marked not ready.
 
 **Check.**
 

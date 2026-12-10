@@ -48,7 +48,10 @@ on macOS the binary is the storage tool and the MCP server.
   takes no arguments and ignores them.
 - `kbo manager`, `kbo gateway` and `kbo mcp` stop cleanly on `SIGTERM`
   or `SIGINT`.
-- Errors go to standard error as `kbo <command>: <error>`.
+- Errors go to standard error as `kbo <command>: <error>`; a usage
+  error of `kbo storage` names its subcommand and is followed by the
+  usage text. The agents log JSON lines and report in their termination
+  message instead.
 
 ## Exit codes
 
@@ -56,7 +59,7 @@ on macOS the binary is the storage tool and the MCP server.
 |---|---|
 | `0` | Success, or a help text was asked for. An agent that skipped its part (nothing it can do on this cluster or volume) also exits with 0 |
 | `1` | The command failed: a storage that cannot be read, a backup that does not verify, a flag the command does not know, a missing required flag or environment variable, a failed agent |
-| `2` | Usage error: no command or an unknown one, `kbo storage` without a subcommand, an unknown subcommand, the wrong number of arguments, `--encrypted-only` without `--age-identity`, `download` without `-o`, `kbo agent` without a known agent name or on a system other than Linux, `kbo mcp` with arguments |
+| `2` | Usage error: no command or an unknown one, `kbo storage` without a subcommand, an unknown subcommand, the wrong number of arguments, `--encrypted-only` without `--age-identity`, `download` without `-o` (checked after the storage was opened), `kbo agent` without a known agent name or on a system other than Linux, `kbo mcp` with arguments |
 
 ## kbo storage
 
@@ -275,7 +278,7 @@ as the Deployment `<release>` (`kbo` for the release name `kbo`), container
 | `--zap-encoder` | `json` or `console` | `json` | Log format (the chart passes `config.logFormat`) |
 | `--zap-devel` | bool | `false` | Development defaults: console encoder, debug level |
 | `--zap-stacktrace-level` | level | `error` | Level from which stack traces are logged |
-| `--zap-time-encoding` | string | `epoch` | `epoch`, `millis`, `nano`, `iso8601`, `rfc3339` or `rfc3339nano` |
+| `--zap-time-encoding` | string | `rfc3339` | `epoch`, `millis`, `nano`, `iso8601`, `rfc3339` or `rfc3339nano` |
 
 The resource flags take a Kubernetes `ResourceRequirements` object as
 JSON; it replaces the default as a whole:
@@ -344,7 +347,7 @@ error.
 
 | Agent | Runs in | Does |
 |---|---|---|
-| `etcd` | operator namespace, on a control-plane node | Datastore snapshot: etcd, or the SQLite database of a k3s server |
+| `etcd` | operator namespace, on a control-plane node (any node for an `External` etcd) | Datastore snapshot: etcd, or the SQLite database of a k3s server |
 | `manifests` | operator namespace | Exports and cleans every object (or the selected ones) |
 | `volume-backup` | the claim's namespace | Archives one claim, read live or from a snapshot |
 | `volume-restore` | the claim's namespace | Fills one claim |
@@ -369,7 +372,7 @@ Per agent:
 | `etcd` | `KBO_DATASTORE` (`etcd` or `sqlite`), `KBO_DISTRIBUTION`; for etcd `KBO_ETCD_ENDPOINTS` (comma-separated), `KBO_ETCD_CACERT`, `KBO_ETCD_CERT`, `KBO_ETCD_KEY`; for SQLite `KBO_SQLITE_PATH`, `KBO_WORK_DIR` (scratch directory, the system's temporary directory by default) |
 | `manifests` | `KBO_SPEC` (the Backup's `spec.manifests` as JSON), `KBO_APPLICATIONS` (`spec.applications` as JSON) |
 | `volume-backup` | `KBO_NAMESPACE`, `KBO_CLAIM`, `KBO_RUN_AS`, `KBO_VOLUME_METHOD`, `KBO_SNAPSHOT_TIME` (a claim read from a snapshot); for an incremental copy `KBO_PARENT_BACKUP`, `KBO_PARENT_PREFIX`, `KBO_PARENT_TOKEN`, `KBO_CHANGE_DETECTION` |
-| `volume-restore` | `KBO_BACKUP`, `KBO_OVERWRITE`, `KBO_CHAIN` (the parents of an incremental copy with their read tokens, as JSON) |
+| `volume-restore` | `KBO_NAMESPACE`, `KBO_CLAIM`, `KBO_BACKUP`, `KBO_OVERWRITE`, `KBO_CHAIN` (the parents of an incremental copy with their read tokens, as JSON) |
 | `manifests-restore` | `KBO_NAME` (the Restore), `KBO_BACKUP`, `KBO_SPEC` (the Restore's spec as JSON), `KBO_STAGE`, `KBO_NAMESPACE` (operator namespace), `KBO_REPORT_TOKEN`, `KBO_REPORT_PREFIX` |
 
 The volume agents read or write the claim at `/data`; the `manifests`

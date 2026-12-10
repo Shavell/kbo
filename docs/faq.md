@@ -176,7 +176,7 @@ proves the backup works for your applications.
 |---|---|---|
 | manager | operator namespace | non-root; kbo's kinds, Jobs in every namespace, `pods/exec` for hooks |
 | gateway, one per storage | operator namespace | non-root; the only pod with the storage credentials or mount |
-| datastore agent | operator namespace, control-plane node | user 0 without capabilities, host network, read-only `hostPath`: needs the `privileged` Pod Security level |
+| datastore agent | operator namespace, control-plane node | user 0 without capabilities, read-only `hostPath`, host network for etcd: needs the `privileged` Pod Security level; for an `External` etcd a non-root `restricted` pod on any node |
 | manifests agent | operator namespace | non-root; reads every resource |
 | manifests-restore agent | operator namespace | non-root; `cluster-admin` |
 | volume agents | the claim's namespace | user 0 with `DAC_OVERRIDE` (more for restores), or the workload's identity |
