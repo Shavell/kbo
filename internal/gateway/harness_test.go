@@ -27,20 +27,19 @@ import (
 // the handler did not read to the end, such as a refused PUT, and
 // httptest.Server.Close waits for that. The linger only protects the
 // answer on a real network; the server closes in the background instead.
-func serveTLS(t *testing.T, h http.Handler) *httptest.Server {
+func serveTLS(t *testing.T, h http.Handler, requests *inflight) *httptest.Server {
 	t.Helper()
-	return serve(t, h, httptest.NewTLSServer)
+	return serve(t, h, requests, httptest.NewTLSServer)
 }
 
 // serveHTTP is serveTLS without TLS.
 func serveHTTP(t *testing.T, h http.Handler) *httptest.Server {
 	t.Helper()
-	return serve(t, h, httptest.NewServer)
+	return serve(t, h, &inflight{}, httptest.NewServer)
 }
 
-func serve(t *testing.T, h http.Handler, start func(http.Handler) *httptest.Server) *httptest.Server {
+func serve(t *testing.T, h http.Handler, requests *inflight, start func(http.Handler) *httptest.Server) *httptest.Server {
 	t.Helper()
-	var requests inflight
 	ts := start(requests.track(h))
 	t.Cleanup(func() {
 		go ts.Close()
@@ -78,6 +77,12 @@ func (f *inflight) wait(timeout time.Duration) bool {
 	f.mu.Lock()
 	f.closed = true
 	f.mu.Unlock()
+	return f.idle(timeout)
+}
+
+// idle waits until no request is being served, at most for timeout. It
+// reports whether none is.
+func (f *inflight) idle(timeout time.Duration) bool {
 	done := make(chan struct{})
 	go func() { f.wg.Wait(); close(done) }()
 	select {
@@ -92,13 +97,14 @@ func (f *inflight) wait(timeout time.Duration) bool {
 // served over TLS like the gateway command serves it, with its clock at
 // testNow and its key testKey.
 type testGateway struct {
-	url     string
-	client  *http.Client // trusts the gateway's certificate
-	ca      []byte       // the gateway's certificate, PEM-encoded
-	storage *storeSpy
-	clock   *fakeClock
-	log     *logRecorder
-	server  *Server
+	url      string
+	client   *http.Client // trusts the gateway's certificate
+	ca       []byte       // the gateway's certificate, PEM-encoded
+	storage  *storeSpy
+	clock    *fakeClock
+	log      *logRecorder
+	server   *Server
+	requests *inflight
 }
 
 // startGateway starts a gateway; configure may change its settings first.
@@ -109,12 +115,12 @@ func startGateway(t *testing.T, configure func(*Server)) *testGateway {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { back.Close() })
-	gw := &testGateway{storage: &storeSpy{Store: back}, clock: &fakeClock{now: testNow}, log: &logRecorder{}}
+	gw := &testGateway{storage: &storeSpy{Store: back}, clock: &fakeClock{now: testNow}, log: &logRecorder{}, requests: &inflight{}}
 	gw.server = &Server{Store: gw.storage, Key: testKey, Log: slog.New(gw.log), now: gw.clock.Now}
 	if configure != nil {
 		configure(gw.server)
 	}
-	ts := serveTLS(t, gw.server)
+	ts := serveTLS(t, gw.server, gw.requests)
 	gw.url = ts.URL
 	// The client waits for "100 Continue" before it sends a body, as the
 	// gateway's own client does.
@@ -205,6 +211,15 @@ func (gw *testGateway) put(t *testing.T, key, body string) {
 	})
 	if got.Status != http.StatusOK {
 		t.Fatalf("storing %s: %+v", key, got)
+	}
+}
+
+// finished waits until the gateway has finished serving the requests it
+// received, such as one whose client went away.
+func (gw *testGateway) finished(t *testing.T) {
+	t.Helper()
+	if !gw.requests.idle(10 * time.Second) {
+		t.Fatal("the gateway is still serving a request after 10 s")
 	}
 }
 
@@ -304,22 +319,23 @@ var (
 )
 
 // storeSpy wraps a store. Once fail is called it fails every call with
-// that error, and it records the keys of the calls that change the store.
+// that error, and it records each call, as its method and key.
 type storeSpy struct {
 	store.Store
-	mu      sync.Mutex
-	err     error
-	changes []string
+	mu    sync.Mutex
+	err   error
+	calls []storeCall
 }
+
+// storeCall is a call of a store's method.
+type storeCall struct{ method, key string }
 
 func (s *storeSpy) fail(err error) { s.mu.Lock(); s.err = err; s.mu.Unlock() }
 
-func (s *storeSpy) call(change string) error {
+func (s *storeSpy) call(method, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if change != "" {
-		s.changes = append(s.changes, change)
-	}
+	s.calls = append(s.calls, storeCall{method, key})
 	return s.err
 }
 
@@ -329,8 +345,25 @@ func (s *storeSpy) changed() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []string
-	for _, c := range s.changes {
-		out = append(out, probeKey.ReplaceAllString(c, store.ProbeDir+"/<nonce>"))
+	for _, c := range s.calls {
+		if c.method == "Put" || c.method == "Delete" || c.method == "DeletePrefix" {
+			out = append(out, c.method+" "+probeKey.ReplaceAllString(c.key, store.ProbeDir+"/<nonce>"))
+		}
+	}
+	return out
+}
+
+// asked returns the methods the store was called with for key. A key the
+// gateway refuses must never reach the storage, whose own checks may be
+// weaker than the gateway's.
+func (s *storeSpy) asked(key string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, c := range s.calls {
+		if c.key == key {
+			out = append(out, c.method)
+		}
 	}
 	return out
 }
@@ -338,42 +371,42 @@ func (s *storeSpy) changed() []string {
 var probeKey = regexp.MustCompile(regexp.QuoteMeta(store.ProbeDir) + `/[0-9a-f]{32}`)
 
 func (s *storeSpy) Put(ctx context.Context, key string, r io.Reader) (store.Object, error) {
-	if err := s.call("Put " + key); err != nil {
+	if err := s.call("Put", key); err != nil {
 		return store.Object{}, err
 	}
 	return s.Store.Put(ctx, key, r)
 }
 
 func (s *storeSpy) Get(ctx context.Context, key string) (io.ReadCloser, store.Object, error) {
-	if err := s.call(""); err != nil {
+	if err := s.call("Get", key); err != nil {
 		return nil, store.Object{}, err
 	}
 	return s.Store.Get(ctx, key)
 }
 
 func (s *storeSpy) Stat(ctx context.Context, key string) (store.Object, error) {
-	if err := s.call(""); err != nil {
+	if err := s.call("Stat", key); err != nil {
 		return store.Object{}, err
 	}
 	return s.Store.Stat(ctx, key)
 }
 
 func (s *storeSpy) Delete(ctx context.Context, key string) error {
-	if err := s.call("Delete " + key); err != nil {
+	if err := s.call("Delete", key); err != nil {
 		return err
 	}
 	return s.Store.Delete(ctx, key)
 }
 
 func (s *storeSpy) DeletePrefix(ctx context.Context, prefix string) (int, error) {
-	if err := s.call("DeletePrefix " + prefix); err != nil {
+	if err := s.call("DeletePrefix", prefix); err != nil {
 		return 0, err
 	}
 	return s.Store.DeletePrefix(ctx, prefix)
 }
 
 func (s *storeSpy) List(ctx context.Context, prefix string) (store.Listing, error) {
-	if err := s.call(""); err != nil {
+	if err := s.call("List", prefix); err != nil {
 		return store.Listing{}, err
 	}
 	return s.Store.List(ctx, prefix)

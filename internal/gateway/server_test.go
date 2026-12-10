@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"log/slog"
@@ -118,6 +119,19 @@ func TestPutObject(t *testing.T) {
 		})
 
 		wantEqual(t, "answer", got, errorAnswer(http.StatusBadRequest, CodeInvalidKey, `invalid object key: "put-400//x": empty path segment`))
+		wantEqual(t, "the storage was asked", gw.storage.asked("put-400//x"), []string(nil))
+	})
+
+	t.Run("no answer: a body that breaks off", func(t *testing.T) {
+		_, err := gw.do(request{
+			method: http.MethodPut, path: "/v1/objects/put-broken/x", authorization: "Bearer " + adminToken,
+			body: io.MultiReader(strings.NewReader("the b"), brokenReader{errors.New("the volume vanished")}),
+		})
+
+		wantEqual(t, "the client's error", errorText(err),
+			`Put "`+gw.url+`/v1/objects/put-broken/x": the volume vanished`)
+		gw.finished(t)
+		wantEqual(t, "read back", gw.get(t, "put-broken/x"), notFound("put-broken/x"))
 	})
 
 	t.Run("400: no checksum trailer", func(t *testing.T) {
@@ -207,6 +221,7 @@ func TestGetObject(t *testing.T) {
 		got := gw.send(t, request{method: http.MethodGet, path: "/v1/objects/get-400//x", authorization: "Bearer " + adminToken})
 
 		wantEqual(t, "answer", got, errorAnswer(http.StatusBadRequest, CodeInvalidKey, `invalid object key: "get-400//x": empty path segment`))
+		wantEqual(t, "the storage was asked", gw.storage.asked("get-400//x"), []string(nil))
 	})
 
 	t.Run("401: no token", func(t *testing.T) {
@@ -349,6 +364,17 @@ func TestDeleteObject(t *testing.T) {
 		wantEqual(t, "read back", gw.get(t, "delete-401/x"), objectAnswer("the body"))
 	})
 
+	t.Run("403: a read token below its prefix", func(t *testing.T) {
+		gw.put(t, "delete-read/x", "the body")
+
+		got := gw.send(t, request{
+			method: http.MethodDelete, path: "/v1/objects/delete-read/x", authorization: "Bearer " + token(t, AccessRead, "delete-read"),
+		})
+
+		wantEqual(t, "answer", got, forbiddenAnswer)
+		wantEqual(t, "read back", gw.get(t, "delete-read/x"), objectAnswer("the body"))
+	})
+
 	t.Run("403: a write token below its prefix", func(t *testing.T) {
 		gw.put(t, "delete-write/x", "the body")
 
@@ -405,12 +431,14 @@ func TestDeleteTree(t *testing.T) {
 		got := gw.send(t, request{method: http.MethodDelete, path: "/v1/tree/", authorization: "Bearer " + adminToken})
 
 		wantEqual(t, "answer", got, errorAnswer(http.StatusBadRequest, CodeInvalidKey, "invalid object key"))
+		wantEqual(t, "the storage was asked", gw.storage.asked(""), []string(nil))
 	})
 
 	t.Run("400: an invalid prefix", func(t *testing.T) {
 		got := gw.send(t, request{method: http.MethodDelete, path: "/v1/tree/tree-400//x", authorization: "Bearer " + adminToken})
 
 		wantEqual(t, "answer", got, errorAnswer(http.StatusBadRequest, CodeInvalidKey, `invalid object key: "tree-400//x": empty path segment`))
+		wantEqual(t, "the storage was asked", gw.storage.asked("tree-400//x"), []string(nil))
 	})
 
 	t.Run("401: no token", func(t *testing.T) {
@@ -420,6 +448,17 @@ func TestDeleteTree(t *testing.T) {
 
 		wantEqual(t, "answer", got, noTokenAnswer)
 		wantEqual(t, "read back", gw.get(t, "tree-401/x"), objectAnswer("the body"))
+	})
+
+	t.Run("403: a read token for the prefix", func(t *testing.T) {
+		gw.put(t, "tree-read/x", "the body")
+
+		got := gw.send(t, request{
+			method: http.MethodDelete, path: "/v1/tree/tree-read", authorization: "Bearer " + token(t, AccessRead, "tree-read"),
+		})
+
+		wantEqual(t, "answer", got, forbiddenAnswer)
+		wantEqual(t, "read back", gw.get(t, "tree-read/x"), objectAnswer("the body"))
 	})
 
 	t.Run("403: a write token for the prefix", func(t *testing.T) {
@@ -483,6 +522,7 @@ func TestList(t *testing.T) {
 		got := gw.send(t, request{method: http.MethodGet, path: "/v1/list/list-400//x", authorization: "Bearer " + adminToken})
 
 		wantEqual(t, "answer", got, errorAnswer(http.StatusBadRequest, CodeInvalidKey, `invalid object key: "list-400//x": empty path segment`))
+		wantEqual(t, "the storage was asked", gw.storage.asked("list-400//x"), []string(nil))
 	})
 
 	t.Run("401: no token", func(t *testing.T) {
@@ -541,24 +581,28 @@ func TestDotSegmentsAreRefused(t *testing.T) {
 		got := gw.send(t, request{method: http.MethodGet, path: "/v1/objects/a/../secret", authorization: "Bearer " + token(t, AccessRead, "a")})
 
 		wantEqual(t, "answer", got, errorAnswer(http.StatusBadRequest, CodeInvalidKey, `invalid object key: "a/../secret": path segment ".."`))
+		wantEqual(t, "the storage was asked", gw.storage.asked("a/../secret"), []string(nil))
 	})
 
 	t.Run("400: GET of an object with percent-encoded dot segments", func(t *testing.T) {
-		got := gw.send(t, request{method: http.MethodGet, path: "/v1/objects/a/%2e%2e/secret", authorization: "Bearer " + token(t, AccessRead, "a")})
+		got := gw.send(t, request{method: http.MethodGet, path: "/v1/objects/b/%2e%2e/secret", authorization: "Bearer " + token(t, AccessRead, "b")})
 
-		wantEqual(t, "answer", got, errorAnswer(http.StatusBadRequest, CodeInvalidKey, `invalid object key: "a/../secret": path segment ".."`))
+		wantEqual(t, "answer", got, errorAnswer(http.StatusBadRequest, CodeInvalidKey, `invalid object key: "b/../secret": path segment ".."`))
+		wantEqual(t, "the storage was asked", gw.storage.asked("b/../secret"), []string(nil))
 	})
 
 	t.Run("400: GET of an object with a percent-encoded slash", func(t *testing.T) {
-		got := gw.send(t, request{method: http.MethodGet, path: "/v1/objects/a%2f..%2fsecret", authorization: "Bearer " + token(t, AccessRead, "a")})
+		got := gw.send(t, request{method: http.MethodGet, path: "/v1/objects/c%2f..%2fsecret", authorization: "Bearer " + token(t, AccessRead, "c")})
 
-		wantEqual(t, "answer", got, errorAnswer(http.StatusBadRequest, CodeInvalidKey, `invalid object key: "a/../secret": path segment ".."`))
+		wantEqual(t, "answer", got, errorAnswer(http.StatusBadRequest, CodeInvalidKey, `invalid object key: "c/../secret": path segment ".."`))
+		wantEqual(t, "the storage was asked", gw.storage.asked("c/../secret"), []string(nil))
 	})
 
 	t.Run("400: DELETE of a tree with dot segments", func(t *testing.T) {
-		got := gw.send(t, request{method: http.MethodDelete, path: "/v1/tree/a/..", authorization: "Bearer " + token(t, AccessAdmin, "a")})
+		got := gw.send(t, request{method: http.MethodDelete, path: "/v1/tree/d/..", authorization: "Bearer " + token(t, AccessAdmin, "d")})
 
-		wantEqual(t, "answer", got, errorAnswer(http.StatusBadRequest, CodeInvalidKey, `invalid object key: "a/..": path segment ".."`))
+		wantEqual(t, "answer", got, errorAnswer(http.StatusBadRequest, CodeInvalidKey, `invalid object key: "d/..": path segment ".."`))
+		wantEqual(t, "the storage was asked", gw.storage.asked("d/.."), []string(nil))
 		wantEqual(t, "read back", gw.get(t, "secret"), objectAnswer("the body"))
 	})
 }
@@ -760,12 +804,20 @@ func TestStorageBreaksOff(t *testing.T) {
 	gw.put(t, "broken/x", body)
 
 	t.Run("200: GET of an object, aborted after half of it", func(t *testing.T) {
+		logged := len(gw.log.lines())
+
 		got := gw.send(t, request{method: http.MethodGet, path: "/v1/objects/broken/x", authorization: "Bearer " + adminToken})
 
 		want := objectAnswer(body)
 		want.Body = body[:len(body)/2]
 		want.ReadErr = "unexpected EOF"
 		wantEqual(t, "answer", got, want)
+		gw.finished(t)
+		// The request is aborted, so it gets no line of its own.
+		wantEqual(t, "log", gw.log.lines()[logged:], []logLine{{
+			Level: slog.LevelError, Message: "reading from the storage failed",
+			Attrs: map[string]string{"key": "broken/x", "error": "stale file handle"},
+		}})
 	})
 }
 
@@ -787,3 +839,79 @@ func (s halfStore) Get(ctx context.Context, key string) (io.ReadCloser, store.Ob
 type brokenReader struct{ err error }
 
 func (r brokenReader) Read([]byte) (int, error) { return 0, r.err }
+
+// uploaded is what reading an uploadBody gives, compared whole.
+type uploaded struct {
+	Read       string
+	Err        error
+	Extensions int // of the connection's read deadline
+}
+
+func TestUploadBody(t *testing.T) {
+	read := func(t *testing.T, body io.Reader, trailer string) uploaded {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, "https://gateway/v1/objects/x", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Trailer = http.Header{}
+		if trailer != "" {
+			req.Trailer.Set(TrailerSHA256, trailer)
+		}
+		extensions := 0
+		b := &uploadBody{req: req, hash: sha256.New(), idle: idleDeadline{
+			set: func(time.Time) error { extensions++; return nil }, timeout: time.Minute,
+		}}
+		data, err := io.ReadAll(b)
+		return uploaded{Read: string(data), Err: err, Extensions: extensions}
+	}
+
+	t.Run("a body with its checksum", func(t *testing.T) {
+		got := read(t, strings.NewReader("the body"), theBodySHA256)
+
+		wantEqual(t, "read", got, uploaded{Read: "the body", Extensions: 1})
+	})
+
+	t.Run("a body with another checksum", func(t *testing.T) {
+		got := read(t, strings.NewReader("the body"), sha256Hex("the bodY"))
+
+		wantEqual(t, "read", got, uploaded{Read: "the body", Err: errChecksum, Extensions: 1})
+	})
+
+	t.Run("a body without a trailer", func(t *testing.T) {
+		got := read(t, strings.NewReader("the body"), "")
+
+		wantEqual(t, "read", got, uploaded{Read: "the body", Err: errNoChecksum, Extensions: 1})
+	})
+
+	t.Run("a body that breaks off", func(t *testing.T) {
+		got := read(t, io.MultiReader(strings.NewReader("the b"), brokenReader{io.ErrUnexpectedEOF}), theBodySHA256)
+
+		wantEqual(t, "read", got, uploaded{Read: "the b", Err: io.ErrUnexpectedEOF, Extensions: 1})
+	})
+}
+
+func TestIdleDeadline(t *testing.T) {
+	start := time.Date(2027, 1, 15, 8, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		times []time.Duration // after start
+		want  []time.Time
+	}{
+		{"the first extension", []time.Duration{0}, []time.Time{start.Add(time.Minute)}},
+		{"a second extension within a second", []time.Duration{0, time.Second - time.Nanosecond}, []time.Time{start.Add(time.Minute)}},
+		{"a second extension a second later", []time.Duration{0, time.Second},
+			[]time.Time{start.Add(time.Minute), start.Add(time.Second + time.Minute)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var deadlines []time.Time
+			d := idleDeadline{set: func(t time.Time) error { deadlines = append(deadlines, t); return nil }, timeout: time.Minute}
+
+			for _, after := range tc.times {
+				d.extendAt(start.Add(after))
+			}
+
+			wantEqual(t, "deadlines", deadlines, tc.want)
+		})
+	}
+}
