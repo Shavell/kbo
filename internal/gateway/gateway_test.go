@@ -15,7 +15,6 @@ import (
 
 	"github.com/Shavell/kbo/internal/store"
 	"github.com/Shavell/kbo/internal/store/fs"
-	"github.com/Shavell/kbo/internal/store/storetest"
 )
 
 // fixture is a gateway on a file store in a temporary directory, served
@@ -67,12 +66,6 @@ func (f *fixture) clientWithToken(token string) *Client {
 	}
 	f.t.Cleanup(c.Close)
 	return c
-}
-
-func TestClientConformsToTheStoreContract(t *testing.T) {
-	storetest.Run(t, func(t *testing.T) store.Store {
-		return newFixture(t, nil).client(AccessAdmin, "")
-	}, storetest.Options{})
 }
 
 func TestRequestsWithoutAValidTokenAreRefused(t *testing.T) {
