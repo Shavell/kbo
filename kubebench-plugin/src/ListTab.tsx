@@ -1,6 +1,7 @@
 import type { TabDescriptor, TableColumn } from '@kubebench/sdk'
 import { useState } from 'react'
 import { NewBackupDialog, NewRestoreDialog } from './Dialogs'
+import { formatTime } from './format'
 import {
   API_VERSION,
   applyObject,
@@ -11,9 +12,9 @@ import {
   openBackup,
   openYaml,
   PLUGIN_ID,
-  restorable,
   topic,
 } from './kbo'
+import { newestFirst, restorable, storageBlock, volumesProgress } from './status'
 
 /** A pending confirmation: what is asked and what runs on yes. */
 interface Pending {
@@ -26,10 +27,6 @@ interface Pending {
 
 /** An open form: a new backup (of a storage) or a new restore (of a backup). */
 type Form = { type: 'backup'; storage?: string } | { type: 'restore'; backup?: string }
-
-function age(timestamp?: string): string {
-  return timestamp ? new Date(timestamp).toLocaleString(document.documentElement.lang || undefined) : '—'
-}
 
 function phase(value?: string) {
   const { ui } = window.KubeBench
@@ -48,7 +45,7 @@ function columnsOf(kind: Kind, t: (key: string) => string): TableColumn<KboObjec
   const created: TableColumn<KboObject> = {
     key: 'created',
     header: t('columns.created'),
-    render: (o) => age(o.metadata.creationTimestamp),
+    render: (o) => formatTime(o.metadata.creationTimestamp),
     sortValue: (o) => o.metadata.creationTimestamp ?? '',
   }
   const message: TableColumn<KboObject> = { key: 'message', header: t('columns.message'), render: (o) => o.status?.message ?? '' }
@@ -79,12 +76,9 @@ function columnsOf(kind: Kind, t: (key: string) => string): TableColumn<KboObjec
         {
           key: 'volumes',
           header: t('columns.volumes'),
-          render: (o) => {
-            const v = o.status?.volumes
-            return v?.total ? `${v.completed ?? 0}/${v.total}` : phase(v?.phase)
-          },
+          render: (o) => volumesProgress(o.status?.volumes) ?? phase(o.status?.volumes?.phase),
         },
-        { ...created, header: t('columns.started'), render: (o) => age(o.status?.startTime ?? o.metadata.creationTimestamp) },
+        { ...created, header: t('columns.started'), render: (o) => formatTime(o.status?.startTime ?? o.metadata.creationTimestamp) },
         message,
       ]
     case 'BackupSchedule':
@@ -94,7 +88,7 @@ function columnsOf(kind: Kind, t: (key: string) => string): TableColumn<KboObjec
         { key: 'suspend', header: t('columns.suspended'), render: (o) => (o.spec.suspend ? t('yes') : t('no')) },
         { key: 'last', header: t('columns.lastBackup'), render: (o) => o.status?.lastBackup ?? '—' },
         { key: 'lastPhase', header: t('columns.phase'), render: (o) => phase(o.status?.lastBackupPhase) },
-        { key: 'next', header: t('columns.next'), render: (o) => age(o.status?.nextScheduleTime) },
+        { key: 'next', header: t('columns.next'), render: (o) => formatTime(o.status?.nextScheduleTime) },
       ]
     case 'Restore':
       return [
@@ -124,9 +118,7 @@ export function ListTab({ tab }: { tab: TabDescriptor }) {
   if (query.error) return <ui.EmptyState icon="error" title={t('list.failed')} hint={query.error} />
   if (!query.data) return <ui.EmptyState icon="loading" title={t('list.loading')} />
 
-  const rows = [...query.data.items].sort((a, b) =>
-    (b.metadata.creationTimestamp ?? '').localeCompare(a.metadata.creationTimestamp ?? ''),
-  )
+  const rows = newestFirst(query.data.items)
   const ask = (p: Pending) => setPending(p)
   const action = (label: string, onClick: () => void, disabledReason?: string) => (
     <button
@@ -149,12 +141,14 @@ export function ListTab({ tab }: { tab: TabDescriptor }) {
     render: (o) => {
       const name = o.metadata.name
       switch (kind) {
-        case 'BackupStorage':
+        case 'BackupStorage': {
+          const block = storageBlock(o)
           return action(
             t('actions.backupNow'),
             () => setForm({ type: 'backup', storage: name }),
-            o.spec.readOnly ? t('actions.readOnly') : o.status?.phase === 'Ready' ? undefined : t('actions.notReady'),
+            block === 'readOnly' ? t('actions.readOnly') : block === 'notReady' ? t('actions.notReady') : undefined,
           )
+        }
         case 'Backup':
           return (
             <span style={{ display: 'inline-flex', gap: 6 }}>

@@ -8,27 +8,20 @@ import { Checkbox, Field, FormStack } from './form'
 import {
   APPLICATION_KINDS,
   type ApplicationKind,
-  applyObject,
   backupFromForm,
+  datastoreByDefault,
   generatedName,
   invalidNamespaces,
-  type KboObject,
-  listObjects,
-  openBackup,
-  openList,
+  mappingProblems,
+  type NamespacePair,
   parseApplication,
-  PLUGIN_ID,
-  restorable,
   restoreFromForm,
   splitNamespaces,
-  topic,
+  ttlHours,
   validName,
-  validNamespace,
-} from './kbo'
-
-function newestFirst(items: KboObject[]): KboObject[] {
-  return [...items].sort((a, b) => (b.metadata.creationTimestamp ?? '').localeCompare(a.metadata.creationTimestamp ?? ''))
-}
+} from './forms'
+import { applyObject, type KboObject, listObjects, openBackup, openList, PLUGIN_ID, topic } from './kbo'
+import { newestFirst, restorable, storageBlock } from './status'
 
 function FooterButtons({ busy, cancel, submit, onCancel }: { busy: boolean; cancel: string; submit: string; onCancel: () => void }) {
   return (
@@ -45,8 +38,9 @@ function FooterButtons({ busy, cancel, submit, onCancel }: { busy: boolean; canc
 
 /** Why a storage cannot receive a backup now, or undefined when it can. */
 function storageBlocked(s: KboObject, t: (key: string) => string): string | undefined {
-  if (s.spec.readOnly) return t('backupForm.storageReadOnly')
-  if (s.status?.phase !== 'Ready') return t('backupForm.storageNotReady')
+  const block = storageBlock(s)
+  if (block === 'readOnly') return t('backupForm.storageReadOnly')
+  if (block === 'notReady') return t('backupForm.storageNotReady')
   return undefined
 }
 
@@ -74,11 +68,8 @@ export function NewBackupDialog({ storage, onClose }: { storage?: string; onClos
   const selected = chosen || (usable.length === 1 ? usable[0].metadata.name : '')
   const namespaces = splitNamespaces(namespacesText)
   const application = appKind ? parseApplication(appKind, appText) : undefined
-  // A datastore snapshot always holds the whole cluster: it is left out of
-  // a backup of some namespaces or of an application unless the user asks
-  // for it.
-  const withDatastore = datastore ?? (namespaces.length === 0 && !appKind)
-  const ttlNumber = ttl.trim() === '' ? 0 : Number(ttl)
+  const withDatastore = datastore ?? datastoreByDefault(namespaces, Boolean(appKind))
+  const hours = ttlHours(ttl, ttlUnit)
   const generated = generatedName(selected || 'backup')
 
   const errors = {
@@ -89,7 +80,7 @@ export function NewBackupDialog({ storage, onClose }: { storage?: string; onClos
       : undefined,
     application: appKind && !application ? t('backupForm.applicationInvalid') : undefined,
     parts: !withDatastore && !manifests && !volumes ? t('backupForm.noParts') : undefined,
-    ttl: !Number.isInteger(ttlNumber) || ttlNumber < 0 ? t('backupForm.ttlInvalid') : undefined,
+    ttl: hours === undefined ? t('backupForm.ttlInvalid') : undefined,
   }
   const valid = !Object.values(errors).some(Boolean)
   const shown = (error?: string) => (submitted ? error : undefined)
@@ -108,7 +99,7 @@ export function NewBackupDialog({ storage, onClose }: { storage?: string; onClos
           datastore: withDatastore,
           manifests,
           volumes,
-          ttlHours: ttlNumber * (ttlUnit === 'd' ? 24 : 1),
+          ttlHours: hours ?? 0,
           application,
         }),
       )
@@ -276,11 +267,6 @@ export function NewBackupDialog({ storage, onClose }: { storage?: string; onClos
   )
 }
 
-interface MappingRow {
-  from: string
-  to: string
-}
-
 /** The "New restore" form. `backup` preselects a backup. */
 export function NewRestoreDialog({ backup, onClose }: { backup?: string; onClose: () => void }) {
   const { data, i18n, ui } = window.KubeBench
@@ -290,7 +276,7 @@ export function NewRestoreDialog({ backup, onClose }: { backup?: string; onClose
   const [name, setName] = useState('')
   const [chosen, setChosen] = useState(backup ?? '')
   const [namespacesText, setNamespacesText] = useState('')
-  const [mapping, setMapping] = useState<MappingRow[]>([])
+  const [mapping, setMapping] = useState<NamespacePair[]>([])
   const [policy, setPolicy] = useState<'Skip' | 'Update'>('Skip')
   const [volumes, setVolumes] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -301,12 +287,13 @@ export function NewRestoreDialog({ backup, onClose }: { backup?: string; onClose
   const namespaces = splitNamespaces(namespacesText)
   const generated = generatedName(chosen || 'restore')
 
-  const mappingErrors = mapping.map((row, index) => {
-    if (!row.from && !row.to) return undefined
-    if (!validNamespace(row.from) || !validNamespace(row.to)) return t('restoreForm.mappingInvalid')
-    if (mapping.findIndex((other) => other.from === row.from) !== index) return t('restoreForm.mappingDuplicate', { namespace: row.from })
-    return undefined
-  })
+  const mappingErrors = mappingProblems(mapping).map((problem, index) =>
+    problem === 'invalid'
+      ? t('restoreForm.mappingInvalid')
+      : problem === 'duplicate'
+        ? t('restoreForm.mappingDuplicate', { namespace: mapping[index].from })
+        : undefined,
+  )
   const errors = {
     name: name && !validName(name) ? t('form.nameInvalid') : undefined,
     backup: !chosen ? t('restoreForm.backupRequired') : undefined,
@@ -317,7 +304,7 @@ export function NewRestoreDialog({ backup, onClose }: { backup?: string; onClose
   }
   const valid = !Object.values(errors).some(Boolean)
   const shown = (error?: string) => (submitted ? error : undefined)
-  const update = (index: number, change: Partial<MappingRow>) =>
+  const update = (index: number, change: Partial<NamespacePair>) =>
     setMapping((rows) => rows.map((row, i) => (i === index ? { ...row, ...change } : row)))
 
   const start = async () => {

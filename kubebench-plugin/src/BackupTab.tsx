@@ -8,24 +8,19 @@
 import type { TabDescriptor, TableColumn } from '@kubebench/sdk'
 import { type ReactNode, useState } from 'react'
 import { NewRestoreDialog } from './Dialogs'
+import { formatBytes, formatTime } from './format'
 import { Muted } from './form'
 import {
   type Condition,
   deleteObject,
-  formatBytes,
   getObject,
-  type KboObject,
   openYaml,
   PLUGIN_ID,
   type PodHooksStatus,
-  restorable,
   topic,
   type VolumeStatus,
 } from './kbo'
-
-function when(timestamp?: string): string {
-  return timestamp ? new Date(timestamp).toLocaleString(document.documentElement.lang || undefined) : '—'
-}
+import { copySortKey, copyText, hookMessage, type PartRow, partsOf, restorable, volumeMessage } from './status'
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -48,66 +43,6 @@ function Facts({ rows }: { rows: [string, ReactNode][] }) {
       ))}
     </dl>
   )
-}
-
-interface PartRow {
-  key: string
-  part: string
-  phase?: string
-  details: string
-  stored?: number
-  message?: string
-}
-
-/** The parts of a backup as rows: datastore, manifests, volumes. */
-function partsOf(b: KboObject, t: (key: string, options?: Record<string, unknown>) => string): PartRow[] {
-  const rows: PartRow[] = []
-  const { etcd, manifests, volumes } = b.status ?? {}
-  if (etcd) {
-    rows.push({
-      key: 'datastore',
-      part: t('details.datastore'),
-      phase: etcd.phase,
-      details: etcd.datastore
-        ? t('details.datastoreDetails', {
-            datastore: [etcd.datastore, etcd.version].filter(Boolean).join(' '),
-            size: formatBytes(etcd.snapshotBytes),
-          })
-        : '',
-      stored: etcd.storedBytes,
-      message: etcd.message,
-    })
-  }
-  if (manifests) {
-    rows.push({
-      key: 'manifests',
-      part: t('details.manifests'),
-      phase: manifests.phase,
-      details:
-        manifests.objects !== undefined
-          ? t('details.manifestsDetails', {
-              objects: manifests.objects ?? 0,
-              namespaces: manifests.namespaces ?? 0,
-              types: manifests.resourceTypes ?? 0,
-            })
-          : '',
-      stored: manifests.storedBytes,
-      message: manifests.message,
-    })
-  }
-  if (volumes) {
-    rows.push({
-      key: 'volumes',
-      part: t('details.volumes'),
-      phase: volumes.phase,
-      details: volumes.total
-        ? t('details.volumesDetails', { completed: volumes.completed ?? 0, total: volumes.total, failed: volumes.failed ?? 0 })
-        : '',
-      stored: volumes.storedBytes,
-      message: volumes.message,
-    })
-  }
-  return rows
 }
 
 /** The details tab of one Backup. */
@@ -161,13 +96,8 @@ export function BackupTab({ tab }: { tab: TabDescriptor }) {
     {
       key: 'copy',
       header: t('details.copy'),
-      render: (v) =>
-        v.type === 'Incremental'
-          ? t('details.incrementalCopy', { parent: v.parent ?? '—', depth: v.depth ?? 0, saved: formatBytes(v.bytesSaved ?? 0) })
-          : v.type === 'Full'
-            ? t('details.fullCopy')
-            : '—',
-      sortValue: (v) => `${v.type ?? ''}/${String(v.depth ?? 0).padStart(3, '0')}`,
+      render: (v) => copyText(v, t, formatBytes),
+      sortValue: copySortKey,
     },
     { key: 'files', header: t('details.files'), render: (v) => (v.files ?? 0).toLocaleString(), sortValue: (v) => v.files ?? 0 },
     { key: 'size', header: t('columns.size'), render: (v) => formatBytes(v.bytes ?? 0), sortValue: (v) => v.bytes ?? 0 },
@@ -176,7 +106,7 @@ export function BackupTab({ tab }: { tab: TabDescriptor }) {
     {
       key: 'message',
       header: t('columns.message'),
-      render: (v) => [v.message, v.warnings ? t('details.warnings', { count: v.warnings }) : ''].filter(Boolean).join(' · '),
+      render: (v) => volumeMessage(v, t),
     },
   ]
   const hookColumns: TableColumn<PodHooksStatus>[] = [
@@ -192,7 +122,7 @@ export function BackupTab({ tab }: { tab: TabDescriptor }) {
     {
       key: 'message',
       header: t('columns.message'),
-      render: (h) => [h.preBackup?.message, h.postBackup?.message].filter(Boolean).join(' · '),
+      render: hookMessage,
     },
   ]
   const conditionColumns: TableColumn<Condition>[] = [
@@ -200,7 +130,7 @@ export function BackupTab({ tab }: { tab: TabDescriptor }) {
     { key: 'status', header: t('details.conditionStatus'), render: (c) => c.status },
     { key: 'reason', header: t('details.conditionReason'), render: (c) => c.reason ?? '' },
     { key: 'message', header: t('columns.message'), render: (c) => c.message ?? '' },
-    { key: 'changed', header: t('details.changed'), render: (c) => when(c.lastTransitionTime) },
+    { key: 'changed', header: t('details.changed'), render: (c) => formatTime(c.lastTransitionTime) },
   ]
   const schedule = b.metadata.labels?.['kbo.kubebench.io/schedule']
   const volumes = status.volumes?.items ?? []
@@ -226,9 +156,9 @@ export function BackupTab({ tab }: { tab: TabDescriptor }) {
               [t('columns.phase'), badge(status.phase)],
               [t('columns.storage'), b.spec.storageRef?.name ?? '—'],
               [t('columns.size'), status.size ?? '—'],
-              [t('columns.started'), when(status.startTime)],
-              [t('details.completed'), when(status.completionTime)],
-              [t('details.expires'), status.expiresAt ? when(status.expiresAt) : t('details.never')],
+              [t('columns.started'), formatTime(status.startTime)],
+              [t('details.completed'), formatTime(status.completionTime)],
+              [t('details.expires'), status.expiresAt ? formatTime(status.expiresAt) : t('details.never')],
               ...(schedule ? ([[t('columns.schedule'), schedule]] as [string, ReactNode][]) : []),
               ...(status.cluster?.kubernetesVersion
                 ? ([[t('details.kubernetes'), status.cluster.kubernetesVersion]] as [string, ReactNode][])
@@ -238,8 +168,8 @@ export function BackupTab({ tab }: { tab: TabDescriptor }) {
           />
         </Section>
         <Section title={t('details.parts')}>
-          {partsOf(b, t).length ? (
-            <ui.Table columns={partColumns} rows={partsOf(b, t)} rowKey={(p) => p.key} />
+          {partsOf(b, t, formatBytes).length ? (
+            <ui.Table columns={partColumns} rows={partsOf(b, t, formatBytes)} rowKey={(p) => p.key} />
           ) : (
             <Muted>{t('details.noParts')}</Muted>
           )}
