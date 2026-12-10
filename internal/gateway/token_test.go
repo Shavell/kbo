@@ -70,6 +70,12 @@ func TestSign(t *testing.T) {
 			want:   signed{Token: adminToken},
 		},
 		{
+			name:   "another key",
+			key:    testOtherKey,
+			claims: Claims{Access: AccessRead, Prefix: "backups/b1", Expires: testLater, Subject: "reader"},
+			want:   signed{Token: readerReadOfOtherKey},
+		},
+		{
 			name:   "a subject outside ASCII",
 			key:    testKey,
 			claims: Claims{Access: AccessRead, Prefix: "backups/b1", Expires: testLater, Subject: "Grüße/日本"},

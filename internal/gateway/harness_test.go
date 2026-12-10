@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"io"
 	"log/slog"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -315,9 +316,7 @@ func answerOf(resp *http.Response) answer {
 // with returns the answer with one more header.
 func (a answer) with(name, value string) answer {
 	header := map[string]string{name: value}
-	for k, v := range a.Header {
-		header[k] = v
-	}
+	maps.Copy(header, a.Header)
 	a.Header = header
 	return a
 }
