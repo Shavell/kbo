@@ -78,6 +78,9 @@ spec:
       key: ca.crt
 ```
 
+See also: [Encrypt a storage](guides/encryption.md) for keys,
+rotation and recovery keys.
+
 ### Backup
 
 The spec cannot be changed after the Backup was created.
@@ -236,6 +239,8 @@ spec:
     - {kind: StatefulSet, namespace: db, name: postgres}
 ```
 
+See also: [Back up and restore one application](guides/application-backup.md).
+
 ### BackupSchedule
 
 | Field | Default | Meaning |
@@ -264,6 +269,9 @@ deletes the Backup objects, and with `deletionPolicy: Delete` their data.
 Status: `lastScheduleTime`, `nextScheduleTime`, `lastBackup`,
 `lastBackupPhase`, `lastSuccessfulTime`, `active`, `backups` and the
 condition `Ready` (reasons `Scheduled`, `Suspended`, `InvalidSchedule`).
+
+See also: [Schedules and retention](guides/schedules-and-retention.md)
+for worked examples of retention and incremental chains.
 
 ### Restore
 
@@ -296,6 +304,9 @@ Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 `sourceNamespace` when mapped) and the conditions `Complete` and
 `Failed`.
 
+See also: [Migrate applications to another cluster](guides/migrate-cluster.md)
+and [Disaster recovery](guides/disaster-recovery.md).
+
 ## Annotations and labels
 
 | Key | On | Meaning |
@@ -304,7 +315,7 @@ Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 | `kbo.kubebench.io/pre-backup` | Pod | Shell command (`/bin/sh -c`) the manager runs in the pod before a backup copies or snapshots its claims |
 | `kbo.kubebench.io/post-backup` | Pod | Shell command run after all of the pod's claims were copied or failed (a claim read from a snapshot: once the snapshot is ready to use), also after a failed pre-backup hook |
 | `kbo.kubebench.io/hook-container` | Pod | Container the hooks run in; the first container by default |
-| `kbo.kubebench.io/hook-timeout` | Pod | Bound of each hook, `1s` to `24h`; `5m` by default |
+| `kbo.kubebench.io/hook-timeout` | Pod | Bound of each hook, `1s` to `24h`; `5m` by default. A hook that runs longer fails, but its command is not stopped: it goes on in the container |
 | `kbo.kubebench.io/hook-on-error` | Pod | `Fail` (default): a failed pre-backup hook fails the pod's volumes without copying them; `Continue`: they are copied with a warning |
 | `kbo.kubebench.io/skip-data-deletion: "true"` | Backup | Delete the object without deleting its data, for example when its storage is gone for good; a Backup that incremental copies of other Backups are based on still waits for them |
 | `kbo.kubebench.io/schedule` | Backup | Set by kbo: the BackupSchedule that created it; retention works on these |
@@ -318,10 +329,14 @@ Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 To find what a restore created:
 `kubectl get all -A -l kbo.kubebench.io/restore=<restore>`.
 
+See also: [Consistent database backups](guides/database-consistency.md)
+for hooks that freeze or dump a database.
+
 ## Helm chart values
 
-The chart README ([charts/kbo/README.md](../charts/kbo/README.md))
-documents the same values; `values.schema.json` refuses unknown keys.
+This table lists every value; the chart README
+([charts/kbo/README.md](../charts/kbo/README.md)) summarizes them.
+`values.schema.json` refuses unknown keys.
 
 | Value | Default | Meaning |
 |---|---|---|
@@ -357,6 +372,12 @@ documents the same values; `values.schema.json` refuses unknown keys.
 | `prometheusRule.labels` | `{}` | Labels the Prometheus instance selects rules by |
 | `prometheusRule.severity` | `warning` | `severity` label of every alert |
 | `prometheusRule.maxBackupAgeSeconds` | `93600` | How old a schedule's newest completed backup may be before `KboBackupTooOld` fires |
+| `mcp.enabled` | `false` | Run the MCP server for AI assistants as the Deployment and Service `<fullname>-mcp`: `kbo mcp` over streamable HTTP at `/mcp`, behind a bearer token ([mcp.md](mcp.md)) |
+| `mcp.allowWrite` | `false` | Add the tools that take a backup, start a restore, suspend a schedule and delete a backup |
+| `mcp.storageContents` | `false` | Let `list_backup_contents` list the objects and files inside a backup, read through the gateways; grants `get` on the Secret `kbo-read-access`, whose keys read every backup in full |
+| `mcp.existingSecret` | `""` | Secret with the key `token`; empty: the chart generates one, kept across upgrades |
+| `mcp.service.port` | `8090` | Port of the MCP Service |
+| `mcp.resources` | requests `10m`/`32Mi`, limit `128Mi` | Resources of the MCP server |
 | `podAnnotations`, `podLabels` | `{}` | Metadata of the manager pod |
 | `podSecurityContext` | non-root `65532`, `RuntimeDefault` seccomp | Pod security context of the manager |
 | `securityContext` | no privilege escalation, read-only root, all capabilities dropped | Container security context of the manager |
@@ -369,20 +390,32 @@ documents the same values; `values.schema.json` refuses unknown keys.
 
 Besides the controller runtime's own metrics (reconciles, work queues,
 client requests, Go runtime), the manager serves these, computed from the
-objects at every scrape:
+objects at every scrape, so they are right after a restart too. A series
+exists only for objects that exist (no `kbo_restores` without a
+Restore), and a list that fails leaves its metrics out of that scrape.
 
 | Metric | Labels | Meaning |
 |---|---|---|
-| `kbo_storage_ready` | `storage`, `type` | 1 when the BackupStorage answered its last probe |
-| `kbo_storage_backups` | `storage` | Restorable backups found in the storage at its last scan |
+| `kbo_storage_ready` | `storage`, `type` | 1 when the BackupStorage is `Ready` (it answered its last probe), else 0; `type` is `S3`, `NFS` or `PVC` |
+| `kbo_storage_backups` | `storage` | Restorable backups found in the storage at its last scan (`syncPeriod`) |
 | `kbo_backups` | `storage`, `phase` | Backup objects by phase |
-| `kbo_backup_last_success_timestamp_seconds` | `storage`, `schedule` | Completion time of the newest Completed backup (`schedule=""` for backups made by hand) |
+| `kbo_backup_last_success_timestamp_seconds` | `storage`, `schedule` | Completion time of the newest Completed backup; `schedule=""` for Backups without the label `kbo.kubebench.io/schedule`: made by hand or imported |
 | `kbo_backup_last_success_size_bytes` | `storage`, `schedule` | Its stored size |
 | `kbo_backup_last_success_duration_seconds` | `storage`, `schedule` | Its run time |
-| `kbo_schedule_last_backup_failed` | `schedule` | 1 when the newest finished backup of the schedule failed or partially failed |
+| `kbo_schedule_last_backup_failed` | `schedule` | 1 when the newest finished backup of the schedule failed or partially failed, 0 when it completed; no series before the first run ends |
 | `kbo_schedule_suspended` | `schedule` | 1 when the schedule is suspended |
-| `kbo_schedule_next_run_timestamp_seconds` | `schedule` | Time of the next run |
+| `kbo_schedule_next_run_timestamp_seconds` | `schedule` | Time of the next run; no series while the schedule is suspended or invalid |
 | `kbo_restores` | `phase` | Restore objects by phase |
+
+The `schedule` label of the `kbo_backup_last_success_*` and
+`kbo_schedule_last_backup_failed` series comes from the Backups' label,
+so these series stay after a schedule is deleted, as long as its
+Backups do.
+
+Only the replica that holds the lease `kbo-manager` serves the `kbo_*`
+metrics; with `replicaCount` above 1 the others serve the controller
+runtime's metrics only. Scrape every manager pod (a ServiceMonitor or an
+`endpoints` scrape configuration does), not the Service address.
 
 With `prometheusRule.enabled` the chart adds four alerts:
 `KboBackupFailed` (the newest finished backup of a schedule failed),
@@ -390,7 +423,8 @@ With `prometheusRule.enabled` the chart adds four alerts:
 backup newer than `maxBackupAgeSeconds`), `KboScheduleNeverSucceeded`
 (a schedule has run for that long without a completed backup) and
 `KboStorageUnavailable` (a storage is not ready for 15 minutes). Their
-unit tests are in `test/alerts` (`make alert-test`).
+unit tests are in `test/alerts` (`make alert-test`). What to do when one
+fires: [the monitoring guide](guides/monitoring.md#alerts).
 
 ## Manager flags
 
@@ -421,7 +455,9 @@ environment (design §5.1); they log JSON lines to stderr.
 ## kbo storage
 
 `kbo storage list|show|verify|download` reads a storage without a
-cluster.
+cluster; `kbo storage keygen` prints a new age identity for an encrypted
+storage and needs no storage. Every command, flag and exit code:
+[CLI reference](reference/cli.md#kbo-storage).
 
 | Flag | Meaning |
 |---|---|
@@ -430,6 +466,8 @@ cluster.
 | `--s3-addressing-style <s>` | `Auto`, `Path` or `VirtualHosted` |
 | `--s3-ca-file <file>` | PEM certificates to trust for the endpoint |
 | `--prefix <path>` | The `prefix` of the BackupStorage |
+| `--age-identity <file>` | The age identities of an encrypted storage (the `identity` key of its encryption Secret); without it an encrypted storage reads as ciphertext |
+| `--encrypted-only` | With `--age-identity` only: refuse objects that are not encrypted, as `encryption.readUnencrypted: false` does |
 | `-o <file>` | `download` only: the output file, `-` for standard output |
 
 `download <backup> <part>` takes `etcd`, `manifests` or

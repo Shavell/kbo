@@ -45,7 +45,8 @@ below (§n) refer to it.
 | `kbo agent volume-backup` | Job in the namespace of the claim | archive one volume |
 | `kbo agent volume-restore` | Job in the namespace of the claim | fill one volume |
 | `kbo agent manifests-restore` | Job, operator namespace | apply manifests |
-| `kbo storage …` | any machine | list, show, verify and download backups without a cluster |
+| `kbo storage …` | any machine | list, show, verify and download backups without a cluster; make an encryption key |
+| `kbo mcp` | any machine, or the Deployment `kbo-mcp` of the chart (`mcp.enabled`) | kbo's tools for AI assistants over the Model Context Protocol ([mcp.md](mcp.md)) |
 | `kbo version` | | print the version |
 
 The operator namespace is the namespace the manager runs in (`kbo-system`
@@ -66,12 +67,14 @@ are read from it.
 | `internal/agent/volume` | The PAX archive of a volume with its file index, incremental copies against a parent's index, and the confined extraction |
 | `internal/incremental` | Chains of incremental volume copies: finding and checking them, and writing the tree of the newest copy as one tar archive |
 | `internal/agent/restore` | The restore plan, object order, namespace mapping, apply and the report |
+| `internal/application` | The closures of the applications of a Backup (`spec.applications`) |
 | `internal/clean` | Cleaning of exported objects (general and per kind) |
 | `internal/filter` | Namespace and resource-type filters |
 | `internal/retention` | Which backups of a schedule are kept |
 | `internal/artifact` | Writing and reading an artifact: SHA-256, zstd, chunks, descriptor |
 | `internal/layout` | The storage format: paths, index, descriptor, report, file index and deletion list, format versions |
-| `internal/store` | The `Store` interface and key rules; `fs` (a directory, confined with `os.Root`), `s3` (S3 API) and `storetest` (the conformance tests) |
+| `internal/store` | The `Store` interface and key rules; `fs` (a directory, confined with `os.Root`), `s3` (S3 API), `crypt` (age encryption of every object, in the gateway) and `storetest` (the conformance tests) |
+| `internal/mcpserver` | The tools of `kbo mcp` |
 | `internal/version` | Build metadata stamped by the linker |
 
 ## Manager

@@ -497,14 +497,16 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
   read from the pod when it runs and is never stored. A hook fails when
   its exit status is not 0, when it times out (a pre-backup hook also at
   the run's timeout) and when the pod is gone, replaced (another UID), no
-  longer running or lost the annotation. A failed hook's message holds
-  the reason and the end of its output (at most 2 KiB; the volume's
-  message at most 1 KiB) and a `Warning` Event `HookFailed` is emitted;
-  the output is never logged. Invalid annotations fail the pod's hooks
-  when the run is planned, with the policy `Fail` when `hook-on-error` is
-  the invalid one. A `Continue` failure and every failed post-backup hook
-  count as warnings of the backup; a post-backup hook never fails a
-  volume.
+  longer running or lost the annotation. A timeout ends the exec stream,
+  not the command: the process goes on in the container until it ends by
+  itself. A failed hook's message holds the reason and the end of its
+  output (at most 2 KiB; the volume's message at most 1 KiB) and a
+  `Warning` Event `HookFailed` is emitted; the output is never logged.
+  Invalid annotations fail the pod's hooks when the run is planned
+  (`invalid hook annotations: …`, no Event), with the policy `Fail` when
+  `hook-on-error` is the invalid one. A `Continue` failure and every
+  failed post-backup hook count as warnings of the backup; a post-backup
+  hook never fails a volume.
 - **Order of hooks**: the pre-backup hook of a pod runs once, before the
   copy of the first of its claims starts: before its Job, or, for a claim
   read from a snapshot, before its VolumeSnapshot is created. A claim's
@@ -933,15 +935,22 @@ chain although the objects of its parents were never imported or expired;
 a chain that is broken fails the volume with the backup it misses), and
 gives the agent a read token per copy of the chain (§5.4). Volumes are the
 completed volume entries of the Backup's status whose namespace is
-selected; the target claim must exist (after `pre-volumes`) and must not
-be in use by a pod, otherwise the volume is `Skipped` with the reason.
+selected. The target claim must exist (after `pre-volumes`), must not be
+being deleted, must not be a block volume and must not be in use by a
+pod; otherwise the volume is `Failed` with the reason. A claim that
+holds files while `volumes.overwrite` is not set is the one case of
+`Skipped` (the agent reports it, §5.4).
 `Completed`, `PartiallyFailed` or `Failed` like a Backup.
 
 ## 7. Command line tool
 
 `kbo storage` reads a storage directly (`--s3-endpoint`, `--s3-bucket`,
-`--s3-region`, credentials from `AWS_ACCESS_KEY_ID` and
-`AWS_SECRET_ACCESS_KEY`; or `--dir`; `--prefix`):
+`--s3-region`, `--s3-addressing-style`, `--s3-ca-file`, credentials from
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`; or
+`--dir`; `--prefix`). With `--age-identity <file>` it decrypts a
+storage with `spec.encryption` with those identities, and
+`--encrypted-only` then refuses unencrypted objects like
+`readUnencrypted: false`:
 
 - `list` — the backups with phase, time and size;
 - `show <backup>` — its parts and volumes;
@@ -953,7 +962,9 @@ be in use by a pod, otherwise the volume is `Skipped` with the reason.
   A volume is always the whole tree: for an incremental copy the chain is
   merged into the archive a full copy would be (`internal/incremental`);
   when a parent is missing the command fails, names the chain as far as
-  it was found and the parent it misses.
+  it was found and the parent it misses;
+- `keygen` — print a new post-quantum age identity, with its public key
+  as a comment; it reads no storage.
 
 It is how a datastore snapshot reaches a control-plane node when the
 cluster is gone.

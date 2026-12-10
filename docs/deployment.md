@@ -5,7 +5,8 @@ CustomResourceDefinitions and the RBAC of the operator and its agents.
 It then starts a storage gateway for every BackupStorage and the agents
 of every backup and restore as Jobs. This page covers installing it,
 describing storages, taking and scheduling backups, restoring, recovering
-a cluster, upgrading and uninstalling.
+a cluster, upgrading and uninstalling. To try kbo on a local cluster
+first, follow [Getting started](getting-started.md).
 
 | Where | How | Section |
 |---|---|---|
@@ -80,8 +81,14 @@ lists its objects.
 ```bash
 kubectl get crd | grep kbo.kubebench.io      # four CRDs
 kubectl -n kbo-system logs deploy/kbo | head  # "starting manager" with version and image
-kubectl get kbo                               # nothing yet
+kubectl get backupstorages                    # none yet
 ```
+
+`kubectl get kbo` lists the objects of all four kinds. Right after the
+install it may answer `the server doesn't have a resource type "kbo"`:
+kubectl's discovery cache predates the CRDs, and a category does not
+refresh it. Any command that names a kbo kind, such as the last one
+above, does.
 
 ## k3s and k3d
 
@@ -135,8 +142,15 @@ object:
 
 ```bash
 kubectl get backupstorage                 # TYPE, TARGET, PHASE, BACKUPS
-kubectl describe backupstorage s3         # the probe's error when not ready
+kubectl describe backupstorage s3         # why it is not ready
+kubectl -n kbo-system logs deploy/kbo-gateway-s3 | grep 'storage probe failed'
 ```
+
+A gateway whose probe fails is not ready, and the operator cannot ask it
+why: such a storage shows `The storage gateway is starting` for as long
+as the probe fails, also for wrong credentials or a missing bucket. The
+probe's error is in the gateway's log
+([troubleshooting](troubleshooting.md#storages)).
 
 Several clusters can share one destination with a `prefix` each. Every
 field is listed in [configuration.md](configuration.md#backupstorage).
@@ -208,7 +222,8 @@ spec:
   squash all users to it (`all_squash,anonuid=65532,anongid=65532`), or
   set `spec.gateway.runAsUser` and `runAsGroup` to an owner the export
   accepts. With `root_squash` and a directory owned by root, writes fail
-  and the storage stays `Unavailable` with the probe's error.
+  and the storage stays `Unavailable`; the gateway's log has the probe's
+  error.
 - Without the `mount.nfs` helper on the node (a stock k3d node, for
   example) give an explicit version: `nfsvers=4.1`, or
   `nfsvers=3,nolock`. A failed mount shows as the gateway pod's waiting
@@ -286,6 +301,9 @@ of one storage must be of one family: post-quantum (`AGE-SECRET-KEY-PQ-1…`,
 encrypted storage with `--age-identity kbo-age.txt`; every stored object is
 also an ordinary age file (`age --decrypt -i kbo-age.txt …`).
 
+See also: [Encrypt a storage](guides/encryption.md): recovery keys,
+rotation and reading backups outside the cluster.
+
 ## First backup
 
 ```yaml
@@ -318,10 +336,13 @@ usable was stored.
   `kubectl annotate pvc <claim> -n <namespace> kbo.kubebench.io/exclude=true`.
 - A claim of a CSI driver with a VolumeSnapshotClass is copied from a
   snapshot (see [Volume snapshots](#volume-snapshots)); any other claim
-  is copied from the live file system. For a database on a live copy,
-  prefer a consistent dump of its own in the volume, or stop writes while
-  the volume is copied: [application hooks](#application-hooks) do either
-  from the backup itself.
+  is copied from the live file system. A live copy of a running
+  database's files is not consistent, and stopping its writes is not
+  always enough: InnoDB, for one, keeps writing its files under a global
+  read lock. Let a [pre-backup hook](#application-hooks) write a dump
+  into the volume, or freeze the database only for a snapshot; the
+  [database consistency guide](guides/database-consistency.md) shows
+  both.
 - The agents' Jobs stay for a day when they fail; their logs explain
   more: `kubectl -n kbo-system logs job/<job>` (the volume Jobs run in the
   claim's namespace).
@@ -381,6 +402,8 @@ would move a release's storage to another namespace is refused: Helm
 keeps the namespace inside the release. Restore such a release into its
 own namespace, for example in another cluster.
 
+See also: [Back up and restore one application](guides/application-backup.md).
+
 ## Application hooks
 
 A pod can ask for a command to run in it before its volumes are copied
@@ -415,9 +438,15 @@ spec:
   pod gone) fails the pod's volumes without copying them, unless
   `hook-on-error` is `Continue`: then they are copied and the backup
   counts a warning. A failed post-backup hook is a warning.
+- A timeout ends kbo's wait, not the command: it goes on in the
+  container until it ends by itself. Bound long work, such as a freeze,
+  inside the command.
 - What happened is in the Backup's status, with the exit code and the
   end of the output of a failed hook, and in `Warning` Events
-  `HookFailed`:
+  `HookFailed`. Invalid annotations (a `hook-timeout` out of range, a
+  `hook-container` the pod does not have) fail the pod's hooks when the
+  run is planned, with `invalid hook annotations: …` in the status and
+  no Event:
 
   ```bash
   kubectl get backup <backup> -o jsonpath='{.status.volumes.hooks}' | jq
@@ -508,6 +537,9 @@ as without snapshots. A snapshot is crash-consistent by itself; a hook
 that flushes and locks the database before it makes it
 application-consistent.
 
+See also: [Consistent database backups](guides/database-consistency.md):
+freeze and dump hooks for common databases, checked by a restore.
+
 ## Schedules and retention
 
 ```yaml
@@ -535,7 +567,8 @@ spec:
 - After every finished backup the retention deletes the backups that no
   keep rule keeps, data included. Failed and partially failed backups
   never count for the keep rules; the newest `keepFailed` (default 3) of
-  them stay for inspection. Without any keep rule nothing is pruned.
+  them stay for inspection. Without any keep rule every completed
+  backup is kept; failed ones beyond `keepFailed` are still deleted.
 - `suspend: true` stops new runs. A run missed while the operator was
   down starts once, unless `startingDeadlineSeconds` has passed.
 - Deleting a schedule keeps its backups.
@@ -611,6 +644,9 @@ spec:
   that newer backups need.
 - One-off Backups default to `mode: Never`. A one-off Backup with `Auto`
   is based on earlier one-off Backups (those of no schedule).
+
+See also: [Schedules and retention](guides/schedules-and-retention.md):
+retention, expiry and how chains change what a schedule keeps.
 
 ## Restore
 
@@ -715,18 +751,48 @@ deleting the object here never deletes it. A backup whose expiry has
 passed is not imported. `readOnly: true` is still recommended for a
 cluster that only restores.
 
+See also: [Migrate applications to another cluster](guides/migrate-cluster.md).
+
 ## Disaster recovery
 
 For a cluster that was rebuilt or replaced:
 
 1. Install kbo ([Install](#install)).
-2. Create the credentials Secret and a BackupStorage with the same
-   destination and prefix as before (`readOnly: true` until the cluster
-   takes its own backups again).
+2. Create the credentials Secret, and the Secret with the age
+   identities of an encrypted storage, from copies kept outside the
+   cluster. Create a BackupStorage with the same name, destination,
+   prefix and `encryption` as before, with `readOnly: true` until the
+   cluster takes its own backups again.
 3. Wait until the backups are imported: `kubectl get backups`.
 4. Create a Restore of the backup you need, for every namespace or for
-   selected ones (`clusterResources: All` to bring back every
-   cluster-scoped object as well).
+   selected ones. `clusterResources: All` brings back every
+   cluster-scoped object as well; leave kbo's own kinds out then, or the
+   old BackupStorages and BackupSchedules come back with the rest, and
+   a schedule restored against the read-only storage fails every run:
+
+   ```yaml
+   apiVersion: kbo.kubebench.io/v1alpha1
+   kind: Restore
+   metadata:
+     name: rebuild
+   spec:
+     backupRef:
+       name: nightly-20261208020000
+     manifests:
+       clusterResources: All
+       excludedResources: ["*.kbo.kubebench.io"]
+   ```
+
+5. Once the old cluster can no longer write to the prefix, set
+   `readOnly: false` and bring the schedules back: apply them from your
+   own copies, or restore them from the same backup with
+   `manifests.clusterResources: All`,
+   `manifests.includedResources: [backupschedules.kbo.kubebench.io]` and
+   `volumes.enabled: false`.
+
+The [disaster recovery guide](guides/disaster-recovery.md) walks
+through these steps, and through the recovery of a datastore, a
+namespace or a volume.
 
 If the control plane itself has to go back in time, restore the
 datastore snapshot instead, as below. Volume data is not part of the
@@ -826,8 +892,9 @@ it was taken, including the Backup that took it, still in progress. When
 the operator starts again it finds that run's index in the storage and
 takes the finished status from it instead of resuming the run, so the
 stored data stays as it is. Until the storage answers, such a run waits;
-it never deletes a directory that holds its own finished index. Keep the downloaded file until the cluster is
-healthy all the same, then check `kubectl get kbo` and take a new backup.
+it never deletes a directory that holds its own finished index. Keep the
+downloaded file until the cluster is healthy all the same, then check
+`kubectl get kbo` and take a new backup.
 
 ## Upgrades
 

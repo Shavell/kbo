@@ -104,6 +104,9 @@ whole cluster, install the chart with `rbac.hooks=false`.
 
 `Auto` (the default) uses `Workload` in a namespace whose
 `pod-security.kubernetes.io/enforce` label is `restricted`, else `Root`.
+It reads only that namespace label: a level that the API server's
+admission configuration enforces by default, cluster-wide, is not seen,
+so in such a cluster label the namespaces or set `runAs: Workload`.
 As root the agent reads every file and restores every owner; with the
 workload's identity it reads what the workload can read, and files it
 cannot read or owners it cannot set are warnings. `fsGroup` is never set

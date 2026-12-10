@@ -97,7 +97,7 @@ metrics:
 serviceMonitor:
   enabled: false
   # Labels the Prometheus instance selects ServiceMonitors by, e.g.
-  # release: kube-prometheus-stack.
+  # release: monitoring.
   labels: {}
   annotations: {}
   # Empty: the Prometheus defaults.
