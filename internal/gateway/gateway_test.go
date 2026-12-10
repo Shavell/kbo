@@ -44,8 +44,7 @@ func newFixture(t *testing.T, configure func(*Server)) *fixture {
 	if configure != nil {
 		configure(srv)
 	}
-	ts := httptest.NewTLSServer(srv)
-	t.Cleanup(ts.Close)
+	ts := serveTLS(t, srv)
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw})
 	return &fixture{t: t, server: srv, ts: ts, key: key, ca: ca, back: back}
 }
