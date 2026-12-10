@@ -1,6 +1,6 @@
 # Frequently asked questions
 
-Short answers for kbo 0.6.0, with links to the details. Problems and
+Short answers for kbo 0.6.1, with links to the details. Problems and
 error messages are in [troubleshooting.md](troubleshooting.md).
 
 ## What kbo backs up

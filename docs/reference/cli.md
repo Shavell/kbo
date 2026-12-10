@@ -240,7 +240,7 @@ cluster; the reader keys in that Secret read every backup in full
 
 ```text
 $ kbo version
-kbo 0.6.0 (commit <short-commit>, built <date>)
+kbo 0.6.1 (commit <short-commit>, built <date>)
 ```
 
 `kbo --version` is the same. A binary built without release flags prints

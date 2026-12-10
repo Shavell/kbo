@@ -298,7 +298,7 @@ restores/<restore>/report-<stage>.json               restore reports
   its index exists, so a run that broke off never looks complete.
 - Every document carries a `formatVersion`. Version 1 is used for
   everything that older readers understand; version 2 only for an
-  incremental copy and the index of a backup that has one. kbo 0.6.0
+  incremental copy and the index of a backup that has one. kbo 0.6
   reads both and refuses a higher version. Versions before 0.5.0 know
   only version 1: they refuse backups with incremental copies and read
   all others.

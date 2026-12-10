@@ -57,7 +57,7 @@ in [configuration.md](../configuration.md#metrics).
    ```
 
    ```bash
-   helm upgrade kbo oci://ghcr.io/shavell/charts/kbo --version 0.6.0 -n kbo-system \
+   helm upgrade kbo oci://ghcr.io/shavell/charts/kbo --version 0.6.1 -n kbo-system \
      --reset-then-reuse-values -f kbo-monitoring.yaml
    kubectl -n kbo-system get servicemonitor kbo
    ```
@@ -124,7 +124,7 @@ in [configuration.md](../configuration.md#metrics).
    rules file for Prometheus instead:
 
    ```bash
-   helm template kbo oci://ghcr.io/shavell/charts/kbo --version 0.6.0 --kube-version 1.35.0 \
+   helm template kbo oci://ghcr.io/shavell/charts/kbo --version 0.6.1 --kube-version 1.35.0 \
      --set prometheusRule.enabled=true --show-only templates/prometheusrule.yaml |
      python3 -c 'import sys, yaml; d = yaml.safe_load(sys.stdin); yaml.safe_dump({"groups": d["spec"]["groups"]}, sys.stdout)' \
      >kbo-rules.yaml
