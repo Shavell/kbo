@@ -23,7 +23,18 @@
 // JSON documents {"error": "...", "code": "..."} with the codes below.
 package gateway
 
-import "time"
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/Shavell/kbo/internal/store"
+)
 
 // Paths of the protocol.
 const (
@@ -91,4 +102,131 @@ type Readiness struct {
 	Checked time.Time `json:"checked"`
 	// ReadOnly says the gateway refuses writes and deletes.
 	ReadOnly bool `json:"readOnly,omitempty"`
+}
+
+// endpoint is a route of the protocol.
+type endpoint int
+
+const (
+	endpointUnknown endpoint = iota
+	endpointHealthz
+	endpointReadyz
+	endpointStatus
+	endpointObject
+	endpointTree
+	endpointList
+)
+
+// endpointOf returns the endpoint a request path names, and the key or
+// prefix that follows the endpoint's own path, exactly as it was sent.
+func endpointOf(path string) (endpoint, string) {
+	switch {
+	case path == PathHealthz:
+		return endpointHealthz, ""
+	case path == PathReadyz:
+		return endpointReadyz, ""
+	case path == PathStatus:
+		return endpointStatus, ""
+	case strings.HasPrefix(path, PathObjects):
+		return endpointObject, strings.TrimPrefix(path, PathObjects)
+	case strings.HasPrefix(path, PathTree):
+		return endpointTree, strings.TrimPrefix(path, PathTree)
+	case strings.HasPrefix(path, PathList) || path == strings.TrimSuffix(PathList, "/"):
+		return endpointList, strings.TrimPrefix(strings.TrimPrefix(path, strings.TrimSuffix(PathList, "/")), "/")
+	}
+	return endpointUnknown, ""
+}
+
+// bearerToken returns the token of an Authorization header.
+func bearerToken(header string) (string, error) {
+	token, ok := strings.CutPrefix(header, "Bearer ")
+	if !ok || token == "" {
+		return "", errors.New("a bearer token is required")
+	}
+	return token, nil
+}
+
+var (
+	errNoChecksum = errors.New("the request carries no " + TrailerSHA256 + " trailer")
+	errChecksum   = errors.New("the body does not match the " + TrailerSHA256 + " trailer")
+)
+
+// checkChecksum compares the trailer of a PUT, the hex-encoded SHA-256 the
+// client announced, with the SHA-256 of the body that arrived.
+func checkChecksum(trailer string, sum []byte) error {
+	switch {
+	case trailer == "":
+		return errNoChecksum
+	case !strings.EqualFold(trailer, hex.EncodeToString(sum)):
+		return errChecksum
+	}
+	return nil
+}
+
+// errorStatus returns the status and the code of the answer to an error of
+// the store.
+func errorStatus(err error) (int, string) {
+	switch {
+	case errors.Is(err, store.ErrInvalidKey):
+		return http.StatusBadRequest, CodeInvalidKey
+	case errors.Is(err, store.ErrNotFound):
+		return http.StatusNotFound, CodeNotFound
+	case errors.Is(err, store.ErrReadOnly):
+		return http.StatusForbidden, CodeReadOnly
+	case errors.Is(err, store.ErrUnauthorized):
+		return http.StatusBadGateway, CodeDenied
+	case errors.Is(err, store.ErrUnavailable):
+		return http.StatusServiceUnavailable, CodeUnavailable
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		// The client went away or stalled; nobody reads this answer.
+		return http.StatusRequestTimeout, CodeBadRequest
+	}
+	return http.StatusInternalServerError, CodeInternal
+}
+
+// errorOf maps an error answer of the gateway, its status code, status
+// line and body, to the store's errors. A HEAD answer has no body, so the
+// status code alone decides there.
+func errorOf(statusCode int, status string, data []byte) error {
+	var body ErrorBody
+	_ = json.Unmarshal(data, &body)
+	message := body.Error
+	if message == "" {
+		message = strings.TrimSpace(string(data))
+	}
+	if message == "" {
+		message = status
+	}
+	code := body.Code
+	if code == "" {
+		switch statusCode {
+		case http.StatusNotFound:
+			code = CodeNotFound
+		case http.StatusUnauthorized:
+			code = CodeUnauthorized
+		case http.StatusForbidden:
+			code = CodeForbidden
+		case http.StatusBadGateway:
+			code = CodeDenied
+		case http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			code = CodeUnavailable
+		case http.StatusBadRequest:
+			code = CodeBadRequest
+		}
+	}
+	switch code {
+	case CodeNotFound:
+		return fmt.Errorf("%w: %s", store.ErrNotFound, message)
+	case CodeInvalidKey:
+		return fmt.Errorf("%w: %s", store.ErrInvalidKey, message)
+	case CodeReadOnly:
+		return fmt.Errorf("%w: %s", store.ErrReadOnly, message)
+	case CodeDenied:
+		return fmt.Errorf("%w: %s", store.ErrUnauthorized, message)
+	case CodeUnavailable, CodeBusy:
+		return fmt.Errorf("%w: %s", store.ErrUnavailable, message)
+	case CodeUnauthorized, CodeForbidden:
+		return fmt.Errorf("%w: %s", ErrToken, message)
+	}
+	return fmt.Errorf("gateway: %s (HTTP %d)", message, statusCode)
 }
