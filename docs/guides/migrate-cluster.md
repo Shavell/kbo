@@ -450,8 +450,10 @@ restore move-1` shows each part.
   expiry has passed are not imported either.
 - **The old cluster keeps deleting**: while kbo runs there, the
   retention of its schedules and the `ttl` of its Backups delete
-  backups with their data, also ones the new cluster imported. Restore
-  from Backups without a `ttl`, such as `move-1` and `move-2` above.
+  backups with their data, also ones the new cluster imported. Their
+  imported Backup objects stay in the new cluster, and a Restore of one
+  whose data is gone fails. Restore from Backups without a `ttl` and of
+  no schedule, such as `move-1` and `move-2` above.
 - **Statically provisioned volumes** point at the old storage location.
   The new cluster then mounts the same export or disk as the old one,
   and the data restore skips a volume that is not empty. To move such

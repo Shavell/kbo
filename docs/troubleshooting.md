@@ -83,8 +83,9 @@ It never logs credentials or tokens.
 Every backup and restore runs its agents as Jobs named
 `kbo-<component>-<hash>`: the datastore, manifests and manifests-restore
 agents in the operator namespace, volume agents in the claim's
-namespace. A Job retries its pod once and is deleted 24 hours after it
-finished. Labels and annotations on the Jobs and their pods:
+namespace. A Job retries its pod once. The Jobs that succeeded are
+deleted when the run ends; a failed one stays for 24 hours, so that its
+logs can be read. Labels and annotations on the Jobs and their pods:
 
 | Key | Value |
 |---|---|
@@ -587,10 +588,12 @@ Backup counts them.
 the agent reads only what the workload can), files that changed during
 a live copy, sockets and device nodes. Warnings do not fail a volume.
 
-**Fix.** The agent logs each one as `problem with an entry of the volume`
-with the path (`kubectl -n <namespace> logs job/<job>` within 24 hours);
-the first 100 are in the volume's `artifact.json`. Use `runAs: Root`,
-a snapshot, or a pre-backup hook where they matter.
+**Fix.** The first 100 are in the volume's `artifact.json` in the
+storage. The agent also logs each one as
+`problem with an entry of the volume` with the path, but the Job of a
+completed claim is deleted when the run ends, so read its log
+(`kubectl -n <namespace> logs job/<job>`) while the run lasts. Use
+`runAs: Root`, a snapshot, or a pre-backup hook where they matter.
 
 ### Hooks fail
 
