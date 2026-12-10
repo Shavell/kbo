@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A user guide set in `docs/`: a documentation home, a getting-started
+  tutorial on k3d, concepts, guides to application backups, database
+  consistency, schedules and retention, encryption, monitoring, cluster
+  migration and disaster recovery, troubleshooting by message, a FAQ
+  and a reference of every `kbo` command.
+
 ## [0.6.0] - 2026-12-09
 
 ### Added

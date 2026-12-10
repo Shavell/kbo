@@ -90,8 +90,10 @@ Details: [SECURITY.md](SECURITY.md) and [docs/security.md](docs/security.md).
 
 Every release on [GitHub](https://github.com/Shavell/kbo/releases) ships
 the container image, the Helm chart, plain manifests, the CRDs on their
-own, the `kbo` binary and the KubeBench plugin. The full guide is
-[docs/deployment.md](docs/deployment.md).
+own, the `kbo` binary and the KubeBench plugin. To try kbo on a local
+k3d cluster without a storage server, follow
+[Getting started](docs/getting-started.md); the full installation guide
+is [docs/deployment.md](docs/deployment.md).
 
 ### Install
 
@@ -247,10 +249,25 @@ test -z "$(gofmt -l .)" && go vet ./... && go test ./... && make lint chart-lint
 
 ## Documentation
 
+[docs/README.md](docs/README.md) is the documentation home: where to
+start, and every document.
+
 | Document | Contents |
 |---|---|
+| [docs/getting-started.md](docs/getting-started.md) | A 15-minute tutorial on k3d: install, back up, restore, verify |
+| [docs/concepts.md](docs/concepts.md) | The kinds, pods, tokens, parts, phases, storage layout and a glossary |
+| [docs/guides/application-backup.md](docs/guides/application-backup.md) | Back up and restore one workload or Helm release |
+| [docs/guides/database-consistency.md](docs/guides/database-consistency.md) | Hooks and volume snapshots for consistent database backups |
+| [docs/guides/schedules-and-retention.md](docs/guides/schedules-and-retention.md) | Schedules, retention, expiry and incremental copies |
+| [docs/guides/encryption.md](docs/guides/encryption.md) | Encrypted storages, keys, rotation and recovery keys |
+| [docs/guides/monitoring.md](docs/guides/monitoring.md) | Metrics, alerts and a runbook for each alert |
+| [docs/guides/migrate-cluster.md](docs/guides/migrate-cluster.md) | Move applications or namespaces to another cluster |
+| [docs/guides/disaster-recovery.md](docs/guides/disaster-recovery.md) | Prepare for and recover from a lost cluster, datastore, namespace or volume |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Storages, backups and restores that wait or fail, by message |
+| [docs/faq.md](docs/faq.md) | Short answers to common questions |
 | [docs/deployment.md](docs/deployment.md) | Installing, storages, schedules, restores, disaster recovery, upgrades |
-| [docs/configuration.md](docs/configuration.md) | Every resource field, chart value, flag, annotation and label |
+| [docs/configuration.md](docs/configuration.md) | Every resource field, chart value, flag, annotation, label and metric |
+| [docs/reference/cli.md](docs/reference/cli.md) | Every `kbo` command, flag and exit code |
 | [docs/backup-contents.md](docs/backup-contents.md) | What a backup holds, what it leaves out and why |
 | [docs/mcp.md](docs/mcp.md) | The MCP server for AI assistants: tools, local and in-cluster setup |
 | [docs/security.md](docs/security.md) | Threat model, tokens, privileges, hardening checklist |
