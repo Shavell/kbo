@@ -96,8 +96,8 @@ endpoint is `https://`; NFS has no transport encryption. See
 
 With `incremental.mode: Auto` a copy stores only new and changed files
 plus a file index of the whole tree. In the disaster-recovery test a full
-backup stored 50 to 59 MiB and an incremental one 7 to 10 MiB (a
-PostgreSQL volume: 1.7 of 17.4 MiB). Limits: a changed file is stored
+backup stored 50 to 59 MiB and an incremental one 7 to 10 MiB (the
+database volume: 1.7 of 17.4 MiB). Limits: a changed file is stored
 whole, and the index of a volume with 1.5 million files costs about
 79 MB per copy. `status.volumes.items[].bytesSaved` shows the saving per
 claim. See [deployment.md](deployment.md#incremental-volume-copies).
@@ -235,8 +235,11 @@ object is deleted. See
 
 ### Can I run more than one manager replica?
 
-Yes (`replicaCount`). One replica holds the lease and acts; the others
-wait and take over when it goes away.
+Yes (`replicaCount`). One replica holds the lease `kbo-manager` and
+acts; the others wait and take over when it goes away. Only the replica
+that holds the lease serves the `kbo_*` metrics, so scrape every
+manager pod, not the Service address
+([configuration.md](configuration.md#metrics)).
 
 ## Upgrades, removal and tools
 
@@ -261,9 +264,9 @@ one by one: with `deletionPolicy: Delete` that deletes their data. See
 ### Is there a UI?
 
 Yes, a plugin for KubeBench 0.8 or later: it lists storages, backups,
-schedules and restores, and, for users with write access, takes a
-backup, starts a restore, deletes and suspends. Every release attaches
-it as `kbo-kubebench-plugin-<version>.tar.gz`
+schedules and restores, and, for administrators with write access,
+takes a backup, starts a restore, deletes and suspends. Every release
+attaches it as `kbo-kubebench-plugin-<version>.tar.gz`
 ([kubebench-plugin/README.md](../kubebench-plugin/README.md)).
 
 ### Can an AI assistant use kbo?

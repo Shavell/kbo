@@ -63,8 +63,7 @@ from the node's disk. Every other pod in `kbo-system` meets the
 ways to install, among them a single manifest file.
 
 The chart installs the four CustomResourceDefinitions and the operator,
-the Deployment `kbo`. `kubectl get kbo` lists every kbo object; there is
-none yet.
+the Deployment `kbo`.
 
 ## 3. Create a storage
 
@@ -382,6 +381,24 @@ persistentvolumeclaim/data   Bound    pvc-f590ad6c-3bab-4010-a8af-b74168fce9cd  
 The claim is new, with a new volume: kbo restored the files, not the
 volume.
 
+`kbo` is also the category of the four kinds, so one command lists
+every kbo object:
+
+```bash
+kubectl get kbo
+```
+
+```text
+NAME                            STORAGE   PHASE       SIZE      STARTED   EXPIRES   AGE
+backup.kbo.kubebench.io/first   local     Completed   3.5 MiB   69s                 70s
+
+NAME                                   TYPE   TARGET          PHASE   BACKUPS   AGE
+backupstorage.kbo.kubebench.io/local   PVC    pvc://backups   Ready             105s
+
+NAME                            BACKUP   PHASE       STARTED   AGE
+restore.kbo.kubebench.io/demo   first    Completed   23s       23s
+```
+
 ## 8. Get the command-line tool
 
 The `kbo` binary reads a storage directly, without a cluster: it lists,
@@ -458,7 +475,8 @@ cd .. && rm -rf kbo-tutorial
 
 ## Next steps
 
-- [Concepts](concepts.md): the model behind what you just did.
+- [Concepts](concepts.md): the model behind what you just did, and
+  the [FAQ](faq.md) for short answers.
 - A real storage: [S3](deployment.md#s3-compatible-object-storage) or
   [NFS](deployment.md#nfs), and [encryption](guides/encryption.md).
 - [Schedules and retention](guides/schedules-and-retention.md): nightly

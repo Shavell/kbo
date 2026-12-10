@@ -61,7 +61,8 @@ does not help here: it holds the whole old cluster and is restored by
 hand on control-plane nodes.
 
 With `manifests.includeClusterResources` (default `true`) the backup
-also holds every cluster-scoped object of the old cluster; step 6
+also holds every cluster-scoped object of the old cluster (of the
+Namespace objects, only those of the selected namespaces); step 6
 picks what the applications need. To move single applications rather
 than namespaces, name them in `spec.applications`
 ([application backup](application-backup.md)): the backup then holds
@@ -90,8 +91,11 @@ kubectl --context new -n kbo-system create secret generic kbo-age \
   --from-file=identity=kbo-age.txt
 ```
 
-Without the key the backups cannot be read: the import fails with a
-`Warning` Event `ImportFailed` on the BackupStorage.
+Without the key Secret the storage of step 3 stays `Unavailable` with
+`Secret kbo-system/kbo-age with the encryption keys does not exist`.
+With a wrong key, or a BackupStorage without `encryption`, every backup
+fails to import with a `Warning` Event `ImportFailed` on the
+BackupStorage ([troubleshooting](../troubleshooting.md#encrypted-backups-cannot-be-read)).
 
 ### 3. Connect the new cluster to the storage, read-only
 
@@ -133,10 +137,10 @@ move-1   old-cluster   Completed   20.8 MiB   64s                 3s
   `syncPeriod` (default `10m`; `0s` turns the scan off). A short period
   brings the final backup over quickly; each import is an Event
   `Imported` on the BackupStorage.
-- An imported Backup keeps its name and labels, gets
-  `kbo.kubebench.io/imported=true`, `deletionPolicy: Retain` and no
-  `ttl`, and belongs to no schedule: deleting it in the new cluster
-  never deletes the data.
+- An imported Backup keeps its name and its labels except
+  `kbo.kubebench.io/schedule`, gets `kbo.kubebench.io/imported=true`,
+  `deletionPolicy: Retain` and no `ttl`, and belongs to no schedule:
+  deleting it in the new cluster never deletes the data.
 - With `readOnly: true` the new cluster never writes to or deletes from
   the old cluster's prefix: a Backup that names this storage fails with
   `BackupStorage old-cluster is read-only`, and each stage of a Restore
@@ -185,8 +189,8 @@ kubectl --context new apply -f orders-prod-claims.yaml
 ```
 
 A claim whose class does not exist stays `Pending`. Its volume waits
-until the Restore's `timeout` (default `6h`), then fails with `the run
-reached its timeout before this part finished`, and so does the Restore.
+until the Restore's `timeout` (default `6h`) and then fails; the
+objects after the volumes, the workloads among them, are not restored.
 While it waits, the volume's message says why:
 
 ```text
@@ -471,13 +475,18 @@ restore move-1` shows each part.
 
 ## Related
 
-- [configuration.md: Restore](../configuration.md#restore) and
-  [BackupStorage](../configuration.md#backupstorage): every field
-- [deployment.md: Into another cluster](../deployment.md#into-another-cluster)
-  and [Uninstall](../deployment.md#uninstall)
-- [Encryption](encryption.md)
-- [Back up and restore one application](application-backup.md)
-- [Consistent database backups](database-consistency.md)
-- [Disaster recovery](disaster-recovery.md)
-- [Schedules and retention](schedules-and-retention.md)
-- [Troubleshooting](../troubleshooting.md)
+- [Back up and restore one application](application-backup.md): move
+  single applications.
+- [Consistent database backups](database-consistency.md): databases
+  that arrive consistent.
+- [Encrypt a storage](encryption.md): the keys the new cluster needs.
+- [Disaster recovery](disaster-recovery.md): when the old cluster is
+  already gone.
+- [Schedules and retention](schedules-and-retention.md): backups of the
+  new cluster.
+- [Troubleshooting](../troubleshooting.md#import-into-another-cluster):
+  backups that are not imported, restores that fail.
+- Reference: [Restore](../configuration.md#restore) and
+  [BackupStorage](../configuration.md#backupstorage) in
+  configuration.md; [into another cluster](../deployment.md#into-another-cluster)
+  and [uninstall](../deployment.md#uninstall) in deployment.md.

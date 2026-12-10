@@ -135,29 +135,22 @@ in [configuration.md](../configuration.md#metrics).
 
 ## Metrics
 
-The manager computes these from the objects at every scrape, so they
-are right after a restart too. A series exists only for objects that
-exist: without any Restore there is no `kbo_restores`, and a phase no
-Backup is in has no `kbo_backups` series. A list that fails leaves its
-metrics out of that scrape.
+Every `kbo_*` metric with its labels is listed in
+[configuration.md](../configuration.md#metrics). What matters for
+alerts:
 
-| Metric | Labels | Meaning |
-|---|---|---|
-| `kbo_storage_ready` | `storage`, `type` | 1 when the BackupStorage is `Ready` (its gateway answered the last probe), 0 otherwise; `type` is `S3`, `NFS` or `PVC` |
-| `kbo_storage_backups` | `storage` | Restorable backups found in the storage at its last import scan (`syncPeriod`, default `10m`), so it lags behind `kbo_backups` |
-| `kbo_backups` | `storage`, `phase` | Backup objects by phase: `Pending`, `InProgress`, `Completed`, `PartiallyFailed`, `Failed`, `Deleting` |
-| `kbo_backup_last_success_timestamp_seconds` | `storage`, `schedule` | Completion time (Unix seconds) of the newest `Completed` Backup; `schedule=""` for Backups without a schedule label: made by hand or imported |
-| `kbo_backup_last_success_size_bytes` | `storage`, `schedule` | Stored size of that Backup |
-| `kbo_backup_last_success_duration_seconds` | `storage`, `schedule` | Its run time, from start to completion |
-| `kbo_schedule_last_backup_failed` | `schedule` | 1 when the newest finished Backup labelled with the schedule is `Failed` or `PartiallyFailed`, 0 when it is `Completed`; no series before the first run ends |
-| `kbo_schedule_suspended` | `schedule` | 1 when the BackupSchedule is suspended; one series per BackupSchedule |
-| `kbo_schedule_next_run_timestamp_seconds` | `schedule` | Time of the next run; no series while the schedule is suspended or invalid |
-| `kbo_restores` | `phase` | Restore objects by phase |
-
-`kbo_backup_last_success_*` and `kbo_schedule_last_backup_failed`
-follow the label `kbo.kubebench.io/schedule` of the Backups: they stay
-after the BackupSchedule is deleted, as long as its Backups do. A
-`PartiallyFailed` Backup never counts as a success.
+- The manager computes them from the objects at every scrape, so they
+  are right after a restart too. A series exists only for objects that
+  exist: without any Restore there is no `kbo_restores`, and a phase no
+  Backup is in has no `kbo_backups` series.
+- `kbo_storage_backups` changes only at the import scan (`syncPeriod`,
+  default `10m`), so it lags behind `kbo_backups`.
+- `schedule=""` on `kbo_backup_last_success_*` stands for every Backup
+  without a schedule label: made by hand or imported.
+- The schedule series follow the label `kbo.kubebench.io/schedule` of
+  the Backups: they stay after the BackupSchedule is deleted, as long as
+  its Backups do.
+- A `PartiallyFailed` Backup never counts as a success.
 
 Of the controller runtime's metrics these help most; the controllers
 are `backup`, `backupschedule`, `backupstorage` and `restore`:
@@ -556,9 +549,9 @@ kubectl get backupschedules -o json | jq -r --argjson max 93600 '
   backups you monitor are needed.
 - [Schedules and retention](schedules-and-retention.md): `SkippedRun`,
   `MissedRun` and runs that overlap.
-- [Encryption](encryption.md): `SecretInvalid` after a bad key Secret.
+- [Encrypt a storage](encryption.md): `SecretInvalid` after a bad key
+  Secret.
 - [Troubleshooting](../troubleshooting.md): every message and its fix.
-- [Metrics](../configuration.md#metrics) and
+- Reference: [metrics](../configuration.md#metrics) and
   [chart values](../configuration.md#helm-chart-values) in
-  configuration.md;
-  [FAQ](../faq.md#how-do-i-get-told-when-backups-fail).
+  configuration.md; [FAQ](../faq.md#how-do-i-get-told-when-backups-fail).

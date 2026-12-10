@@ -59,18 +59,18 @@ it on a disposable cluster.
 |---|---|---|
 | [Getting started](getting-started.md) | Tutorial | Install, back up, delete, restore and verify on a local k3d cluster |
 | [Concepts](concepts.md) | Explanation | The kinds, pods, tokens, parts, phases, layout and a glossary |
-| [FAQ](faq.md) | Explanation | Short answers to common questions |
-| [Application backup](guides/application-backup.md) | Guide | Back up and restore one workload or Helm release |
-| [Database consistency](guides/database-consistency.md) | Guide | Hooks and volume snapshots for databases |
+| [Frequently asked questions](faq.md) | Explanation | Short answers to common questions |
+| [Back up and restore one application](guides/application-backup.md) | Guide | Back up and restore one workload or Helm release |
+| [Consistent database backups](guides/database-consistency.md) | Guide | Hooks and volume snapshots for databases |
 | [Schedules and retention](guides/schedules-and-retention.md) | Guide | Schedules, retention and incremental copies |
-| [Encryption](guides/encryption.md) | Guide | Encrypted storages, keys and recovery keys |
+| [Encrypt a storage](guides/encryption.md) | Guide | Encrypted storages, keys and recovery keys |
 | [Monitoring](guides/monitoring.md) | Guide | Metrics, alerts and what to do for each alert |
-| [Migrate a cluster](guides/migrate-cluster.md) | Guide | Move applications or namespaces to another cluster |
+| [Migrate applications to another cluster](guides/migrate-cluster.md) | Guide | Move applications or namespaces to another cluster |
 | [Disaster recovery](guides/disaster-recovery.md) | Guide | Rebuild a lost cluster from its backups |
 | [Troubleshooting](troubleshooting.md) | Guide | Storages, backups and restores that wait or fail, and what to do |
 | [Deploying kbo](deployment.md) | Reference | Installation, storages, backups, restores, disaster recovery, upgrades |
 | [Configuration](configuration.md) | Reference | Every resource field, chart value, flag, annotation, label and metric |
-| [CLI reference](reference/cli.md) | Reference | Every `kbo` command and flag |
+| [CLI reference](reference/cli.md) | Reference | Every `kbo` command, flag and exit code |
 | [What a backup contains](backup-contents.md) | Reference | What each part holds, what it leaves out and why |
 | [Security](security.md) | Reference | Threat model, tokens, privileges, hardening checklist |
 | [MCP server](mcp.md) | Reference | kbo's tools for AI assistants, local and in-cluster |

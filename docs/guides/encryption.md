@@ -351,6 +351,9 @@ A restore applies what the backup holds with `cluster-admin` rights.
   backups, and so old keys, stay needed.
 - [Monitoring](monitoring.md): `KboStorageUnavailable` after a bad key
   Secret.
-- [configuration.md](../configuration.md#backupstorage),
-  [deployment.md](../deployment.md#encryption),
-  [security.md](../security.md).
+- [Troubleshooting](../troubleshooting.md#encryption-keys-are-refused):
+  keys that are refused, backups that cannot be read.
+- Reference: [BackupStorage](../configuration.md#backupstorage) in
+  configuration.md; [encryption](../deployment.md#encryption) in
+  deployment.md; [security.md](../security.md);
+  [kbo storage](../reference/cli.md#kbo-storage).

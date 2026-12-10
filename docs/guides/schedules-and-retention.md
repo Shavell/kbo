@@ -263,8 +263,8 @@ a k3d cluster, held:
 
 Every run stores its full copies, its incremental copies, the manifests
 and the datastore snapshot (which is always whole). Measured per run in
-the soak test of v0.5.0 (a 58 MiB volume of 2 000 small files and a
-50 MiB file, plus manifests and the datastore,
+the soak test of v0.5.0 (a volume of about 77 MiB, mostly small files
+and a 50 MiB file, plus manifests and the datastore,
 [scale-test-results.md](../dev/scale-test-results.md#task-b-soak)): a
 run with a full copy stored about 79 MiB, one with an incremental copy
 about 4.6 MiB, and 54.6 MiB when the 50 MiB file had changed. Computed
@@ -361,10 +361,16 @@ kubectl delete backup nightly-20261101020000
 
 ## Related
 
-- [Disaster recovery](disaster-recovery.md): choosing the interval and
-  retention for the recovery you need.
+- [Disaster recovery](disaster-recovery.md): the interval and retention
+  for the recovery you need.
 - [Monitoring](monitoring.md): alerts on failed and missing runs.
-- [Encryption](encryption.md): key rotation depends on old backups
-  being pruned.
-- [configuration.md](../configuration.md#backupschedule),
-  [deployment.md](../deployment.md#schedules-and-retention).
+- [Encrypt a storage](encryption.md): key rotation depends on old
+  backups being pruned.
+- [Back up and restore one application](application-backup.md): a
+  schedule for one application.
+- [Troubleshooting](../troubleshooting.md#schedules-and-retention):
+  schedules that do not run, backups that stay.
+- Reference: [BackupSchedule](../configuration.md#backupschedule) in
+  configuration.md; [schedules and retention](../deployment.md#schedules-and-retention)
+  and [incremental volume copies](../deployment.md#incremental-volume-copies)
+  in deployment.md.

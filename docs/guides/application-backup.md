@@ -389,8 +389,13 @@ a file you know.
   namespaces can still complete, holding only a PersistentVolume; the
   volumes part then says `the closures of the applications hold no
   PersistentVolumeClaim the filters select`.
-- **A missing application** fails both parts with a message such as
-  `Deployment shop/web does not exist`, and the Backup is `Failed`.
+- **A missing application** fails the backup instead of storing it
+  empty. A missing workload fails both parts
+  (`Deployment shop/web does not exist`) and the Backup is `Failed`. A
+  missing Helm release fails the manifests part
+  (`HelmRelease shop/web does not exist: no release Secret and no object of the release found`),
+  while the volumes part completes without a claim, so the Backup is
+  `PartiallyFailed`.
 - **What a mapping does not rewrite**: labels (for example `name: shop`
   that `helm install --create-namespace` puts on the namespace), service
   names such as `web.shop.svc` in configuration, namespace selectors of
@@ -409,12 +414,14 @@ a file you know.
 
 ## Related
 
-- [configuration.md: Applications](../configuration.md#applications)
-  and [Restore](../configuration.md#restore): every field
-- [backup-contents.md](../backup-contents.md): what a backup holds and
-  how objects are cleaned
 - [Consistent database backups](database-consistency.md): hooks and
-  snapshots for the application's data
-- [Schedules and retention](schedules-and-retention.md)
-- [Migrate to another cluster](migrate-cluster.md)
-- [Troubleshooting](../troubleshooting.md)
+  snapshots for the application's data.
+- [Schedules and retention](schedules-and-retention.md): back the
+  application up on a timetable.
+- [Migrate applications to another cluster](migrate-cluster.md): restore
+  it in another cluster.
+- [Troubleshooting](../troubleshooting.md#an-application-cannot-be-found):
+  applications that cannot be found, restores that fail.
+- Reference: [Applications](../configuration.md#applications) and
+  [Restore](../configuration.md#restore) in configuration.md;
+  [what a backup contains](../backup-contents.md#applications).

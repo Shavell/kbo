@@ -104,7 +104,7 @@ spec:
 ### 4. Practise
 
 - **The reference drill.** `make e2e-drill` rebuilds a lost cluster on
-  k3d from start to end: PostgreSQL with a writer and backup hooks, a
+  k3d from start to end: a database with a writer and freeze hooks, a
   file writer, RBAC, an Ingress and custom resources, a schedule every
   minute with incremental copies to an encrypted S3 storage. It deletes
   the cluster, installs kbo in a new one with the same storage and key,
@@ -136,8 +136,8 @@ k3d with v0.5.0
 
 | What | Measured |
 |---|---|
-| Scheduled run: datastore, manifests, a 58 MiB volume | 15–20 s ([soak](../dev/scale-test-results.md#task-b-soak)) |
-| Scheduled run with a 180 MiB PostgreSQL data directory, full or incremental | 16–26 s ([drill](../dev/test-campaign-v0.5.md#disaster-recovery-drill-and-upgrade-test)) |
+| Scheduled run: datastore, manifests, a volume of about 77 MiB | 15–20 s ([soak](../dev/scale-test-results.md#task-b-soak)) |
+| Scheduled run with a 180 MiB database volume, full or incremental | 16–26 s ([drill](../dev/test-campaign-v0.5.md#disaster-recovery-drill-and-upgrade-test)) |
 | Full backup of 309 namespaces, 8 760 objects, 62 volumes, 2.30 GB stored | 141 s with the manifest export of v0.6.0 ([scale](../dev/scale-test-results.md#task-a-scale)) |
 | Datastore part, a 51 MB SQLite database | 4 s |
 | Lost cluster to ready workloads in the drill: new cluster, install, import, restore of two namespaces | 65 s |
@@ -222,9 +222,10 @@ the Restore-based recoveries there.
    ```
 
    Take the newest `Completed` one. A `PartiallyFailed` backup is
-   restorable, but its message names a part or claim that is missing
-   from it. Imported Backups have `deletionPolicy: Retain`: deleting
-   one never deletes its data.
+   restorable, but its message names a part that failed, and
+   `status.volumes.items` the claims that are missing from it. Imported
+   Backups have `deletionPolicy: Retain`: deleting one never deletes its
+   data.
 
 6. Restore everything except kbo's own resources:
 
@@ -524,12 +525,17 @@ After any restore:
 - Only one cluster may write to a prefix. A run whose name exists in
   the storage fails with `a backup named <backup> already exists in
   the storage; nothing was written`.
-- Imported Backups belong to no schedule: retention never prunes them.
-  Delete them by hand when you no longer need them; their data stays.
+- Imported Backups belong to no schedule: retention never prunes them,
+  and a deleted one is imported again at the next scan, because its
+  data stays. To be rid of them, delete the read-only BackupStorage
+  (its Backup objects go with it), or delete `backups/<backup>/` in the
+  storage itself.
 - A claim whose copy failed in the chosen backup is not restored. Take
   it from an earlier backup with a second Restore.
 - A transfer that breaks off (the storage or its gateway restarts) is
-  not resumed: that claim fails and the Restore must be run again.
+  not resumed: that claim fails and holds part of the backup. Run a new
+  Restore with `volumes.overwrite: true`, or delete and create the claim
+  first.
 - Restoring into another Kubernetes version is not part of the tests;
   objects whose API version the cluster no longer serves are sent in
   one it serves, with a warning.
@@ -545,12 +551,15 @@ After any restore:
 - [Monitoring](monitoring.md): know when backups fail or get old.
 - [Schedules and retention](schedules-and-retention.md): intervals,
   retention and incremental chains.
-- [Encryption](encryption.md): keys and the offline recovery key.
-- [Database consistency](database-consistency.md): restorable
+- [Encrypt a storage](encryption.md): keys and the offline recovery key.
+- [Consistent database backups](database-consistency.md): restorable
   databases.
-- [Migrate a cluster](migrate-cluster.md): the same import and restore
-  for a planned move.
-- [Troubleshooting](../troubleshooting.md): restores that wait or fail.
-- [deployment.md](../deployment.md#disaster-recovery),
-  [backup-contents.md](../backup-contents.md#what-else-could-be-backed-up),
+- [Migrate applications to another cluster](migrate-cluster.md): the
+  same import and restore for a planned move.
+- [Troubleshooting](../troubleshooting.md#restores): restores that wait
+  or fail.
+- Reference: [disaster recovery](../deployment.md#disaster-recovery)
+  and [restoring the datastore](../deployment.md#restoring-the-datastore)
+  in deployment.md;
+  [beyond the backups](../backup-contents.md#what-else-could-be-backed-up);
   [CLI reference](../reference/cli.md).

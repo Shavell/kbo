@@ -127,10 +127,14 @@ resource type "kbo"`; the KubeBench plugin says `kbo is not installed on
 this cluster`.
 
 **Cause.** The CRDs are missing, usually after an install with
-`crds.create=false`.
+`crds.create=false`. Right after an install, kubectl's discovery cache
+may also predate the CRDs: a category such as `kbo` does not refresh
+it.
 
-**Fix.** Apply `kbo-crds.yaml` of the release before every install and
-upgrade, or install with `crds.create=true` (the default).
+**Fix.** Run `kubectl get backupstorages`: when it works, the cache is
+refreshed and `kubectl get kbo` works too. Otherwise apply
+`kbo-crds.yaml` of the release before every install and upgrade, or
+install with `crds.create=true` (the default).
 
 ### The manager does not start
 
@@ -227,6 +231,22 @@ whose gateway is being created shows `Pending` first. The message is
 also in the `Ready` condition, and a storage that was ready records a
 Warning Event with it when it stops being ready.
 
+A gateway whose probe fails is not ready, so the operator cannot ask
+it for the error: as long as the probe fails, the storage says
+`The storage gateway is starting` (reason `GatewayNotReady`), while the
+gateway pod runs but stays `0/1` ready. The probe's error is then only
+in the gateway's log:
+
+```bash
+kubectl -n kbo-system get pods -l kbo.kubebench.io/storage=<storage>
+kubectl -n kbo-system logs deploy/kbo-gateway-<storage> | grep 'storage probe failed' | tail -1
+```
+
+The status shows the probe's error itself
+(`The storage cannot be used: …`, reason `StorageUnavailable`) only
+while a failing gateway is still ready, for a few seconds after a ready
+storage starts to fail.
+
 ### A Secret is missing or incomplete
 
 **Symptom.** The storage message is one of:
@@ -249,7 +269,9 @@ them up without a restart.
 **Symptom.** `The storage gateway does not start: <reason>: <message>`,
 for example `FailedMount: …` for an NFS export or
 `cannot be scheduled: …` for a claim; or the storage stays at
-`The storage gateway is starting` while the gateway pod restarts.
+`The storage gateway is starting` while the gateway pod restarts. (A
+pod that runs without restarts but is not ready has a failing probe:
+see [Storages](#storages).)
 
 **Cause.** The pod cannot mount the export or the claim, cannot be
 placed, or exits at start. A gateway that exits logs why, for example
@@ -262,14 +284,17 @@ entries below.
 
 ### S3: access denied, wrong bucket or endpoint
 
-**Symptom.** The storage is `Unavailable` with one of:
+**Symptom.** The storage stays `Unavailable` with
+`The storage gateway is starting`, and the gateway's log has
+`storage probe failed` with one of these errors
+([above](#storages)):
 
-- `The storage cannot be used: write: storage access denied: … (AccessDenied)`
+- `write: storage access denied: … (AccessDenied)`
   (also `InvalidAccessKeyId`, `SignatureDoesNotMatch`, `ExpiredToken`)
-- `The storage cannot be used: write: storage unavailable: bucket "<bucket>" does not exist`
-- `The storage cannot be used: write: storage unavailable: …: no such host`
-- `The storage cannot be used: write: storage unavailable: …: x509: …`
-- `The storage cannot be used: list: …` on a `readOnly` storage
+- `write: storage unavailable: bucket "<bucket>" does not exist`
+- `write: storage unavailable: …: no such host`
+- `write: storage unavailable: …: x509: …`
+- `list: …` on a `readOnly` storage
 
 **Cause.** The probe writes, reads and deletes one small object below
 `<prefix>/kbo-probe/` (a read-only storage only lists). The credentials
@@ -287,8 +312,9 @@ authority with `caBundleSecretRef` instead of `insecureSkipTLSVerify`.
 ### NFS: mount fails or writes are refused
 
 **Symptom.** `The storage gateway does not start: FailedMount: …`, or
-the storage is `Unavailable` with
-`The storage cannot be used: write: storage access denied: …: permission denied`.
+the storage stays `Unavailable` with `The storage gateway is starting`
+and the gateway logs `storage probe failed` with
+`write: storage access denied: …: permission denied`.
 
 **Cause.** Nodes without the `mount.nfs` helper (a stock k3d node) mount
 only with an explicit version. The gateway runs as user and group
@@ -318,8 +344,10 @@ the gateway runs.
 
 ### A claim as storage: permission denied
 
-**Symptom.** A `pvc` storage is `Unavailable` with
-`The storage cannot be used: write: storage access denied: …: permission denied`.
+**Symptom.** A `pvc` storage stays `Unavailable` with
+`The storage gateway is starting`, and the gateway logs
+`storage probe failed` with
+`write: storage access denied: …: permission denied`.
 
 **Cause.** The gateway sets `fsGroup` to its group, but volume types
 without `fsGroup` support (`hostPath` volumes, for example) keep the
@@ -350,18 +378,24 @@ storage in one family.
 
 - an `ImportFailed` Event
   `Backup <backup> cannot be imported: cannot decrypt the object backups/<backup>/kbo-backup.json: no identity matched any of the recipients`;
+- an `ImportFailed` Event for every backup with
+  `Backup <backup> cannot be imported: invalid backup index: invalid character 'a' looking for beginning of value`,
+  while the storage is `Ready` and `ENCRYPTED` is empty;
 - `cannot decrypt the object <key>: the object is not encrypted, and this storage reads only encrypted objects`;
 - `kbo storage list` shows `invalid backup index: …` in its `NOTE`
   column for every backup.
 
 **Cause.** The identity is not one the backups were encrypted to; the
-storage has `encryption.readUnencrypted: false` and holds objects
+BackupStorage has no `spec.encryption` although the backups are
+encrypted, so it reads their ciphertext (an age file starts with `a`);
+the storage has `encryption.readUnencrypted: false` and holds objects
 written before encryption was turned on (or planted by someone who may
 write to the storage); `kbo storage` was run without `--age-identity`.
 
-**Fix.** Add the old identity as a second line of `identity`. Set
-`readUnencrypted: false` only once every backup is encrypted. Pass
-`--age-identity <file>` to `kbo storage`.
+**Fix.** Add the old identity as a second line of `identity`. Give the
+BackupStorage the `encryption.secretRef` of the storage that wrote the
+backups. Set `readUnencrypted: false` only once every backup is
+encrypted. Pass `--age-identity <file>` to `kbo storage`.
 
 ### kbo storage refuses --encrypted-only
 
@@ -501,9 +535,11 @@ kubeadm detection was not tested on a real cluster.
 ### An application cannot be found
 
 **Symptom.** The manifests and volumes parts are `Failed` with
-`<Kind> <namespace>/<name> does not exist` or
-`HelmRelease <namespace>/<name> does not exist: no release Secret and no object of the release found`;
-or the manifests part with
+`<Kind> <namespace>/<name> does not exist`; the manifests part is
+`Failed` with
+`HelmRelease <namespace>/<name> does not exist: no release Secret and no object of the release found`
+(the volumes part then completes without a claim, and the Backup is
+`PartiallyFailed`); or the manifests part is `Failed` with
 `the closures of the applications hold <n> objects, and the filters of spec.manifests select none of them`.
 
 **Cause.** A missing application, or filters that leave the selection
@@ -558,7 +594,8 @@ a snapshot, or a pre-backup hook where they matter.
 
 ### Hooks fail
 
-**Symptom.** A hook is `Failed` with a message and a `HookFailed` Event
+**Symptom.** A hook is `Failed` with a message and, except for invalid
+annotations, a `HookFailed` Event
 `The <pre-backup|post-backup> hook of pod <namespace>/<pod> failed: <reason>`.
 Common reasons:
 
@@ -567,7 +604,8 @@ Common reasons:
 - `the pod is not running (phase <phase>)`,
   `the pod no longer exists`,
   `the pod was replaced by another of the same name after the run was planned`
-- `invalid hook annotations: …`, for example
+- `invalid hook annotations: …` (in the status only, when the run is
+  planned), for example
   `kbo.kubebench.io/hook-timeout must be between 1s and 24h0m0s, not <duration>`
   or `kbo.kubebench.io/hook-container names no container of the pod: "<name>"`
 - `exec in pod <namespace>/<pod>: …` (see
@@ -583,12 +621,14 @@ with `Continue` they are copied and carry
 `hook-container`); a container without a shell, a command that fails or
 runs longer than `hook-timeout` (5 minutes by default) fails the hook.
 A pre-backup hook interrupted by an operator restart counts as failed;
-an interrupted post-backup hook runs again.
+an interrupted post-backup hook runs again. A hook that timed out is
+failed, but its command goes on in the container until it ends by
+itself: a freeze that never ends keeps the application frozen.
 
 **Fix.** Run the command by hand with
 `kubectl exec <pod> -c <container> -- /bin/sh -c '<command>'`; raise
-`kbo.kubebench.io/hook-timeout`; see
-[the database consistency guide](guides/database-consistency.md).
+`kbo.kubebench.io/hook-timeout`; bound long work inside the command;
+see [the database consistency guide](guides/database-consistency.md).
 
 ### Snapshots are not used
 
@@ -853,9 +893,9 @@ acceptable.
 `The list could not be loaded` with an error; or no "New backup",
 delete or suspend actions.
 
-**Cause.** The cluster does not serve `kbo.kubebench.io`; the user's
-role may not read kbo's kinds; actions appear only for users with write
-access. The plugin needs KubeBench 0.8 or later.
+**Cause.** The cluster does not serve `kbo.kubebench.io`; the role of
+the person signed in may not read kbo's kinds; actions appear only with
+write access. The plugin needs KubeBench 0.8 or later.
 
 **Fix.** Install kbo or its CRDs; grant the role; enable "Backups" in
 KubeBench's Extensions view

@@ -55,15 +55,13 @@ the database is paused only while the snapshot is cut.
 ## How hooks run
 
 Put the annotations on the pod; in a Deployment or StatefulSet, on the
-pod template:
-
-| Annotation | Default | Meaning |
-|---|---|---|
-| `kbo.kubebench.io/pre-backup` | none | Shell command run before the first of the pod's claims is copied or snapshotted |
-| `kbo.kubebench.io/post-backup` | none | Shell command run once all of the pod's claims are captured, whatever the outcome |
-| `kbo.kubebench.io/hook-container` | the first container | Container of `spec.containers` the commands run in |
-| `kbo.kubebench.io/hook-timeout` | `5m` | Bound of each command, a duration from `1s` to `24h` |
-| `kbo.kubebench.io/hook-on-error` | `Fail` | A failed pre-backup hook: `Fail` fails the pod's claims without copying them, `Continue` copies them with a warning |
+pod template. `kbo.kubebench.io/pre-backup` and
+`kbo.kubebench.io/post-backup` hold the commands;
+`kbo.kubebench.io/hook-container` (default: the first container),
+`kbo.kubebench.io/hook-timeout` (default `5m`, from `1s` to `24h`) and
+`kbo.kubebench.io/hook-on-error` (`Fail`, the default, or `Continue`)
+tune them. The reference is
+[configuration.md](../configuration.md#annotations-and-labels).
 
 - **How.** The manager runs the command through the API server's
   `pods/exec` as `/bin/sh -c '<command>'` in the named container, with
@@ -86,11 +84,12 @@ pod template:
   lost the annotation. A pre-backup hook also stops at the Backup's
   `spec.timeout`. With `Fail` the pod's claims are `Failed`; with
   `Continue` they are copied and the Backup counts a warning. A failed
-  post-backup hook is a warning and never fails a claim. A hook that
-  ran and failed emits a `Warning` Event `HookFailed` on the Backup.
+  post-backup hook is a warning and never fails a claim. Every hook
+  that fails when it is due emits a `Warning` Event `HookFailed` on the
+  Backup.
   Invalid annotations, such as `hook-timeout: 48h` or a container that
-  does not exist, fail the pod's hooks when the run is planned
-  (`invalid hook annotations: …`).
+  does not exist, fail the pod's hooks when the run is planned, with
+  `invalid hook annotations: …` in the status and no Event.
 - **A timeout ends the wait, not the command.** The command can go on
   in the container after kbo gave up on it. Bound long work inside the
   script.
@@ -100,8 +99,8 @@ pod template:
   work is unknown`). Write hooks that do no harm when they run twice,
   and a post-backup hook that does no harm without its pre-backup hook.
   The examples below first undo what an earlier run may have left.
-- **Slots.** A pre-backup hook takes one of the run's
-  `spec.volumes.parallelism` slots (default `2`) while it runs.
+- **Slots.** A running hook, pre-backup or post-backup, takes one of
+  the run's `spec.volumes.parallelism` slots (default `2`).
 - **Off switches.** `spec.volumes.hooks.enabled: false` on a Backup, or
   in a schedule's template, skips every hook of that run. The chart
   value `rbac.hooks=false` withholds `pods/exec` from the manager: every
@@ -349,7 +348,7 @@ holds the end of the hook's output:
 
 ```bash
 kubectl get backup orders-1 -o json | jq -c '.status.volumes.items[] | {name, phase, method, message}'
-kubectl get events --field-selector involvedObject.name=orders-1,reason=HookFailed
+kubectl get events -n default --field-selector involvedObject.name=orders-1,reason=HookFailed
 ```
 
 ```text
@@ -537,14 +536,10 @@ initialised database (`psql -U postgres -f all.sql`,
 ### 8. Shorten the pause with snapshots
 
 With snapshots the application is paused only while the snapshots are
-cut, not while the data is copied:
-
-| Step | `Live` | `Snapshot` |
-|---|---|---|
-| 1 | pre-backup hook | pre-backup hook |
-| 2 | the Job copies the claim | a VolumeSnapshot is created and waited for until it is ready to use |
-| 3 | post-backup hook | a temporary claim restored from the snapshot and the Job that reads it are created; post-backup hook |
-| 4 | | the Job copies the temporary claim; both objects are deleted |
+cut, not while the data is copied: the post-backup hook runs as soon as
+every snapshot of the pod is ready to use, and the copies then read
+temporary claims restored from them
+([hooks and snapshots](../deployment.md#hooks-and-snapshots)).
 
 ```yaml
 apiVersion: kbo.kubebench.io/v1alpha1
@@ -671,12 +666,16 @@ kubectl delete restore orders-1-check
 
 ## Related
 
-- [configuration.md: Annotations and labels](../configuration.md#annotations-and-labels)
-  and [Backup](../configuration.md#backup): every field
-- [deployment.md: Application hooks](../deployment.md#application-hooks)
-  and [Volume snapshots](../deployment.md#volume-snapshots)
-- [security.md: Hooks](../security.md#hooks)
-- [Back up and restore one application](application-backup.md)
-- [Schedules and retention](schedules-and-retention.md)
-- [Migrate to another cluster](migrate-cluster.md)
-- [Troubleshooting](../troubleshooting.md)
+- [Back up and restore one application](application-backup.md): the
+  database with everything it needs to run.
+- [Schedules and retention](schedules-and-retention.md): consistent
+  backups on a timetable.
+- [Disaster recovery](disaster-recovery.md): restorable databases after
+  a loss.
+- [Troubleshooting](../troubleshooting.md#hooks-fail): hooks and
+  snapshots that fail.
+- Reference: [annotations](../configuration.md#annotations-and-labels)
+  and [Backup](../configuration.md#backup) in configuration.md;
+  [application hooks](../deployment.md#application-hooks) and
+  [volume snapshots](../deployment.md#volume-snapshots) in
+  deployment.md; [hooks](../security.md#hooks) in security.md.
