@@ -35,12 +35,9 @@ var _ store.Store = (*Client)(nil)
 // token. caPEM holds the certificate the gateway serves; it is the only
 // certificate the client trusts. caPEM may be empty for an http:// URL.
 func NewClient(baseURL, token string, caPEM []byte) (*Client, error) {
-	u, err := url.Parse(baseURL)
+	base, err := baseURLOf(baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("gateway URL: %w", err)
-	}
-	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return nil, fmt.Errorf("gateway URL %q: want http(s)://host[:port]", baseURL)
+		return nil, err
 	}
 	transport := &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -54,7 +51,7 @@ func NewClient(baseURL, token string, caPEM []byte) (*Client, error) {
 		WriteBufferSize:       256 << 10,
 		ReadBufferSize:        256 << 10,
 	}
-	if u.Scheme == "https" {
+	if strings.HasPrefix(base, "https://") {
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(caPEM) {
 			return nil, errors.New("gateway certificate: no PEM certificate found")
@@ -64,10 +61,24 @@ func NewClient(baseURL, token string, caPEM []byte) (*Client, error) {
 		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}
 	}
 	return &Client{
-		base:  strings.TrimSuffix(u.Scheme+"://"+u.Host+u.Path, "/"),
+		base:  base,
 		token: token,
 		hc:    &http.Client{Transport: transport},
 	}, nil
+}
+
+// baseURLOf checks the URL of a gateway and returns the base that the
+// protocol's paths are appended to: its scheme, host and path, without a
+// trailing slash.
+func baseURLOf(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("gateway URL: %w", err)
+	}
+	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return "", fmt.Errorf("gateway URL %q: want http(s)://host[:port]", raw)
+	}
+	return strings.TrimSuffix(u.Scheme+"://"+u.Host+u.Path, "/"), nil
 }
 
 // Close releases the client's idle connections.
@@ -106,11 +117,20 @@ func (c *Client) Put(ctx context.Context, key string, r io.Reader) (store.Object
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
 		return store.Object{}, fmt.Errorf("gateway answer: %w", err)
 	}
-	if want := hex.EncodeToString(body.hash.Sum(nil)); !strings.EqualFold(result.SHA256, want) || result.Size != body.n {
-		return store.Object{}, fmt.Errorf("the gateway stored %d bytes with SHA-256 %s, sent %d bytes with %s",
-			result.Size, result.SHA256, body.n, want)
+	if err := checkStored(result, body.n, hex.EncodeToString(body.hash.Sum(nil))); err != nil {
+		return store.Object{}, err
 	}
 	return store.Object{Key: key, Size: result.Size, Modified: result.Modified}, nil
+}
+
+// checkStored compares what the gateway answers it stored with what was
+// sent: size bytes with the hex-encoded SHA-256 sum.
+func checkStored(result PutResult, size int64, sum string) error {
+	if !strings.EqualFold(result.SHA256, sum) || result.Size != size {
+		return fmt.Errorf("the gateway stored %d bytes with SHA-256 %s, sent %d bytes with %s",
+			result.Size, result.SHA256, size, sum)
+	}
+	return nil
 }
 
 // Get opens the object as a stream.
@@ -212,10 +232,16 @@ func (c *Client) List(ctx context.Context, prefix string) (store.Listing, error)
 // that starts meanwhile would otherwise fail on its first request. The
 // error after the timeout says what the last attempt got.
 func (c *Client) WaitReady(ctx context.Context, timeout, interval time.Duration) error {
+	return pollReady(ctx, timeout, interval, c.ready)
+}
+
+// pollReady calls ready every interval until it succeeds, at most for
+// timeout, and then returns the error of its last call.
+func pollReady(ctx context.Context, timeout, interval time.Duration, ready func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for {
-		err := c.ready(ctx)
+		err := ready(ctx)
 		if err == nil {
 			return nil
 		}
@@ -328,49 +354,8 @@ func transportError(err error) error {
 	return fmt.Errorf("%w: gateway: %w", store.ErrUnavailable, err)
 }
 
-// responseError maps an error response to the store's errors. A HEAD
-// response has no body, so the status code alone decides there.
+// responseError maps an error response to the store's errors.
 func responseError(resp *http.Response) error {
-	var body ErrorBody
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	_ = json.Unmarshal(data, &body)
-	message := body.Error
-	if message == "" {
-		message = strings.TrimSpace(string(data))
-	}
-	if message == "" {
-		message = resp.Status
-	}
-	code := body.Code
-	if code == "" {
-		switch resp.StatusCode {
-		case http.StatusNotFound:
-			code = CodeNotFound
-		case http.StatusUnauthorized:
-			code = CodeUnauthorized
-		case http.StatusForbidden:
-			code = CodeForbidden
-		case http.StatusBadGateway:
-			code = CodeDenied
-		case http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-			code = CodeUnavailable
-		case http.StatusBadRequest:
-			code = CodeBadRequest
-		}
-	}
-	switch code {
-	case CodeNotFound:
-		return fmt.Errorf("%w: %s", store.ErrNotFound, message)
-	case CodeInvalidKey:
-		return fmt.Errorf("%w: %s", store.ErrInvalidKey, message)
-	case CodeReadOnly:
-		return fmt.Errorf("%w: %s", store.ErrReadOnly, message)
-	case CodeDenied:
-		return fmt.Errorf("%w: %s", store.ErrUnauthorized, message)
-	case CodeUnavailable, CodeBusy:
-		return fmt.Errorf("%w: %s", store.ErrUnavailable, message)
-	case CodeUnauthorized, CodeForbidden:
-		return fmt.Errorf("%w: %s", ErrToken, message)
-	}
-	return fmt.Errorf("gateway: %s (HTTP %d)", message, resp.StatusCode)
+	return errorOf(resp.StatusCode, resp.Status, data)
 }

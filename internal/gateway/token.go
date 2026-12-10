@@ -146,6 +146,12 @@ func (c Claims) AllowsDelete(key string) bool {
 	return c.Access == AccessAdmin && c.covers(key)
 }
 
+// allowsStatus reports whether the claims allow reading the gateway's
+// status: only an admin token without a prefix does.
+func (c Claims) allowsStatus() bool {
+	return c.Access == AccessAdmin && c.Prefix == ""
+}
+
 // covers reports whether key is the token's prefix or lies below it.
 func (c Claims) covers(key string) bool {
 	return c.Prefix == "" || key == c.Prefix || store.Below(key, c.Prefix)

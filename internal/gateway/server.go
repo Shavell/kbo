@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -26,11 +24,6 @@ const (
 	DefaultQueueTimeout  = 30 * time.Second
 	probeTimeout         = 45 * time.Second
 	copyBufferSize       = 256 << 10
-)
-
-var (
-	errNoChecksum = errors.New("the request carries no " + TrailerSHA256 + " trailer")
-	errChecksum   = errors.New("the body does not match the " + TrailerSHA256 + " trailer")
 )
 
 // Server serves the gateway protocol on top of a store.
@@ -57,6 +50,10 @@ type Server struct {
 	// Log receives one line per request.
 	Log *slog.Logger
 
+	// now returns the time that tokens and probe results are judged at;
+	// time.Now unless a test moves the clock.
+	now func() time.Time
+
 	once    sync.Once
 	uploads chan struct{}
 
@@ -81,66 +78,15 @@ func (s *Server) init() {
 		if s.Log == nil {
 			s.Log = slog.New(slog.DiscardHandler)
 		}
+		if s.now == nil {
+			s.now = time.Now
+		}
 		if s.ReadOnly {
 			s.Store = store.ReadOnly(s.Store)
 		}
 		s.uploads = make(chan struct{}, s.MaxUploads)
 		s.readiness = Readiness{Message: "the storage was not probed yet", ReadOnly: s.ReadOnly}
 	})
-}
-
-// RunProbes probes the storage now and then every ProbeInterval until ctx
-// ends. /readyz and /v1/status report the result of the last probe.
-func (s *Server) RunProbes(ctx context.Context) {
-	s.init()
-	ticker := time.NewTicker(s.ProbeInterval)
-	defer ticker.Stop()
-	for {
-		s.Probe(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-// Probe probes the storage and records the result.
-func (s *Server) Probe(ctx context.Context) Readiness {
-	s.init()
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-	err := store.Probe(ctx, s.Store, s.ReadOnly)
-	r := Readiness{Ready: err == nil, Checked: time.Now().UTC(), ReadOnly: s.ReadOnly}
-	if err != nil {
-		r.Message = err.Error()
-	}
-	s.mu.Lock()
-	changed := s.readiness.Ready != r.Ready || s.readiness.Message != r.Message
-	s.readiness = r
-	s.mu.Unlock()
-	if changed {
-		if r.Ready {
-			s.Log.Info("storage probe succeeded")
-		} else {
-			s.Log.Warn("storage probe failed", "error", r.Message)
-		}
-	}
-	return r
-}
-
-// Status returns the result of the last probe. A result older than three
-// probe intervals no longer counts as ready.
-func (s *Server) Status() Readiness {
-	s.init()
-	s.mu.Lock()
-	r := s.readiness
-	s.mu.Unlock()
-	if r.Ready && time.Since(r.Checked) > 3*s.ProbeInterval {
-		r.Ready = false
-		r.Message = "the storage was not probed since " + r.Checked.Format(time.RFC3339)
-	}
-	return r
 }
 
 // ServeHTTP routes a request. Paths are matched by hand rather than with a
@@ -161,13 +107,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // route serves the request and returns the subject of its token, if any.
 func (s *Server) route(w http.ResponseWriter, r *http.Request) string {
-	p := r.URL.Path
-	switch p {
-	case PathHealthz:
+	ep, rest := endpointOf(r.URL.Path)
+	switch ep {
+	case endpointHealthz:
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, "ok\n")
 		return ""
-	case PathReadyz:
+	case endpointReadyz:
 		// No details here: this endpoint needs no token.
 		if s.Status().Ready {
 			w.WriteHeader(http.StatusOK)
@@ -184,22 +130,22 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) string {
 		writeError(w, http.StatusUnauthorized, CodeUnauthorized, err)
 		return ""
 	}
-	switch {
-	case p == PathStatus:
+	switch ep {
+	case endpointStatus:
 		switch {
 		case r.Method != http.MethodGet:
 			methodNotAllowed(w, http.MethodGet)
-		case claims.Access != AccessAdmin || claims.Prefix != "":
+		case !claims.allowsStatus():
 			forbidden(w)
 		default:
 			writeJSON(w, http.StatusOK, s.Status())
 		}
-	case strings.HasPrefix(p, PathObjects):
-		s.object(w, r, claims, strings.TrimPrefix(p, PathObjects))
-	case strings.HasPrefix(p, PathTree):
-		s.tree(w, r, claims, strings.TrimPrefix(p, PathTree))
-	case strings.HasPrefix(p, PathList) || p == strings.TrimSuffix(PathList, "/"):
-		s.list(w, r, claims, strings.TrimPrefix(strings.TrimPrefix(p, strings.TrimSuffix(PathList, "/")), "/"))
+	case endpointObject:
+		s.object(w, r, claims, rest)
+	case endpointTree:
+		s.tree(w, r, claims, rest)
+	case endpointList:
+		s.list(w, r, claims, rest)
 	default:
 		writeError(w, http.StatusNotFound, CodeNotFound, errors.New("no such endpoint"))
 	}
@@ -207,11 +153,11 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) string {
 }
 
 func (s *Server) authenticate(r *http.Request) (Claims, error) {
-	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || token == "" {
-		return Claims{}, errors.New("a bearer token is required")
+	token, err := bearerToken(r.Header.Get("Authorization"))
+	if err != nil {
+		return Claims{}, err
 	}
-	return VerifyWithReader(s.Key, s.ReaderKey, token, time.Now())
+	return VerifyWithReader(s.Key, s.ReaderKey, token, s.now())
 }
 
 func (s *Server) object(w http.ResponseWriter, r *http.Request, c Claims, key string) {
@@ -405,12 +351,8 @@ func (b *uploadBody) Read(p []byte) (int, error) {
 	n, err := b.req.Body.Read(p)
 	b.hash.Write(p[:n])
 	if err == io.EOF {
-		want := b.req.Trailer.Get(TrailerSHA256)
-		switch {
-		case want == "":
-			return n, errNoChecksum
-		case !strings.EqualFold(want, hex.EncodeToString(b.hash.Sum(nil))):
-			return n, errChecksum
+		if cerr := checkChecksum(b.req.Trailer.Get(TrailerSHA256), b.hash.Sum(nil)); cerr != nil {
+			return n, cerr
 		}
 	}
 	return n, err
@@ -423,8 +365,10 @@ type idleDeadline struct {
 	last    time.Time
 }
 
-func (d *idleDeadline) extend() {
-	now := time.Now()
+func (d *idleDeadline) extend() { d.extendAt(time.Now()) }
+
+// extendAt moves the deadline to timeout after now, at most once a second.
+func (d *idleDeadline) extendAt(now time.Time) {
 	if now.Sub(d.last) < time.Second {
 		return
 	}
@@ -459,23 +403,8 @@ func methodNotAllowed(w http.ResponseWriter, allow string) {
 
 // writeStoreError maps an error of the store to a response.
 func writeStoreError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, store.ErrInvalidKey):
-		writeError(w, http.StatusBadRequest, CodeInvalidKey, err)
-	case errors.Is(err, store.ErrNotFound):
-		writeError(w, http.StatusNotFound, CodeNotFound, err)
-	case errors.Is(err, store.ErrReadOnly):
-		writeError(w, http.StatusForbidden, CodeReadOnly, err)
-	case errors.Is(err, store.ErrUnauthorized):
-		writeError(w, http.StatusBadGateway, CodeDenied, err)
-	case errors.Is(err, store.ErrUnavailable):
-		writeError(w, http.StatusServiceUnavailable, CodeUnavailable, err)
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		// The client went away or stalled; nobody reads this response.
-		writeError(w, http.StatusRequestTimeout, CodeBadRequest, err)
-	default:
-		writeError(w, http.StatusInternalServerError, CodeInternal, err)
-	}
+	status, code := errorStatus(err)
+	writeError(w, status, code, err)
 }
 
 // statusRecorder remembers the status and size of a response for the log.
