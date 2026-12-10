@@ -24,16 +24,16 @@ default kubeconfig and its contexts stay as they are:
 
 ```bash
 mkdir kbo-tutorial && cd kbo-tutorial
-k3d cluster create kbo-gs --kubeconfig-update-default=false --kubeconfig-switch-context=false
-k3d kubeconfig get kbo-gs > kbo-gs.kubeconfig
-chmod 600 kbo-gs.kubeconfig
-export KUBECONFIG=$PWD/kbo-gs.kubeconfig
+k3d cluster create kbo-tutorial --kubeconfig-update-default=false --kubeconfig-switch-context=false
+k3d kubeconfig get kbo-tutorial > kbo-tutorial.kubeconfig
+chmod 600 kbo-tutorial.kubeconfig
+export KUBECONFIG=$PWD/kbo-tutorial.kubeconfig
 kubectl get nodes
 ```
 
 ```text
 NAME                  STATUS   ROLES           AGE   VERSION
-k3d-kbo-gs-server-0   Ready    control-plane   8s    v1.35.5+k3s1
+k3d-kbo-tutorial-server-0   Ready    control-plane   8s    v1.35.5+k3s1
 ```
 
 The file holds the cluster's administrator credentials, hence the
@@ -260,7 +260,7 @@ Trimmed:
 ```text
   Etcd:
     Datastore:       SQLite
-    Node:            k3d-kbo-gs-server-0
+    Node:            k3d-kbo-tutorial-server-0
     Phase:           Completed
   Manifests:
     Namespaces:         6
@@ -433,7 +433,7 @@ a k3d trick, not something to do with a real cluster:
 ```bash
 pv=$(kubectl -n kbo-system get pvc backups -o jsonpath='{.spec.volumeName}')
 dir=$(kubectl get pv "$pv" -o jsonpath='{.spec.local.path}')
-docker cp "k3d-kbo-gs-server-0:$dir" storage-copy
+docker cp "k3d-kbo-tutorial-server-0:$dir" storage-copy
 ./kbo storage list --dir storage-copy
 ./kbo storage verify first --dir storage-copy
 ```
@@ -469,7 +469,7 @@ from any machine: see [kbo storage](configuration.md#kbo-storage).
 ## 9. Clean up
 
 ```bash
-k3d cluster delete kbo-gs
+k3d cluster delete kbo-tutorial
 cd .. && rm -rf kbo-tutorial
 ```
 
