@@ -82,6 +82,7 @@ it on a disposable cluster.
 | [Releasing](releasing.md) | Development | Versioning, cutting and verifying a release, CI |
 | [Scale test results](dev/scale-test-results.md) | Development | Measurements of v0.5.0 under load |
 | [Test campaign of v0.5.0](dev/test-campaign-v0.5.md) | Development | Security review, recovery drill, scale and fault tests |
+| [Test refactor](dev/test-refactor.md) | Development | Plugin unit tests and the gateway's tests: cases, proof and speed |
 | [Project README](../README.md) | Project | Overview, highlights and quick start |
 | [CHANGELOG](../CHANGELOG.md) | Project | Release history |
 | [ROADMAP](../ROADMAP.md) | Project | What may come next |
