@@ -124,11 +124,14 @@ func runMCP(ctx context.Context, args []string, stderr io.Writer) error {
 	return httpServer.Shutdown(shutdown)
 }
 
-// requireToken lets a request through only with the bearer token.
+// requireToken lets a request through only with the bearer token. The
+// scheme is case-insensitive, as RFC 7235 makes every authentication
+// scheme; the token is compared in constant time.
 func requireToken(token string, next http.Handler) http.Handler {
-	want := []byte("Bearer " + token)
+	want := []byte(token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+		scheme, got, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare([]byte(got), want) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "a valid bearer token is required", http.StatusUnauthorized)
 			return

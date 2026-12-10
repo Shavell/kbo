@@ -113,6 +113,10 @@ Four breaks at first left every test passing, and none of them would have failed
 
 ### Bugs found (pinned, with a skipped test for the right behaviour)
 
+All three are fixed since, with their tests turned on (see the
+CHANGELOG); the MCP server had the same `Bearer` case bug and is fixed
+too.
+
 1. A client that stalls past IdleTimeout gets **500 internal**, carrying a TCP read error with addresses. `errorStatus` means stalled clients to get 408, but the deadline error is not `context.DeadlineExceeded`. Skipped test: `TestErrorStatusOfAStalledClient`.
 2. `Verify` accepts a correctly signed token whose claims `Sign` refuses (an unknown access), against the rule FuzzVerify states. It cannot be exploited without the key. Skipped test: `TestVerifyAcceptsOnlyClaimsSignAccepts`.
 3. The `Bearer` scheme is case-sensitive, but RFC 7235 makes auth schemes case-insensitive, so outside readers sending `bearer` are refused. Skipped test: `TestBearerTokenSchemeIsCaseInsensitive`.

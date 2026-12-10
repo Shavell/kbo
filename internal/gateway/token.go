@@ -68,13 +68,8 @@ func Sign(key []byte, c Claims) (string, error) {
 	if len(key) < KeySize {
 		return "", fmt.Errorf("signing key is shorter than %d bytes", KeySize)
 	}
-	if err := store.ValidatePrefix(c.Prefix); err != nil {
+	if err := c.check(); err != nil {
 		return "", err
-	}
-	switch c.Access {
-	case AccessRead, AccessWrite, AccessAdmin:
-	default:
-		return "", fmt.Errorf("unknown access %q", c.Access)
 	}
 	payload, err := json.Marshal(c)
 	if err != nil {
@@ -104,6 +99,10 @@ func Verify(key []byte, token string, now time.Time) (Claims, error) {
 	}
 	var c Claims
 	if err := json.Unmarshal(payload, &c); err != nil {
+		return Claims{}, ErrToken
+	}
+	// Only claims Sign issues count, even with a good signature.
+	if c.check() != nil {
 		return Claims{}, ErrToken
 	}
 	if now.Unix() >= c.Expires {
@@ -144,6 +143,19 @@ func (c Claims) AllowsWrite(key string) bool {
 // AllowsDelete reports whether the claims allow deleting key or the prefix key.
 func (c Claims) AllowsDelete(key string) bool {
 	return c.Access == AccessAdmin && c.covers(key)
+}
+
+// check reports whether the claims are ones Sign issues: a valid prefix
+// and a known access.
+func (c Claims) check() error {
+	if err := store.ValidatePrefix(c.Prefix); err != nil {
+		return err
+	}
+	switch c.Access {
+	case AccessRead, AccessWrite, AccessAdmin:
+		return nil
+	}
+	return fmt.Errorf("unknown access %q", c.Access)
 }
 
 // allowsStatus reports whether the claims allow reading the gateway's

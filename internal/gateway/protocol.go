@@ -30,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -137,10 +138,11 @@ func endpointOf(path string) (endpoint, string) {
 	return endpointUnknown, ""
 }
 
-// bearerToken returns the token of an Authorization header.
+// bearerToken returns the token of an Authorization header. The scheme is
+// case-insensitive, as RFC 7235 makes every authentication scheme.
 func bearerToken(header string) (string, error) {
-	token, ok := strings.CutPrefix(header, "Bearer ")
-	if !ok || token == "" {
+	scheme, token, ok := strings.Cut(header, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
 		return "", errors.New("a bearer token is required")
 	}
 	return token, nil
@@ -177,8 +179,10 @@ func errorStatus(err error) (int, string) {
 		return http.StatusBadGateway, CodeDenied
 	case errors.Is(err, store.ErrUnavailable):
 		return http.StatusServiceUnavailable, CodeUnavailable
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		// The client went away or stalled; nobody reads this answer.
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, os.ErrDeadlineExceeded):
+		// The client went away, or stalled past the request's or the
+		// connection's deadline (IdleTimeout); nobody reads this answer.
 		return http.StatusRequestTimeout, CodeBadRequest
 	}
 	return http.StatusInternalServerError, CodeInternal

@@ -280,23 +280,25 @@ func TestVerify(t *testing.T) {
 		{
 			// The key's holder signed claims that Sign refuses; only the
 			// holder of the key can make such a token.
-			name:  "signed claims with an unknown access (today: accepted)",
+			name:  "signed claims with an unknown access",
 			key:   testKey,
 			token: "eyJhIjoieCIsImUiOjE4MDAwMDM2MDB9.88ol2t2IEn3URtxzQdB39Klso4Vcg13Qwad9UkPGT3U",
 			now:   testNow,
-			want:  verified{Claims: Claims{Access: "x", Expires: testLater}},
+			want:  refused,
+		},
+		{
+			// {"a":"r","p":"../x","e":1800003600}, signed with the key.
+			name:  "signed claims with a prefix that is not a key",
+			key:   testKey,
+			token: "eyJhIjoiciIsInAiOiIuLi94IiwiZSI6MTgwMDAwMzYwMH0.Mp1Btnq2ctVZFE3OUj51_orUmclVwBIIST1fsewFVKE",
+			now:   testNow,
+			want:  refused,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wantEqual(t, "Verify", verifiedOf(Verify(tc.key, tc.token, tc.now)), tc.want)
 		})
 	}
-}
-
-func TestVerifyAcceptsOnlyClaimsSignAccepts(t *testing.T) {
-	t.Skip("bug: Verify accepts signed claims that Sign refuses (an unknown access); FuzzVerify states the rule")
-	token := "eyJhIjoieCIsImUiOjE4MDAwMDM2MDB9.88ol2t2IEn3URtxzQdB39Klso4Vcg13Qwad9UkPGT3U"
-	wantEqual(t, "Verify", verifiedOf(Verify(testKey, token, testNow)), refused)
 }
 
 func TestVerifyWithReader(t *testing.T) {

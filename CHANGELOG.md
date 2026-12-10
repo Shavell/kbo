@@ -15,6 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   migration and disaster recovery, troubleshooting by message, a FAQ
   and a reference of every `kbo` command.
 
+### Fixed
+
+- The storage gateway and the MCP server accept the `Bearer` scheme in
+  any case (`bearer`, `BEARER`), as RFC 7235 requires; clients that sent
+  it in lower case were refused with 401.
+- The gateway answers an upload that stalls longer than its idle timeout
+  with 408, as a stalled client, instead of 500.
+- The gateway refuses a token whose claims its own signing refuses (an
+  unknown access or a prefix that is not a key), even with a good
+  signature. Only the holder of the signing key could make one.
+
 ## [0.6.0] - 2026-12-09
 
 ### Added

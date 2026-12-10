@@ -828,7 +828,7 @@ func TestStorageErrors(t *testing.T) {
 func TestIdleTimeout(t *testing.T) {
 	gw := startGateway(t, func(s *Server) { s.IdleTimeout = 20 * time.Millisecond })
 
-	t.Run("500: an upload that stalls longer than IdleTimeout (today: an internal error)", func(t *testing.T) {
+	t.Run("408: an upload that stalls longer than IdleTimeout", func(t *testing.T) {
 		body := newHeldReader("the b")
 		defer body.release()
 
@@ -838,7 +838,7 @@ func TestIdleTimeout(t *testing.T) {
 		})
 
 		got.Body = port.ReplaceAllString(got.Body, "127.0.0.1:PORT")
-		wantEqual(t, "answer", got, errorAnswer(http.StatusInternalServerError, CodeInternal,
+		wantEqual(t, "answer", got, errorAnswer(http.StatusRequestTimeout, CodeBadRequest,
 			"read tcp 127.0.0.1:PORT->127.0.0.1:PORT: i/o timeout"))
 		body.release()
 		gw.finished(t)

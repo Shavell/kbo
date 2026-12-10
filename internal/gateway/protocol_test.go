@@ -73,19 +73,15 @@ func TestBearerToken(t *testing.T) {
 		{"the scheme without a space", "Bearer", tokenOf{Err: "a bearer token is required"}},
 		{"another scheme", "Basic YWRtaW46YWRtaW4=", tokenOf{Err: "a bearer token is required"}},
 		{"a token without a scheme", "abc.def", tokenOf{Err: "a bearer token is required"}},
-		{"the scheme in lower case (today: refused)", "bearer abc.def", tokenOf{Err: "a bearer token is required"}},
+		{"the scheme in lower case", "bearer abc.def", tokenOf{Token: "abc.def"}},
+		{"the scheme in capitals", "BEARER abc.def", tokenOf{Token: "abc.def"}},
+		{"a scheme that begins like it", "Bearerx abc.def", tokenOf{Err: "a bearer token is required"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			token, err := bearerToken(tc.header)
 			wantEqual(t, "bearerToken", tokenOf{Token: token, Err: errorText(err)}, tc.want)
 		})
 	}
-}
-
-func TestBearerTokenSchemeIsCaseInsensitive(t *testing.T) {
-	t.Skip("bug: RFC 7235 makes the authentication scheme case-insensitive, the gateway refuses \"bearer\"")
-	token, err := bearerToken("bearer abc.def")
-	wantEqual(t, "bearerToken", tokenOf{Token: token, Err: errorText(err)}, tokenOf{Token: "abc.def"})
 }
 
 func TestCheckChecksum(t *testing.T) {
@@ -129,7 +125,7 @@ func TestErrorStatus(t *testing.T) {
 		{"a storage that is down", fmt.Errorf("%w: connection refused", store.ErrUnavailable), answered{http.StatusServiceUnavailable, CodeUnavailable}},
 		{"a client that went away", fmt.Errorf("read body: %w", context.Canceled), answered{http.StatusRequestTimeout, CodeBadRequest}},
 		{"a client that stalled", fmt.Errorf("read body: %w", context.DeadlineExceeded), answered{http.StatusRequestTimeout, CodeBadRequest}},
-		{"a read past the connection's deadline (today: an internal error)", stalledRead, answered{http.StatusInternalServerError, CodeInternal}},
+		{"a client that stalled past the connection's deadline", stalledRead, answered{http.StatusRequestTimeout, CodeBadRequest}},
 		{"any other error", errors.New("disk full"), answered{http.StatusInternalServerError, CodeInternal}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -142,12 +138,6 @@ func TestErrorStatus(t *testing.T) {
 // stalledRead is the error of reading an upload whose client stalled
 // longer than IdleTimeout.
 var stalledRead = &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
-
-func TestErrorStatusOfAStalledClient(t *testing.T) {
-	t.Skip("bug: a client that stalls longer than IdleTimeout is answered as an internal error (500), not as a stalled client (408)")
-	status, code := errorStatus(stalledRead)
-	wantEqual(t, "errorStatus", []any{status, code}, []any{http.StatusRequestTimeout, CodeBadRequest})
-}
 
 // failure is an error, compared whole: its message and the errors of the
 // store or of this package it is.
