@@ -311,6 +311,13 @@ func TestHeadObject(t *testing.T) {
 		wantEqual(t, "answer", got, answer{Status: http.StatusNotFound, Header: map[string]string{"Content-Type": "application/json"}})
 	})
 
+	t.Run("400: an invalid key", func(t *testing.T) {
+		got := gw.send(t, request{method: http.MethodHead, path: "/v1/objects/head-400//x", authorization: "Bearer " + adminToken})
+
+		wantEqual(t, "answer", got, answer{Status: http.StatusBadRequest, Header: map[string]string{"Content-Type": "application/json"}})
+		wantEqual(t, "the storage was asked", gw.storage.asked("head-400//x"), []string(nil))
+	})
+
 	t.Run("401: no token", func(t *testing.T) {
 		gw.put(t, "head-401/x", "the body")
 
@@ -353,6 +360,13 @@ func TestDeleteObject(t *testing.T) {
 
 		wantEqual(t, "answer", got, answer{Status: http.StatusNoContent})
 		wantEqual(t, "read back", gw.get(t, "delete-204/x"), notFound("delete-204/x"))
+	})
+
+	t.Run("400: an invalid key", func(t *testing.T) {
+		got := gw.send(t, request{method: http.MethodDelete, path: "/v1/objects/delete-400/..", authorization: "Bearer " + adminToken})
+
+		wantEqual(t, "answer", got, errorAnswer(http.StatusBadRequest, CodeInvalidKey, `invalid object key: "delete-400/..": path segment ".."`))
+		wantEqual(t, "the storage was asked", gw.storage.asked("delete-400/.."), []string(nil))
 	})
 
 	t.Run("401: no token", func(t *testing.T) {
@@ -706,10 +720,11 @@ func TestUploadLimit(t *testing.T) {
 
 // heldReader delivers its data and then holds the stream until released.
 type heldReader struct {
-	data     []byte
-	read     chan struct{}
-	released chan struct{}
-	once     sync.Once
+	data        []byte
+	read        chan struct{}
+	released    chan struct{}
+	once        sync.Once
+	releaseOnce sync.Once
 }
 
 func newHeldReader(data string) *heldReader {
@@ -738,7 +753,7 @@ func (r *heldReader) waitUntilRead(t *testing.T) {
 	}
 }
 
-func (r *heldReader) release() { close(r.released) }
+func (r *heldReader) release() { r.releaseOnce.Do(func() { close(r.released) }) }
 
 // A gateway whose storage is down.
 func TestStorageDown(t *testing.T) {
@@ -785,6 +800,54 @@ func TestStorageDown(t *testing.T) {
 		wantEqual(t, "answer", got, down)
 	})
 }
+
+// A gateway whose storage fails otherwise than by being down.
+func TestStorageErrors(t *testing.T) {
+	gw := startGateway(t, nil)
+
+	t.Run("502: GET while the storage refuses the credentials", func(t *testing.T) {
+		gw.storage.fail(&wrapped{msg: "403 AccessDenied", err: store.ErrUnauthorized})
+		t.Cleanup(func() { gw.storage.fail(nil) })
+
+		got := gw.send(t, request{method: http.MethodGet, path: "/v1/objects/denied/x", authorization: "Bearer " + adminToken})
+
+		wantEqual(t, "answer", got, errorAnswer(http.StatusBadGateway, CodeDenied, "403 AccessDenied"))
+	})
+
+	t.Run("500: GET while the storage fails for another reason", func(t *testing.T) {
+		gw.storage.fail(errors.New("disk full"))
+		t.Cleanup(func() { gw.storage.fail(nil) })
+
+		got := gw.send(t, request{method: http.MethodGet, path: "/v1/objects/failing/x", authorization: "Bearer " + adminToken})
+
+		wantEqual(t, "answer", got, errorAnswer(http.StatusInternalServerError, CodeInternal, "disk full"))
+	})
+}
+
+// A gateway that aborts an upload after 20 ms without progress.
+func TestIdleTimeout(t *testing.T) {
+	gw := startGateway(t, func(s *Server) { s.IdleTimeout = 20 * time.Millisecond })
+
+	t.Run("500: an upload that stalls longer than IdleTimeout (today: an internal error)", func(t *testing.T) {
+		body := newHeldReader("the b")
+		defer body.release()
+
+		got := gw.send(t, request{
+			method: http.MethodPut, path: "/v1/objects/idle/x", authorization: "Bearer " + adminToken,
+			body: body, sha256: theBodySHA256,
+		})
+
+		got.Body = port.ReplaceAllString(got.Body, "127.0.0.1:PORT")
+		wantEqual(t, "answer", got, errorAnswer(http.StatusInternalServerError, CodeInternal,
+			"read tcp 127.0.0.1:PORT->127.0.0.1:PORT: i/o timeout"))
+		body.release()
+		gw.finished(t)
+		wantEqual(t, "read back", gw.get(t, "idle/x"), notFound("idle/x"))
+	})
+}
+
+// port is the shape of an address on the loopback interface.
+var port = regexp.MustCompile(`127\.0\.0\.1:\d+`)
 
 // wrapped is an error with a message of its own that is err.
 type wrapped struct {

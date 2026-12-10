@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -127,6 +129,7 @@ func TestErrorStatus(t *testing.T) {
 		{"a storage that is down", fmt.Errorf("%w: connection refused", store.ErrUnavailable), answered{http.StatusServiceUnavailable, CodeUnavailable}},
 		{"a client that went away", fmt.Errorf("read body: %w", context.Canceled), answered{http.StatusRequestTimeout, CodeBadRequest}},
 		{"a client that stalled", fmt.Errorf("read body: %w", context.DeadlineExceeded), answered{http.StatusRequestTimeout, CodeBadRequest}},
+		{"a read past the connection's deadline (today: an internal error)", stalledRead, answered{http.StatusInternalServerError, CodeInternal}},
 		{"any other error", errors.New("disk full"), answered{http.StatusInternalServerError, CodeInternal}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -134,6 +137,16 @@ func TestErrorStatus(t *testing.T) {
 			wantEqual(t, "errorStatus", answered{status, code}, tc.want)
 		})
 	}
+}
+
+// stalledRead is the error of reading an upload whose client stalled
+// longer than IdleTimeout.
+var stalledRead = &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+
+func TestErrorStatusOfAStalledClient(t *testing.T) {
+	t.Skip("bug: a client that stalls longer than IdleTimeout is answered as an internal error (500), not as a stalled client (408)")
+	status, code := errorStatus(stalledRead)
+	wantEqual(t, "errorStatus", []any{status, code}, []any{http.StatusRequestTimeout, CodeBadRequest})
 }
 
 // failure is an error, compared whole: its message and the errors of the
