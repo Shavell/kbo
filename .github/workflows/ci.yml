@@ -147,6 +147,7 @@ jobs:
           cache-dependency-path: kubebench-plugin/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: npm run build
+      - run: npm test
       - name: Translations have the same keys
         working-directory: kubebench-plugin/src/locales
         run: |

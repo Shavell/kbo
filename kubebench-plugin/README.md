@@ -34,6 +34,7 @@ Requirements: Node.js 24 and npm.
 cd kubebench-plugin
 npm ci
 npm run build          # dist/index.js and dist/plugin.json
+npm test               # the unit tests of the forms, the status texts and the formats
 ```
 
 Every release of kbo also attaches the built plugin as

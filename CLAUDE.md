@@ -47,7 +47,7 @@ Rules that matter here:
   make lint chart-lint`; controller, agent or chart changes also with
   `make e2e` (throwaway k3d clusters prefixed `kbo-e2e`, needs Docker,
   k3d, kubectl, Helm and the host's `nfsd` module). Plugin changes:
-  `cd kubebench-plugin && npm ci && npm run build`.
+  `cd kubebench-plugin && npm ci && npm run build && npm test`.
 - User-visible changes get a line under `## [Unreleased]` in
   `CHANGELOG.md` (Keep a Changelog).
 - Commits: Conventional Commits with a `Signed-off-by` line
