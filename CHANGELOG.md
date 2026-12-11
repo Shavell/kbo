@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-11
+
 ### Added
 
 - kubeadm is tested: `make e2e-kubeadm` (`test/e2e/kubeadm.sh`) runs on
@@ -523,7 +525,8 @@ First public release.
   that parses data from a storage or the network, and an end-to-end test
   on k3d with an S3-compatible server and a kernel NFS server (`make e2e`).
 
-[Unreleased]: https://github.com/Shavell/kbo/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/Shavell/kbo/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/Shavell/kbo/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Shavell/kbo/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Shavell/kbo/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Shavell/kbo/compare/v0.4.0...v0.5.0
