@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Shavell/kbo/internal/layout"
 )
 
 // restorer extracts an archive into a volume.
@@ -21,6 +23,9 @@ type restorer struct {
 	warn      *warnings
 	top       *dir
 	overwrite bool
+	// sel selects the entries of a restore of some paths; nil restores
+	// every entry.
+	sel *selection
 	// xattrs says whether extended attributes can be set.
 	xattrs bool
 
@@ -37,6 +42,26 @@ type restorer struct {
 
 	entries int64
 	bytes   int64
+	// skipped counts the selected entries left as they were because the
+	// target has them and overwrite is not set.
+	skipped int64
+}
+
+// keepsExisting reports whether an entry the target has stays as it is:
+// in a restore of some paths without overwrite. A restore of the whole
+// volume without overwrite starts from an empty target.
+func (r *restorer) keepsExisting() bool { return r.sel != nil && !r.overwrite }
+
+// exists reports whether parent has an entry called name.
+func exists(parent *dir, name string) (fs.FileInfo, bool, error) {
+	info, err := parent.root.Lstat(name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, reason(err)
+	}
+	return info, true, nil
 }
 
 func (r *restorer) close() {
@@ -54,6 +79,19 @@ func (r *restorer) extract(hdr *tar.Header, content io.Reader) error {
 	if err != nil {
 		return err
 	}
+	if r.sel != nil {
+		p := layout.RootPath
+		if len(elems) > 0 {
+			p = strings.Join(elems, "/")
+		}
+		switch r.sel.classify(p, hdr.Typeflag == tar.TypeDir) {
+		case skipEntry:
+			return nil // the reader skips its contents
+		case aboveEntry:
+			return r.above(elems, hdr)
+		}
+		r.sel.mark(p)
+	}
 	switch hdr.Typeflag {
 	case tar.TypeDir:
 		return r.directory(elems, hdr)
@@ -65,8 +103,31 @@ func (r *restorer) extract(hdr *tar.Header, content io.Reader) error {
 	}
 }
 
+// above handles a directory on the way to a selected entry: the target
+// keeps a directory it has as it is, and gets one it lacks as the entry
+// describes it. Something else in the way gives way only to overwrite.
+func (r *restorer) above(elems []string, hdr *tar.Header) error {
+	if len(elems) == 0 {
+		return nil // the target itself
+	}
+	parent, err := r.dest.enter(elems[:len(elems)-1], true)
+	if err != nil {
+		return err
+	}
+	info, found, err := exists(parent, elems[len(elems)-1])
+	if err != nil {
+		return err
+	}
+	if found && info.IsDir() {
+		return nil
+	}
+	return r.directory(elems, hdr)
+}
+
 // directory restores a directory entry: the directory is made unless it
-// exists, and gets the owner, mode and attributes of the entry.
+// exists, and gets the owner, mode and attributes of the entry. In a
+// restore of some paths without overwrite a directory the target has is
+// left as it is.
 func (r *restorer) directory(elems []string, hdr *tar.Header) error {
 	parent, name := r.top, "."
 	if len(elems) > 0 {
@@ -75,9 +136,22 @@ func (r *restorer) directory(elems []string, hdr *tar.Header) error {
 			return err
 		}
 		name = elems[len(elems)-1]
+		if r.keepsExisting() {
+			info, found, err := exists(parent, name)
+			if err != nil {
+				return err
+			}
+			if found && info.IsDir() {
+				r.skipped++
+				return nil
+			}
+		}
 		if err := r.makeDir(parent, name); err != nil {
 			return err
 		}
+	} else if r.keepsExisting() {
+		r.skipped++ // the target directory, which exists
+		return nil
 	}
 	rel := strings.Join(elems, "/")
 	mode := uint32(hdr.Mode) & 0o7777
@@ -135,6 +209,25 @@ func (r *restorer) file(elems []string, hdr *tar.Header, content io.Reader) erro
 		return err
 	}
 	name := elems[len(elems)-1]
+	if r.keepsExisting() {
+		if _, found, err := exists(parent, name); err != nil || found {
+			if found {
+				r.skipped++
+			}
+			return err
+		}
+	}
+	if hdr.Typeflag == tar.TypeLink && r.sel != nil {
+		// The first name of a selected hard link is selected with it
+		// when the copy has a file index (selection.prepare). An older
+		// copy cannot tell in advance; linking to whatever the target
+		// has under that name could give the link other contents.
+		if target, err := splitName(hdr.Linkname); err == nil && len(target) > 0 &&
+			r.sel.classify(strings.Join(target, "/"), false) != restoreEntry {
+			r.warn.add(strings.Join(elems, "/"), "is a hard link to %q, which the restore does not select; select that path too", hdr.Linkname)
+			return nil
+		}
+	}
 	if err := r.clearDir(parent, name); err != nil {
 		return err
 	}

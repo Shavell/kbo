@@ -46,6 +46,10 @@ type Result struct {
 	Bytes int64 `json:"bytes,omitempty"`
 	// Files is the number of entries archived or restored.
 	Files int64 `json:"files,omitempty"`
+	// SkippedFiles is the number of selected entries of a restore of some
+	// paths that were left as they were: they exist and may not be
+	// overwritten.
+	SkippedFiles int64 `json:"skippedFiles,omitempty"`
 
 	// Incremental volume copy: the backup of the parent copy, the depth in
 	// the chain (1 for the first incremental copy) and the size of the file

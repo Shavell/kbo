@@ -120,7 +120,10 @@ func (r *RestoreReconciler) run(ctx context.Context, restore *kbov1.Restore) (ct
 			status.Conditions = runConditions(restore.Generation, metav1.NewTime(now), false, false, false, "")
 			return ctrl.Result{RequeueAfter: notReadyRequeue}, nil
 		}
-		r.start(restore, backup)
+		if refuse := r.start(restore, backup); refuse != "" {
+			r.fail(restore, refuse)
+			return ctrl.Result{}, nil
+		}
 	}
 	if backup == nil {
 		// The Backup or its storage went away during the run.
@@ -185,8 +188,9 @@ func (r *RestoreReconciler) source(ctx context.Context, restore *kbov1.Restore) 
 	return &b, "", "", nil
 }
 
-// start records the plan of the run in the status.
-func (r *RestoreReconciler) start(restore *kbov1.Restore, backup *kbov1.Backup) {
+// start records the plan of the run in the status, or returns why the
+// run cannot start.
+func (r *RestoreReconciler) start(restore *kbov1.Restore, backup *kbov1.Backup) string {
 	now := metav1.NewTime(r.Config.now())
 	status := &restore.Status
 	*status = kbov1.RestoreStatus{
@@ -202,46 +206,96 @@ func (r *RestoreReconciler) start(restore *kbov1.Restore, backup *kbov1.Backup) 
 		}
 	}
 	if restore.Spec.VolumesEnabled() {
-		status.Volumes = &kbov1.VolumesRestoreStatus{Phase: kbov1.ComponentPending, Items: r.planVolumes(restore, backup)}
+		items, refuse := r.planVolumes(restore, backup)
+		if refuse != "" {
+			return refuse
+		}
+		status.Volumes = &kbov1.VolumesRestoreStatus{Phase: kbov1.ComponentPending, Items: items}
 		countRestoredVolumes(status.Volumes)
 	}
+	return ""
 }
 
-// selectsNamespace reports whether a Restore restores a namespace of the
-// backup: it passes the filter, and a system namespace or the operator's
-// own is restored only when the Restore names it.
+// selectsNamespace reports whether a Restore restores the volumes of a
+// namespace of the backup: it passes the filter, and a system namespace or
+// the operator's own is restored only when the Restore names it.
 func (r *RestoreReconciler) selectsNamespace(restore *kbov1.Restore, namespace string) bool {
 	if !filter.Namespaces(restore.Spec.NamespaceFilter)(namespace) {
 		return false
 	}
 	if slices.Contains(systemNamespaces, namespace) || namespace == r.Config.Namespace {
-		return filter.NamesNamespace(restore.Spec.NamespaceFilter, namespace)
+		return restore.Spec.NamesVolumesOf(namespace)
 	}
 	return true
 }
 
-// planVolumes lists the volumes to restore: the volumes the backup copied,
-// in the selected namespaces, under their names in this cluster.
-func (r *RestoreReconciler) planVolumes(restore *kbov1.Restore, backup *kbov1.Backup) []kbov1.VolumeRestoreStatus {
-	if backup.Status.Volumes == nil {
-		return nil
+// targetNamespace returns the namespace of the cluster a namespace of the
+// backup is restored into.
+func targetNamespace(restore *kbov1.Restore, namespace string) string {
+	return firstNonEmpty(restore.Spec.NamespaceMapping[namespace], namespace)
+}
+
+// planVolumes lists the volumes to restore, under their names in this
+// cluster: the items of spec.volumes.items, each restored or explained;
+// without items, the volumes the backup copied in the selected namespaces,
+// only those of the claims includedObjects names when it names objects. A
+// plan in which two items restore into one claim (two namespaces mapped
+// onto one) is refused.
+func (r *RestoreReconciler) planVolumes(restore *kbov1.Restore, backup *kbov1.Backup) ([]kbov1.VolumeRestoreStatus, string) {
+	var copied []kbov1.VolumeBackupStatus
+	if backup.Status.Volumes != nil {
+		copied = backup.Status.Volumes.Items
 	}
+	completed := func(namespace, claim string) bool {
+		return slices.ContainsFunc(copied, func(v kbov1.VolumeBackupStatus) bool {
+			return v.Namespace == namespace && v.Name == claim && v.Phase == kbov1.ComponentCompleted
+		})
+	}
+	newItem := func(namespace, claim, target string) kbov1.VolumeRestoreStatus {
+		item := kbov1.VolumeRestoreStatus{Namespace: targetNamespace(restore, namespace), Name: target, Phase: kbov1.ComponentPending}
+		if item.Namespace != namespace {
+			item.SourceNamespace = namespace
+		}
+		if target != claim {
+			item.SourceClaim = claim
+		}
+		return item
+	}
+
 	var items []kbov1.VolumeRestoreStatus
-	seen := map[string]bool{}
-	for _, v := range backup.Status.Volumes.Items {
-		if v.Phase != kbov1.ComponentCompleted || !r.selectsNamespace(restore, v.Namespace) {
-			continue
+	seen := map[string]string{}
+	if spec := restore.Spec.Volumes.Items; len(spec) > 0 {
+		for _, it := range spec {
+			item := newItem(it.Namespace, it.Claim, it.TargetClaimOrDefault())
+			source := it.Namespace + "/" + it.Claim
+			switch {
+			case !r.selectsNamespace(restore, it.Namespace):
+				item.Phase, item.Message = kbov1.ComponentSkipped, fmt.Sprintf("the namespace filter leaves out namespace %s", it.Namespace)
+			case !completed(it.Namespace, it.Claim):
+				item.Phase, item.Message = kbov1.ComponentFailed, fmt.Sprintf("the backup holds no completed copy of claim %s", source)
+			}
+			key := item.Namespace + "/" + item.Name
+			if other, dup := seen[key]; dup {
+				return nil, fmt.Sprintf("volumes.items restore %s and %s into the same claim %s", other, source, key)
+			}
+			seen[key] = source
+			items = append(items, item)
 		}
-		item := kbov1.VolumeRestoreStatus{Namespace: v.Namespace, Name: v.Name, Phase: kbov1.ComponentPending}
-		if target := restore.Spec.NamespaceMapping[v.Namespace]; target != "" && target != v.Namespace {
-			item.Namespace, item.SourceNamespace = target, v.Namespace
+	} else {
+		named := len(restore.Spec.Manifests.IncludedObjects) > 0
+		for _, v := range copied {
+			if v.Phase != kbov1.ComponentCompleted || !r.selectsNamespace(restore, v.Namespace) ||
+				(named && !restore.Spec.Manifests.NamesClaim(v.Namespace, v.Name)) {
+				continue
+			}
+			item := newItem(v.Namespace, v.Name, v.Name)
+			key := item.Namespace + "/" + item.Name
+			if _, dup := seen[key]; dup {
+				continue // two namespaces mapped onto one: the first claim of a name wins
+			}
+			seen[key] = v.Namespace
+			items = append(items, item)
 		}
-		key := item.Namespace + "/" + item.Name
-		if seen[key] {
-			continue // two namespaces mapped onto one: the first claim of a name wins
-		}
-		seen[key] = true
-		items = append(items, item)
 	}
 	slices.SortFunc(items, func(a, b kbov1.VolumeRestoreStatus) int {
 		if c := strings.Compare(a.Namespace, b.Namespace); c != 0 {
@@ -249,7 +303,20 @@ func (r *RestoreReconciler) planVolumes(restore *kbov1.Restore, backup *kbov1.Ba
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
-	return items
+	return items, ""
+}
+
+// volumeItemOf returns the entry of spec.volumes.items a planned volume
+// comes from; nil for a volume planned without items.
+func volumeItemOf(restore *kbov1.Restore, item *kbov1.VolumeRestoreStatus) *kbov1.VolumeRestoreItem {
+	namespace, claim := firstNonEmpty(item.SourceNamespace, item.Namespace), firstNonEmpty(item.SourceClaim, item.Name)
+	for i := range restore.Spec.Volumes.Items {
+		it := &restore.Spec.Volumes.Items[i]
+		if it.Namespace == namespace && it.Claim == claim && it.TargetClaimOrDefault() == item.Name {
+			return it
+		}
+	}
+	return nil
 }
 
 func countRestoredVolumes(v *kbov1.VolumesRestoreStatus) {
@@ -425,7 +492,7 @@ func (r *RestoreReconciler) stepVolumes(ctx context.Context, restore *kbov1.Rest
 			res := outcome.Result
 			item.Phase, item.Message = kbov1.ComponentCompleted, ""
 			item.Node = firstNonEmpty(res.Node, outcome.Node, item.Node)
-			item.Files, item.Bytes, item.Warnings = res.Files, res.Bytes, res.Warnings
+			item.Files, item.Bytes, item.SkippedFiles, item.Warnings = res.Files, res.Bytes, res.SkippedFiles, res.Warnings
 		}
 	}
 	for i := range volumes.Items {
@@ -485,9 +552,9 @@ func (r *RestoreReconciler) startVolume(ctx context.Context, restore *kbov1.Rest
 	if err != nil {
 		return err
 	}
-	sourceNamespace := firstNonEmpty(item.SourceNamespace, item.Namespace)
-	prefix := layout.VolumePrefix(backup.Name, sourceNamespace, item.Name)
-	source, err := r.volumeSource(ctx, backup, prefix, sourceNamespace, item.Name)
+	sourceNamespace, sourceClaim := firstNonEmpty(item.SourceNamespace, item.Namespace), firstNonEmpty(item.SourceClaim, item.Name)
+	prefix := layout.VolumePrefix(backup.Name, sourceNamespace, sourceClaim)
+	source, err := r.volumeSource(ctx, backup, prefix, sourceNamespace, sourceClaim)
 	if err != nil {
 		return err
 	}
@@ -512,8 +579,20 @@ func (r *RestoreReconciler) startVolume(ctx context.Context, restore *kbov1.Rest
 		corev1.EnvVar{Name: EnvOverwrite, Value: fmt.Sprint(restore.Spec.Volumes.Overwrite)},
 		corev1.EnvVar{Name: EnvBackup, Value: backup.Name},
 	)
+	if spec := volumeItemOf(restore, item); spec != nil {
+		if len(spec.Paths) > 0 {
+			paths, err := json.Marshal(spec.Paths)
+			if err != nil {
+				return err
+			}
+			env = append(env, corev1.EnvVar{Name: EnvPaths, Value: string(paths)})
+		}
+		if spec.TargetPath != "" {
+			env = append(env, corev1.EnvVar{Name: EnvTargetPath, Value: string(spec.TargetPath)})
+		}
+	}
 	if len(source.parents) > 0 {
-		chain, err := chainEnv(access, expires, subject, source.parents, sourceNamespace, item.Name)
+		chain, err := chainEnv(access, expires, subject, source.parents, sourceNamespace, sourceClaim)
 		if err != nil {
 			return err
 		}

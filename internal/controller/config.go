@@ -66,6 +66,10 @@ const (
 	// full copy first, as JSON (ChainLink), and the backup restored from.
 	EnvChain        = "KBO_CHAIN"
 	EnvDistribution = "KBO_DISTRIBUTION"
+	// The restore of some paths of a volume: the paths as a JSON list, and
+	// the directory of the target claim they go into.
+	EnvPaths      = "KBO_PATHS"
+	EnvTargetPath = "KBO_TARGET_PATH"
 
 	EnvDatastore     = "KBO_DATASTORE"
 	EnvEtcdEndpoints = "KBO_ETCD_ENDPOINTS"

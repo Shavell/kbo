@@ -1,6 +1,8 @@
 package v1alpha1
 
 import (
+	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -521,6 +523,49 @@ func (s *ManifestsRestoreSpec) ExistingResourcePolicyOrDefault() ExistingResourc
 		return ExistingResourceSkip
 	}
 	return s.ExistingResourcePolicy
+}
+
+// NamesObjectsOf reports whether the spec names the objects of a namespace
+// of the backup itself: the namespace in includedNamespaces, or an object
+// of it (or its Namespace object) in manifests.includedObjects. The system
+// namespaces and the operator's are restored only when named.
+func (s *RestoreSpec) NamesObjectsOf(namespace string) bool {
+	if slices.Contains(s.IncludedNamespaces, namespace) {
+		return true
+	}
+	for _, o := range s.Manifests.IncludedObjects {
+		if o.Namespace == namespace || (o.Namespace == "" && strings.EqualFold(o.Kind, "Namespace") && o.Name == namespace) {
+			return true
+		}
+	}
+	return false
+}
+
+// NamesVolumesOf reports whether the spec names the volumes of a namespace
+// of the backup itself: the namespace in includedNamespaces, a claim of it
+// in volumes.items or, without items, in manifests.includedObjects.
+func (s *RestoreSpec) NamesVolumesOf(namespace string) bool {
+	if slices.Contains(s.IncludedNamespaces, namespace) {
+		return true
+	}
+	if len(s.Volumes.Items) > 0 {
+		return slices.ContainsFunc(s.Volumes.Items, func(v VolumeRestoreItem) bool { return v.Namespace == namespace })
+	}
+	return slices.ContainsFunc(s.Manifests.IncludedObjects, func(o ObjectReference) bool {
+		return o.Namespace == namespace && s.Manifests.NamesClaim(namespace, o.Name)
+	})
+}
+
+// NamesClaim reports whether manifests.includedObjects names the
+// PersistentVolumeClaim namespace/name of the backup.
+func (s *ManifestsRestoreSpec) NamesClaim(namespace, name string) bool {
+	for _, o := range s.IncludedObjects {
+		if o.Namespace == namespace && o.Name == name && strings.EqualFold(o.Kind, "PersistentVolumeClaim") &&
+			(o.Group == "" || o.Group == CoreGroup) {
+			return true
+		}
+	}
+	return false
 }
 
 // ParallelismOrDefault returns the number of volumes restored at once.
