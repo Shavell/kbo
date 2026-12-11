@@ -371,12 +371,16 @@ func (r *RestoreReconciler) startManifests(ctx context.Context, restore *kbov1.R
 			corev1.EnvVar{Name: EnvBackup, Value: backup.Name},
 			corev1.EnvVar{Name: EnvNamespace, Value: cfg.Namespace},
 		),
-		Volumes:        []corev1.Volume{tmp},
-		Mounts:         []corev1.VolumeMount{tmpMount},
-		Pod:            restrictedPod(),
-		Container:      restrictedContainer(),
-		ServiceAccount: cfg.RestoreServiceAccount,
-		Deadline:       expires.Add(-tokenMargin).Sub(cfg.now()),
+		Volumes:           []corev1.Volume{tmp},
+		Mounts:            []corev1.VolumeMount{tmpMount},
+		Pod:               restrictedPod(),
+		Container:         restrictedContainer(),
+		ServiceAccount:    cfg.RestoreServiceAccount,
+		Resources:         restore.Spec.Manifests.Resources,
+		PriorityClassName: restore.Spec.PriorityClassName,
+		// The object restore runs on its own (docs/design.md §5.5).
+		Bandwidth: bandwidthShare(restore.Spec.Bandwidth, 1),
+		Deadline:  expires.Add(-tokenMargin).Sub(cfg.now()),
 	})
 	if err != nil {
 		return err
@@ -530,11 +534,13 @@ func (r *RestoreReconciler) startVolume(ctx context.Context, restore *kbov1.Rest
 		Volumes: []corev1.Volume{tmp, {Name: "data", VolumeSource: corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: item.Name},
 		}}},
-		Mounts:    []corev1.VolumeMount{tmpMount, {Name: "data", MountPath: VolumeMountPath}},
-		Pod:       identity.Pod,
-		Container: identity.Container,
-		Resources: restore.Spec.Volumes.Resources,
-		Deadline:  expires.Add(-tokenMargin).Sub(cfg.now()),
+		Mounts:            []corev1.VolumeMount{tmpMount, {Name: "data", MountPath: VolumeMountPath}},
+		Pod:               identity.Pod,
+		Container:         identity.Container,
+		Resources:         restore.Spec.Volumes.Resources,
+		PriorityClassName: restore.Spec.PriorityClassName,
+		Bandwidth:         bandwidthShare(restore.Spec.Bandwidth, restoreVolumeAgents(restore)),
+		Deadline:          expires.Add(-tokenMargin).Sub(cfg.now()),
 	})
 	if err != nil {
 		return err

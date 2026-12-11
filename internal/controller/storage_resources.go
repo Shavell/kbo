@@ -152,6 +152,9 @@ func (c *Config) gatewayDeployment(storage *kbov1.BackupStorage, configHash stri
 		{Name: EnvStorePrefix, Value: spec.Prefix},
 		{Name: EnvReadOnly, Value: strconv.FormatBool(spec.ReadOnly)},
 	}
+	if bandwidth := kbov1.BytesPerSecond(spec.Gateway.Bandwidth); bandwidth > 0 {
+		env = append(env, corev1.EnvVar{Name: EnvBandwidth, Value: strconv.FormatInt(bandwidth, 10)})
+	}
 	volumes := []corev1.Volume{{
 		Name: gatewaySecretMount,
 		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{

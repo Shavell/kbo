@@ -393,13 +393,16 @@ func (r *BackupReconciler) startVolumeJob(ctx context.Context, backup *kbov1.Bac
 		Volumes: []corev1.Volume{tmp, {Name: "data", VolumeSource: corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: mounted, ReadOnly: true},
 		}}},
-		Mounts:      []corev1.VolumeMount{tmpMount, {Name: "data", MountPath: VolumeMountPath, ReadOnly: true}},
-		Pod:         identity.Pod,
-		Container:   identity.Container,
-		Node:        node,
-		TolerateAll: node != "",
-		Resources:   backup.Spec.Volumes.Resources,
-		Deadline:    expires.Add(-tokenMargin).Sub(cfg.now()),
+		Mounts:            []corev1.VolumeMount{tmpMount, {Name: "data", MountPath: VolumeMountPath, ReadOnly: true}},
+		Pod:               identity.Pod,
+		Container:         identity.Container,
+		Node:              node,
+		TolerateAll:       node != "",
+		Resources:         backup.Spec.Volumes.Resources,
+		PriorityClassName: backup.Spec.PriorityClassName,
+		Bandwidth:         bandwidthShare(backup.Spec.Bandwidth, backupAgents(backup)),
+		Compression:       backup.Spec.CompressionOrDefault(),
+		Deadline:          expires.Add(-tokenMargin).Sub(cfg.now()),
 	})
 	if err != nil {
 		return err

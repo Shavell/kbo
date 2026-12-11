@@ -170,6 +170,9 @@ type Config struct {
 	// gateway containers.
 	AgentResources   corev1.ResourceRequirements
 	GatewayResources corev1.ResourceRequirements
+	// AgentPriorityClassName is the default PriorityClass of agent pods;
+	// empty for none.
+	AgentPriorityClassName string
 	// ChunkSize of artifacts in bytes; 0 leaves the agents' default.
 	ChunkSize int64
 	// Version of kbo.
