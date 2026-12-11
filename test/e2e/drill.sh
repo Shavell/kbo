@@ -371,8 +371,7 @@ k -n pg get configmaps,secrets,services,deployments,widgets.drill.kbo.test -o js
 ! k -n pg get job ticker >/dev/null 2>&1 || fail "the writer Job is back although it was deleted before the final backup"
 echo "database $(head -1 "$work/db-restored.txt"), $(wc -l <"$work/files-restored.txt") files and $(jq -s "map(length) | add" "$work/objects-b.json") objects equal"
 # kbo's own objects are in the backup, but a full restore leaves them out.
-tar -tf "$work/manifests.tar" | grep -q '^cluster/kbo.kubebench.io/backupschedules/drill.yaml$' ||
-  fail "the backup does not hold the schedule"
+[[ -f "$work/manifests/cluster/kbo.kubebench.io/backupschedules/drill.yaml" ]] || fail "the backup does not hold the schedule"
 ! k get backupschedule drill >/dev/null 2>&1 || fail "a restore with clusterResources All brought back kbo's schedule"
 
 log "restore the older backup $mid into pg-old"
