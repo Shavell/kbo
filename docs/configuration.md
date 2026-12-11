@@ -26,7 +26,7 @@ operator namespace (`kbo-system` in the chart and the manifests).
 
 ### BackupStorage
 
-Exactly one of `s3`, `nfs` and `pvc` is set.
+Exactly one of `s3`, `nfs`, `pvc`, `azure`, `gcs` and `sftp` is set.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -41,7 +41,20 @@ Exactly one of `s3`, `nfs` and `pvc` is set.
 | `spec.nfs.path` | required | Exported directory, starting with `/` |
 | `spec.nfs.mountOptions` | `[]` | Mount options, at most 32 (`nfsvers=4.1`; `nfsvers=3,nolock`) |
 | `spec.pvc.claimName` | required | A PersistentVolumeClaim of the operator namespace |
-| `spec.prefix` | `""` | Path below the bucket, export or volume (`clusters/production`): segments of letters, digits, `.`, `_` and `-`, separated by `/`, at most 512 characters. Use one prefix per cluster when clusters share a destination |
+| `spec.azure.account` | required | Name of the Azure storage account, 3 to 24 lowercase letters and digits |
+| `spec.azure.container` | required | Container name, 3 to 63 characters; the container must exist |
+| `spec.azure.endpoint` | `https://<account>.blob.core.windows.net` | URL of the account's Blob service, for another cloud (`https://<account>.blob.core.usgovcloudapi.net`) or an emulator that addresses accounts by path (`http://blob-emulator:10000/<account>`) |
+| `spec.azure.credentialsSecretRef.name` | required | Secret with exactly one of the keys `accountKey` (a shared key of the account) and `sasToken` (a shared access signature with the permissions read, add, create, write, delete and list on the container) |
+| `spec.gcs.bucket` | required | Google Cloud Storage bucket, 3 to 222 characters; the bucket must exist |
+| `spec.gcs.endpoint` | Google's | URL of the JSON API, for a private endpoint or an emulator; `/storage/v1/` is appended when the URL has no path (`http://gcs-emulator:4443`) |
+| `spec.gcs.credentialsSecretRef.name` | required | Secret with the key `serviceAccountKey`: the JSON key of a service account. Other credential types are refused |
+| `spec.sftp.host` | required | Host name or IP address of the SFTP server |
+| `spec.sftp.port` | `22` | Port of its SSH service |
+| `spec.sftp.path` | required | Directory that holds the backups, absolute or relative to the login directory (`/upload/backups`); it must exist |
+| `spec.sftp.username` | required | User to log in as |
+| `spec.sftp.credentialsSecretRef.name` | required | Secret with the key `password`, the key `privateKey` (a private key without a passphrase, OpenSSH or PEM format) or both; the key is tried first |
+| `spec.sftp.knownHosts` | required | The server's host keys: lines in the format of an OpenSSH `known_hosts` file (as `ssh-keyscan` prints them; hashed names, wildcards, `[host]:port`, `@cert-authority` and `@revoked` lines) or bare public keys (`ssh-ed25519 AAAA…`), which stand for the server whatever its name. The host key is always checked; there is no way to turn the check off |
+| `spec.prefix` | `""` | Path below the bucket, container, export, volume or directory (`clusters/production`): segments of letters, digits, `.`, `_` and `-`, separated by `/`, at most 512 characters. Use one prefix per cluster when clusters share a destination |
 | `spec.readOnly` | `false` | Only read: backups found are imported and can be restored; nothing is written or deleted |
 | `spec.syncPeriod` | `10m` | How often the storage is scanned for backups to import; `0s` turns the scan off |
 | `spec.encryption.readUnencrypted` | `true` | Read objects that are not encrypted (backups from before encryption was turned on). Set `false` once the storage holds only encrypted backups: whoever may write to the storage can make an unencrypted object without any key |
@@ -54,9 +67,15 @@ Exactly one of `s3`, `nfs` and `pvc` is set.
 | `spec.gateway.fsGroup` | `runAsGroup` | `fsGroup` of the gateway pod, for volumes that support it |
 
 Status: `phase` (`Pending`, `Ready`, `Unavailable`), `type` (`S3`, `NFS`,
-`PVC`), `target` (`s3://bucket/prefix`, `nfs://server/path`), `message`,
+`PVC`, `Azure`, `GCS`, `SFTP`), `target` (`s3://bucket/prefix`,
+`nfs://server/path`, `azure://account/container/prefix`,
+`gs://bucket/prefix`, `sftp://user@host:22/path/prefix`), `message`,
 `gatewayURL`, `lastProbeTime`, `lastSyncTime`, `backups` (complete
-backups found at the last scan) and the condition `Ready`.
+backups found at the last scan) and the condition `Ready`. Besides
+`Ready`, the reasons of the condition say what is wrong with a reference:
+`SecretNotFound`, `SecretInvalid`, `ClaimNotFound`, `KnownHostsInvalid`
+(`spec.sftp.knownHosts` cannot be read or holds no key for the server),
+`GatewayNotReady` and `StorageUnavailable`.
 
 ```yaml
 apiVersion: kbo.kubebench.io/v1alpha1
@@ -78,8 +97,10 @@ spec:
       key: ca.crt
 ```
 
-See also: [Encrypt a storage](guides/encryption.md) for keys,
-rotation and recovery keys.
+Every destination with a complete example:
+[deployment.md](deployment.md#storage). See also:
+[Encrypt a storage](guides/encryption.md) for keys, rotation and recovery
+keys.
 
 ### Backup
 
@@ -465,6 +486,12 @@ storage and needs no storage. Every command, flag and exit code:
 | `--s3-endpoint <url>`, `--s3-bucket <name>`, `--s3-region <name>` | The storage is a bucket; credentials from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` |
 | `--s3-addressing-style <s>` | `Auto`, `Path` or `VirtualHosted` |
 | `--s3-ca-file <file>` | PEM certificates to trust for the endpoint |
+| `--azure-account <name>`, `--azure-container <name>`, `--azure-endpoint <url>` | The storage is an Azure container (`spec.azure`); credentials from `AZURE_STORAGE_KEY` (a shared key) or `AZURE_STORAGE_SAS_TOKEN` |
+| `--gcs-bucket <name>`, `--gcs-endpoint <url>` | The storage is a Google Cloud Storage bucket (`spec.gcs`) |
+| `--gcs-credentials-file <file>` | The service account's JSON key; defaults to `GOOGLE_APPLICATION_CREDENTIALS`. Without one, requests are not authenticated (for an emulator) |
+| `--sftp-host <name>`, `--sftp-port <port>`, `--sftp-path <dir>`, `--sftp-user <name>` | The storage is a directory of an SFTP server (`spec.sftp`); a password comes from `KBO_SFTP_PASSWORD` |
+| `--sftp-private-key <file>` | A private key without a passphrase |
+| `--sftp-known-hosts <file>` | Required with `--sftp-host`: the server's host keys, in the format of `spec.sftp.knownHosts` |
 | `--prefix <path>` | The `prefix` of the BackupStorage |
 | `--age-identity <file>` | The age identities of an encrypted storage (the `identity` key of its encryption Secret); without it an encrypted storage reads as ciphertext |
 | `--encrypted-only` | With `--age-identity` only: refuse objects that are not encrypted, as `encryption.readUnencrypted: false` does |

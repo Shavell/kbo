@@ -16,8 +16,10 @@ can change what a restore brings back — and a restore applies objects
 with `cluster-admin` rights, so write access to a storage you restore
 from is as good as `cluster-admin` on the cluster you restore into.
 
-- The storage credentials live in a Secret of the operator namespace and
-  in the environment of one gateway pod.
+- The storage credentials (S3 keys, an Azure shared key or SAS token, a
+  GCS service account key, an SFTP password or private key) live in a
+  Secret of the operator namespace and in the environment of one gateway
+  pod.
 - The gateway's signing key and TLS key live in the Secret
   `kbo-gateway-<storage>` of the operator namespace. Whoever reads it can
   mint tokens for that storage.
@@ -204,6 +206,32 @@ only token holders see them, and `/readyz` says only ready or not.
   credentials access to the bucket and prefix of this cluster only, and
   enable the object store's own encryption at rest and versioning or
   object lock if it offers them.
+- **Azure Blob Storage**: the Secret's `accountKey` or `sasToken` is
+  environment of the gateway only (`AZURE_STORAGE_KEY`,
+  `AZURE_STORAGE_SAS_TOKEN`). A shared key opens every container of the
+  account: prefer a SAS token limited to the container, to the
+  permissions read, add, create, write, delete and list (read and list
+  for a `readOnly` storage), to HTTPS (`spr=https`) and to a date by
+  which you replace it. The signature of a SAS token is removed from
+  every error the gateway reports or logs. Keep the default `https://`
+  endpoint; `http://` is for an emulator.
+- **Google Cloud Storage**: the service account's JSON key is
+  environment of the gateway only (`KBO_GCS_CREDENTIALS`). Only keys of
+  the type `service_account` are accepted: other credential
+  configurations can make a client run a program or fetch a URL. Give
+  the account a role on this bucket alone (Storage Object User; Storage
+  Object Viewer for a `readOnly` storage), not on the project, and
+  rotate its key as you would any other.
+- **SFTP**: the password and the private key are environment of the
+  gateway only (`KBO_SFTP_PASSWORD`, `KBO_SFTP_PRIVATE_KEY`); the private
+  key cannot have a passphrase. The server's host key is checked against
+  `spec.sftp.knownHosts` on every connection and cannot be skipped, so a
+  server that cannot prove a pinned key never gets the credentials or
+  the data: pin a key whose fingerprint you checked with the server's
+  administrators, not merely one `ssh-keyscan` printed. Give the user
+  its own directory, ideally locked into it by the server, and no shell.
+  Files are created with mode `0640` and directories `0750` where the
+  server allows it.
 - **Encryption** (`spec.encryption`): the gateway encrypts every object
   with age to the configured public keys before it is stored; the
   storage, and anyone who reads it, sees only ciphertext. The identities
@@ -280,7 +308,8 @@ Nothing about your cluster is sent anywhere you did not configure.
 
 | Destination | When | How to avoid it |
 |---|---|---|
-| the S3 endpoint or NFS server of a BackupStorage | from the gateway, for every probe, backup, restore and import scan | — (that is the product) |
+| the S3, Azure Blob Storage or GCS endpoint, the SFTP server or the NFS server of a BackupStorage | from the gateway, for every probe, backup, restore and import scan | — (that is the product) |
+| the `token_uri` of a GCS service account key | from the gateway of a GCS storage, about once an hour for an access token | — (needed to authenticate) |
 | an external etcd | from the datastore agent, with `distribution: External` | do not use it |
 | the container registry of the image | when a node pulls `ghcr.io/shavell/kbo` | mirror the image and set `image.repository` |
 

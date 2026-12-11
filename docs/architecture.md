@@ -27,7 +27,8 @@ reaches the storage through it with a token for one directory.
             │ credentials  │ volume-restore ·· namespace of the claim │
             │ or mount     └────────────────────────────────────────┘
             ▼
-  S3-compatible bucket │ NFS export │ PersistentVolumeClaim
+  S3-compatible bucket │ Azure container │ GCS bucket │ SFTP directory
+  NFS export │ PersistentVolumeClaim
   <prefix>/backups/<backup>/{kbo-backup.json, etcd/, manifests/, volumes/}
 ```
 
@@ -73,7 +74,7 @@ are read from it.
 | `internal/retention` | Which backups of a schedule are kept |
 | `internal/artifact` | Writing and reading an artifact: SHA-256, zstd, chunks, descriptor |
 | `internal/layout` | The storage format: paths, index, descriptor, report, file index and deletion list, format versions |
-| `internal/store` | The `Store` interface and key rules; `fs` (a directory, confined with `os.Root`), `s3` (S3 API), `crypt` (age encryption of every object, in the gateway) and `storetest` (the conformance tests) |
+| `internal/store` | The `Store` interface and key rules; `fs` (a directory, confined with `os.Root`), `s3` (S3 API), `azure` (Azure Blob Storage), `gcs` (Google Cloud Storage), `sftp` (an SFTP server, with the known hosts check), `crypt` (age encryption of every object, in the gateway) and `storetest` (the conformance tests, and the emulator containers of the integration tests) |
 | `internal/mcpserver` | The tools of `kbo mcp` |
 | `internal/version` | Build metadata stamped by the linker |
 
@@ -207,13 +208,19 @@ once; an upload or download that makes no progress for 5 minutes is
 aborted.
 
 Behind it, `internal/store/s3` speaks the S3 API (multipart uploads of 16
-MiB parts, nothing left behind by an aborted upload) and
-`internal/store/fs` writes to a directory (NFS export or claim, mounted at
-`/storage`): every path is confined with `os.Root`, an object is written
-to a temporary file, synced and renamed, directories are `0750` and files
-`0640`. With `spec.encryption`, `internal/store/crypt` wraps either of
-them: every object is stored as an age file and decrypted on reading, so
-the layout below is the same inside the encryption.
+MiB parts, nothing left behind by an aborted upload),
+`internal/store/azure` the Blob API (blocks of 8 MiB committed at the
+end), `internal/store/gcs` the JSON API of Google Cloud Storage
+(resumable uploads in 16 MiB chunks), and `internal/store/sftp` SFTP
+over one SSH connection with a pinned host key (a temporary file renamed
+into place). `internal/store/fs` writes to a directory (NFS export or
+claim, mounted at `/storage`): every path is confined with `os.Root`, an
+object is written to a temporary file, synced and renamed, directories
+are `0750` and files `0640`. Every one of them passes the same
+conformance tests (`internal/store/storetest`). With `spec.encryption`,
+`internal/store/crypt` wraps any of them: every object is stored as an
+age file and decrypted on reading, so the layout below is the same
+inside the encryption.
 
 ## Storage layout
 

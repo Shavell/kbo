@@ -13,8 +13,9 @@
 kbo (Kubernetes Backup Operator) is a Kubernetes backup suite. It backs
 up the cluster datastore (an etcd snapshot, or the SQLite database of a single-server k3s
 cluster), every object of the cluster as cleaned YAML manifests, and the
-files of PersistentVolumeClaims, to S3-compatible object storage, an NFS
-export or a volume. It runs **inside the cluster it protects**, is driven
+files of PersistentVolumeClaims, to S3-compatible object storage, Azure
+Blob Storage, Google Cloud Storage, an SFTP server, an NFS export or a
+volume. It runs **inside the cluster it protects**, is driven
 by four custom resources, and stores backups in an open format of zstd,
 tar, YAML and JSON that standard tools can read without kbo.
 
@@ -48,7 +49,9 @@ tar, YAML and JSON that standard tools can read without kbo.
   alert rules in the chart.
 - **Cross-cluster** — a second cluster imports the backups it finds in a
   storage and restores them.
-- **Storage** — S3-compatible object storage, NFS, or a
+- **Storage** — S3-compatible object storage, Azure Blob Storage
+  (shared key or SAS token), Google Cloud Storage (service account key),
+  SFTP (password or key, with a pinned host key), NFS, or a
   PersistentVolumeClaim; several clusters can share one destination with
   a prefix each.
 - **Command line** — `kbo storage` lists, verifies and downloads backups
@@ -76,7 +79,8 @@ in a backup and what is not.
   skipped is reported as such.
 - **Every byte is checked.** Each chunk and each part carries a SHA-256
   that a restore and `kbo storage verify` check.
-- **Credentials stay in one pod.** The storage credentials and the NFS
+- **Credentials stay in one pod.** The storage credentials (keys, SAS
+  tokens, service account keys, SSH keys and passwords) and the NFS
   mount exist only in the storage gateway pod. Agents get a token for one
   directory, one access level and a limited time.
 - **Restores do not overwrite by default.** Existing objects are skipped,
@@ -154,6 +158,10 @@ spec:
     path: /exports/backups
     mountOptions: ["nfsvers=4.1"]
 ```
+
+Azure Blob Storage, Google Cloud Storage and SFTP servers are described
+the same way, with `azure`, `gcs` or `sftp` instead of `s3`: complete
+examples in [docs/deployment.md](docs/deployment.md#storage).
 
 ### Back up, schedule, restore
 
@@ -236,6 +244,7 @@ make test                        # unit tests
 make generate                    # deepcopy code and CRDs after API changes
 make manifests                   # deploy/kubernetes/kbo.yaml from the chart
 make e2e                         # throwaway k3d clusters, S3 and NFS servers
+make e2e-destinations            # Azure, GCS and SFTP storages against emulators
 ```
 
 Checks before a pull request:

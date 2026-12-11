@@ -67,11 +67,32 @@ post-backup hook release it. See
 
 ### Where are backups stored?
 
-In a BackupStorage: an S3-compatible bucket, an NFS export or a
-PersistentVolumeClaim of the operator namespace, below an optional
-`prefix`. Each backup is a directory `backups/<backup>/` with an index,
-`kbo-backup.json`, written last. See
+In a BackupStorage: an S3-compatible bucket, a container of Azure Blob
+Storage, a bucket of Google Cloud Storage, a directory of an SFTP server,
+an NFS export or a PersistentVolumeClaim of the operator namespace, below
+an optional `prefix`. Each backup is a directory `backups/<backup>/` with
+an index, `kbo-backup.json`, written last. The format is the same on
+every destination: a backup copied from one to another with the
+storage's own tools stays readable. See
 [deployment.md](deployment.md#storage).
+
+### Which destination should I pick?
+
+The one you already run and back up. Object storages (S3-compatible,
+Azure Blob Storage, Google Cloud Storage) scale without care, keep
+nothing of an interrupted upload visible and offer versioning or
+retention locks against deletion; SFTP suits a backup server you
+already have, needs no extra software in the cluster and is slower over
+long distances; NFS and a claim depend on a file system the nodes can
+mount. Every one of them can be encrypted with `spec.encryption`.
+
+### Does the SFTP storage check the server's identity?
+
+Always. `spec.sftp.knownHosts` is required and every connection checks
+the server's host key against it; there is no option to skip the check.
+Pin a key whose fingerprint the server's administrators confirmed: a
+key that `ssh-keyscan` printed is only what the server presented at
+that moment.
 
 ### Can I read backups without kbo?
 
@@ -88,8 +109,10 @@ On request. With `spec.encryption` the storage gateway encrypts every
 object with age before it leaves the cluster; the keys stay in the
 gateway pod. `kbo storage keygen` writes a hybrid post-quantum key
 (ML-KEM-768 with X25519); classic X25519 keys work too. Agents talk to
-the gateway over TLS 1.3; the connection to S3 uses TLS when the
-endpoint is `https://`; NFS has no transport encryption. See
+the gateway over TLS 1.3; the connections to S3, Azure Blob Storage and
+Google Cloud Storage use TLS when the endpoint is `https://` (the
+default for Azure and GCS); SFTP runs over SSH; NFS has no transport
+encryption. See
 [the encryption guide](guides/encryption.md).
 
 ### How much space do incremental copies save?
@@ -185,8 +208,10 @@ See [security.md](security.md#what-each-pod-may-do).
 
 ### Does kbo need internet access?
 
-No. It opens connections only to the storage you configure, an external
-etcd if you use one, and the registry the nodes pull the image from.
+No. It opens connections only to the storage you configure (for Google
+Cloud Storage also the token endpoint of its service account key), an
+external etcd if you use one, and the registry the nodes pull the image
+from.
 There is no telemetry or update check. In an air-gapped cluster, mirror
 `ghcr.io/shavell/kbo` and set `image.repository`
 ([security.md](security.md#outbound-connections-no-tracking)).

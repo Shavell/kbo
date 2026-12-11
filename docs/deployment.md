@@ -2,10 +2,11 @@
 
 kbo installs as an operator Deployment in its own namespace with four
 CustomResourceDefinitions and the RBAC of the operator and its agents.
-It then starts a storage gateway for every BackupStorage and the agents
-of every backup and restore as Jobs. This page covers installing it,
-describing storages, taking and scheduling backups, restoring, recovering
-a cluster, upgrading and uninstalling. To try kbo on a local cluster
+It then starts a storage gateway for every BackupStorage (S3-compatible
+object storage, Azure Blob Storage, Google Cloud Storage, SFTP, NFS or a
+volume) and the agents of every backup and restore as Jobs. This page
+covers installing it, describing storages, taking and scheduling backups,
+restoring, recovering a cluster, upgrading and uninstalling. To try kbo on a local cluster
 first, follow [Getting started](getting-started.md).
 
 | Where | How | Section |
@@ -38,6 +39,10 @@ The image runs on linux/amd64 and linux/arm64.
   the reason, and manifests and volumes are still backed up.
 - **NFS.** Nodes that run an NFS storage gateway need an NFS client, as
   for every NFS volume.
+- **Network.** The gateway of a storage connects to it from its pod: an
+  object storage endpoint, an SFTP server (and, for Google Cloud
+  Storage, the token endpoint of the service account key). A
+  NetworkPolicy or proxy must let it through.
 - **Volume snapshots** (optional). Claims of a CSI driver are copied
   from a snapshot when the cluster serves the VolumeSnapshot API and has
   a VolumeSnapshotClass for the driver; see
@@ -248,6 +253,146 @@ The claim must exist in the operator namespace; a volume of a shared
 file system (`ReadWriteMany`) lets the gateway move between nodes. The
 gateway sets `fsGroup` to its group so that it can write to volumes that
 support it. A claim that a BackupStorage uses is never itself backed up.
+
+### Azure Blob Storage
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: azure-credentials
+  namespace: kbo-system
+stringData:
+  # Exactly one of the two keys:
+  sasToken: 'sv=2025-01-05&spr=https&se=2027-12-31T00%3A00%3A00Z&sr=c&sp=racwdl&sig=…'
+  # accountKey: 'your-account-key'
+---
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata:
+  name: azure
+spec:
+  prefix: clusters/production
+  azure:
+    account: kbobackups
+    container: backups
+    credentialsSecretRef:
+      name: azure-credentials
+```
+
+- The container must exist. `endpoint` defaults to
+  `https://<account>.blob.core.windows.net`; set it for another cloud
+  (`https://<account>.blob.core.usgovcloudapi.net`,
+  `https://<account>.blob.core.chinacloudapi.cn`) or a private endpoint
+  under another name.
+- Prefer a SAS token limited to the container: a container SAS (or an
+  account SAS for the Blob service, containers and objects) with the
+  permissions read, add, create, write, delete and list (`racwdl`); a
+  `readOnly` storage needs read and list (`rl`). A shared key
+  (`accountKey`) opens the whole account. A SAS expires: put a new one
+  into the Secret in time, and the gateway restarts with it.
+- Uploads go in blocks of 8 MiB, two at a time, and become the blob
+  only when the list of blocks is committed: a failed or cancelled upload
+  leaves no blob and an older one unchanged. The blocks of an upload that
+  never committed are invisible and dropped by the service after a week.
+- With soft delete or versioning on the account, the blobs of a deleted
+  backup stay as deleted blobs or versions for the account's retention,
+  and are billed until then. An immutability policy on the container
+  makes the deletes of retention fail.
+- Tested against the blob service emulator; accounts with a
+  hierarchical namespace have not been tested.
+
+### Google Cloud Storage
+
+```bash
+kubectl -n kbo-system create secret generic gcs-credentials \
+  --from-file=serviceAccountKey=kbo-backups-key.json
+```
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata:
+  name: gcs
+spec:
+  prefix: clusters/production
+  gcs:
+    bucket: kbo-backups
+    credentialsSecretRef:
+      name: gcs-credentials
+```
+
+- The bucket must exist. The service account needs, on the bucket, to
+  create, read, list and delete objects (`storage.objects.create`,
+  `get`, `list`, `delete`: the role Storage Object User); a `readOnly`
+  storage needs read and list (Storage Object Viewer).
+- Only the JSON key of a service account (`"type": "service_account"`)
+  is accepted: other credential configurations can make a client run a
+  program or fetch a URL, and are refused. The gateway gets its access
+  tokens from the key's `token_uri`.
+- `endpoint` is for a private endpoint or an emulator; `/storage/v1/` is
+  appended when the URL has no path.
+- Uploads are resumable uploads in 16 MiB chunks, one chunk in the
+  gateway's memory per upload. An object appears only when its last chunk
+  is committed; a session that never finished expires after a week.
+- Deleted objects stay in the bucket's soft-delete retention (7 days by
+  default) and are billed until then; a retention policy or object hold
+  makes the deletes of retention fail.
+- Tested against a GCS emulator, with a service account key whose token
+  endpoint is a stand-in.
+
+### SFTP
+
+```bash
+ssh-keyscan -p 22 files.example.com                 # the host key line
+ssh-keyscan -p 22 files.example.com | ssh-keygen -lf -   # its fingerprint
+kubectl -n kbo-system create secret generic sftp-credentials \
+  --from-file=privateKey=kbo-backup-key            # and/or --from-literal=password=…
+```
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata:
+  name: sftp
+spec:
+  prefix: clusters/production
+  sftp:
+    host: files.example.com
+    port: 22
+    path: /backups
+    username: kbo
+    credentialsSecretRef:
+      name: sftp-credentials
+    knownHosts: |
+      files.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA…
+```
+
+- `knownHosts` is required and always checked: the gateway refuses a
+  server that cannot prove one of its keys, and the storage stays not
+  ready with `the host key … is not in knownHosts` in the gateway's log.
+  `ssh-keyscan` only shows what a server presents; compare the
+  fingerprint with one the server's administrators give you before you
+  pin it. The lines are those of an OpenSSH `known_hosts` file: hashed
+  names, wildcards, `!` negation, `[host]:2222` for another port,
+  `@cert-authority` for host certificates and `@revoked`. A bare key
+  (`ssh-ed25519 AAAA…`) stands for the server whatever its name.
+- `path` must exist and be writable by the user. A path without a
+  leading `/` is relative to the login directory; on a server that locks
+  users into a directory, an absolute path starts there.
+- The gateway logs in with the private key first, then with the
+  password (password authentication). A private key must not have a
+  passphrase: it is in a Secret already.
+- Every object is written under a temporary name
+  (`<name>~<random>.tmp`), flushed to disk where the server offers
+  `fsync@openssh.com`, and renamed into place with
+  `posix-rename@openssh.com`, which replaces an older object in one
+  step. A server without that extension gets the older object removed
+  first. Files get the mode `0640` and directories `0750` where the
+  server allows it; temporary files older than a day are removed when
+  the gateway starts.
+- The gateway keeps one SSH connection, checks it every 20 seconds and
+  opens a new one when it broke.
 
 ### Encryption
 

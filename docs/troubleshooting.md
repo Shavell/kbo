@@ -261,6 +261,18 @@ it has `GatewayNotReady`.
   `"secretAccessKey"`)
 - `Secret kbo-system/<secret> with the CA bundle does not exist`
 - `PersistentVolumeClaim kbo-system/<claim> does not exist`
+- `Secret kbo-system/<secret> with the Azure credentials does not exist`
+  (or `GCS credentials`, `SFTP credentials`)
+- `Secret kbo-system/<secret> must have exactly one of the keys "accountKey" and "sasToken"`
+- `Secret kbo-system/<secret>: the Azure SAS token: want a query string with "sv" and "sig", …`
+- `Secret kbo-system/<secret>: GCS service account key: type "authorized_user", want "service_account"`
+  (a key of another credential type; create a key of a service account)
+- `Secret kbo-system/<secret> has neither the key "password" nor the key "privateKey"`
+- `Secret kbo-system/<secret>: SFTP private key: it is protected by a passphrase; store it without one`
+- `spec.sftp.knownHosts: knownHosts holds no usable key for <host>`
+  (reason `KnownHostsInvalid`: no line matches the host and port, for
+  example a line for `host` while the port is not 22, which needs
+  `[host]:2222`)
 
 **Cause.** Secrets and claims that a BackupStorage names are read from
 the operator namespace only.
@@ -313,6 +325,43 @@ addressing that the server does not support.
 uploads are cleaned up); create the bucket; set `addressingStyle: Path`
 for servers without virtual-hosted buckets; trust a private certificate
 authority with `caBundleSecretRef` instead of `insecureSkipTLSVerify`.
+
+### Azure, GCS or SFTP: the probe fails
+
+**Symptom.** The storage stays `Unavailable` with
+`The storage gateway is starting`, and the gateway's log has
+`storage probe failed` with one of these errors:
+
+- `storage access denied: AuthenticationFailed (HTTP 403)`: a wrong
+  shared key, or a SAS token that expired or whose signature does not
+  match; `AuthorizationPermissionMismatch`: a SAS token without one of
+  the permissions read, add, create, write, delete and list.
+- `storage unavailable: container "<container>": ContainerNotFound (HTTP 404)`:
+  the container does not exist (kbo never creates it) or the account
+  or endpoint is wrong.
+- `storage unavailable: bucket "<bucket>" does not exist`: the GCS
+  bucket does not exist or the endpoint is wrong.
+- `storage access denied: auth: "invalid_grant" …`: the token endpoint
+  refused the service account key (a deleted or disabled key);
+  `storage access denied: … (HTTP 403)`: the account lacks a permission
+  on the bucket.
+- `storage access denied: ssh: handshake failed: the host key ssh-ed25519 SHA256:… of <host>:22 is not in knownHosts`:
+  the server presented another key than the pinned one. Check the new
+  fingerprint with the server's administrators before you change
+  `knownHosts`: a changed host key is also what an attacker in the
+  middle looks like.
+- `storage access denied: <host>:22 refused the login: …`: a wrong
+  password or a key the server does not accept for the user.
+- `storage unavailable: the directory "<path>" does not exist on <host>:22`:
+  create `spec.sftp.path` on the server, or fix it (relative paths start
+  at the login directory, absolute ones at the directory a locked-in
+  user sees as `/`).
+- `storage access denied: …: permission denied`: the SFTP user may not
+  write to the directory.
+
+**Fix.** As the message says; the storage becomes ready at the next
+probe, at most a minute after the change. A changed Secret restarts the
+gateway.
 
 ### NFS: mount fails or writes are refused
 
