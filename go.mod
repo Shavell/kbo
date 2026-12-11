@@ -5,7 +5,7 @@ go 1.26.11
 toolchain go1.27.5
 
 require (
-	cloud.google.com/go/auth v0.24.4
+	cloud.google.com/go/auth v0.24.5
 	filippo.io/age v1.4.0
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.23.3
 	// v1.8.1 and later link github.com/apache/arrow-go (about 4.7 MB of the
