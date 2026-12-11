@@ -648,6 +648,114 @@ spec:
 See also: [Schedules and retention](guides/schedules-and-retention.md):
 retention, expiry and how chains change what a schedule keeps.
 
+## Limiting a backup's impact
+
+By default a run is as fast as its nodes, the network and the storage
+allow. These settings of a Backup, a Restore or a schedule's template
+keep it from saturating them:
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupSchedule
+metadata:
+  name: nightly
+spec:
+  schedule: "0 2 * * *"
+  template:
+    spec:
+      storageRef:
+        name: s3
+      timeout: 12h               # a limit makes a run longer
+      bandwidth: 50Mi            # bytes per second, all agents together
+      priorityClassName: backup-low
+      compression: Fastest       # less CPU, larger backups
+      etcd:
+        resources:
+          requests: {cpu: 100m, memory: 128Mi}
+          limits: {memory: 512Mi}
+      manifests:
+        resources:
+          limits: {cpu: 500m, memory: 1Gi}
+      volumes:
+        parallelism: 2           # volumes copied at the same time
+        resources:
+          requests: {cpu: 250m, memory: 128Mi}
+          limits: {cpu: "1", memory: 1Gi}
+```
+
+**Bandwidth.** `spec.bandwidth` bounds what the run's agents send to the
+storage gateway (a Restore: what they receive from it), all of them
+together, in bytes per second as a quantity (`50Mi`, `500Ki`, `1G`), at
+least `64Ki`. It counts the data as stored: after compression, so a
+volume of compressible files takes longer to read than its stored size
+suggests. Each agent gets an equal share when it starts: the limit
+divided by the number of the run's agents that can still run at the same
+time. For a Backup that is one for the datastore snapshot and one for the
+manifest export while they have not finished, plus the smaller of
+`volumes.parallelism` and the number of volumes not yet copied. With
+`bandwidth: 40Mi`, a snapshot, an export and ten volumes at parallelism 2,
+the first four agents get `10Mi` each; volumes that start after the
+snapshot and the export ended get `20Mi`; the last volume, alone, gets
+`40Mi`. An agent keeps the share it started with, so the run may use less
+than its limit while early agents finish, but never more. A Restore's
+object restore runs alone and gets the whole limit; its volume agents
+share it like a Backup's. The share is in the annotation
+`kbo.kubebench.io/bandwidth` of each agent's Job and pod:
+
+```sh
+kubectl get jobs -A -l kbo.kubebench.io/backup=<backup> \
+  -o custom-columns='NAMESPACE:.metadata.namespace,JOB:.metadata.name,BANDWIDTH:.metadata.annotations.kbo\.kubebench\.io/bandwidth'
+```
+
+Within a second, an agent may send up to one piece (an eighth of a
+second at its share, at most 256 KiB) at once, and a restore agent's
+kernel may take in some of the data ahead of the agent; over a few
+seconds the rate holds. A throttled transfer moves a piece several times
+a second, so the gateway never mistakes it for a stalled one.
+
+A limit makes a run take longer: 100 GiB stored at `50Mi` take about 35
+minutes, at `10Mi` about three hours. Raise `spec.timeout` (6 hours by
+default) to match; a run that reaches it fails. A datastore snapshot of
+etcd is streamed while it is uploaded, and etcd holds the snapshot's read
+transaction open for as long as that takes; for a large etcd database,
+take the snapshot in a Backup of its own without a limit
+(`manifests.enabled: false`, `volumes.enabled: false`).
+
+`spec.gateway.bandwidth` of a BackupStorage bounds everything its
+gateway receives and sends, every run and reader together: overlapping
+schedules, a restore during a backup. It is at least `1Mi`; listings,
+deletions and the gateway's probes are not limited. Changing it restarts
+the gateway, which breaks the transfers in progress (an agent's Job
+retries once), so change it between runs. Both limits apply: an agent
+gets the smaller of its share and what the gateway lets through.
+
+**CPU and memory.** Each part has its own `resources`: `spec.etcd`, the
+datastore snapshot; `spec.manifests`, the manifest export (in a Restore
+the object restore); `spec.volumes`, every volume agent. A part without
+them gets the chart's `agents.resources`. A part's `resources` replace
+the defaults as a whole, so give requests and limits together. A CPU
+limit slows reading and compressing a volume; `compression: Better` or
+`Best` need more CPU time and memory than `Default`.
+
+**Priority.** `spec.priorityClassName` (default: the chart's
+`agents.priorityClassName`, which is none) sets the PriorityClass of the
+run's agent pods; the class must exist. A class with a low value lets
+the scheduler evict an agent for a workload; an evicted agent's Job
+retries once, then the part or volume fails. A class with a high value
+can evict workloads instead.
+
+**Compression.** `spec.compression` trades CPU time for size: `Fastest`
+(about zstd level 1), `Default` (level 3), `Better` (about level 7,
+twice the CPU time of `Default`) or `Best` (about level 11, several
+times more). Every level is plain zstd that every kbo version and the
+`zstd` tool read.
+
+**Fewer things at once.** `volumes.parallelism` (default 2) bounds the
+volumes copied or restored at the same time, and so the nodes and
+claims busy at once. Schedules that start at the same time share the
+storage: stagger their `schedule`, or bound the storage with
+`spec.gateway.bandwidth`.
+
 ## Restore
 
 A Restore restores objects and volume data from a Backup that is

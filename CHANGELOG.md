@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Limits of a run, so that a backup or restore does not saturate the
+  network, the storage or the nodes (docs/deployment.md, "Limiting a
+  backup's impact"):
+  - `spec.bandwidth` of a Backup, a Restore and a BackupSchedule's
+    template: bytes per second (a quantity such as `50Mi`, at least
+    `64Ki`) that the run's agents transfer through the storage gateway
+    together. Each agent gets an equal share when it starts, the limit
+    divided by the agents of the run that can still run at the same
+    time, shown in the annotation `kbo.kubebench.io/bandwidth` of its Job
+    and pod. Uploads and downloads pass a token bucket a piece at a time,
+    several times a second, so throttled transfers never trip the
+    gateway's idle timeout.
+  - `spec.gateway.bandwidth` of a BackupStorage (at least `1Mi`): one
+    limit for everything its gateway receives and sends, all runs and
+    readers together.
+  - `resources` for every part: `spec.etcd.resources` and
+    `spec.manifests.resources` of a Backup and
+    `spec.manifests.resources` of a Restore, next to the existing
+    `spec.volumes.resources`; each defaults to the chart's
+    `agents.resources`.
+  - `spec.priorityClassName` of a Backup and a Restore for their agent
+    pods, with the default `agents.priorityClassName` of the chart
+    (`--agent-priority-class-name`).
+  - `spec.compression` of a Backup: the zstd level, `Fastest`, `Default`,
+    `Better` or `Best`, trading CPU time for size. Every level stays
+    readable by older versions and by `zstd`.
+- `make e2e-limits` (`test/e2e/limits.sh`): a backup and a restore of
+  200 MiB at `10Mi` take about 20 s each, and agent pods carry the
+  resources, priority class and share they were given.
+
+### Changed
+
+- The storage gateway writes a download in pieces of 32 KiB, each with
+  its idle deadline moved forward: a client that reads slowly needs to
+  take in 32 KiB per idle timeout, instead of 256 KiB.
+
 ## [0.6.1] - 2026-12-10
 
 ### Added

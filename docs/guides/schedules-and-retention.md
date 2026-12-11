@@ -98,6 +98,32 @@ skipped while a backup of the schedule still runs, with a `SkippedRun`
 Event. Keep the run time well below the interval, and the template's
 `timeout` below it as well. `Allow` starts the run regardless.
 
+### Gentle runs
+
+A schedule that runs during working hours can bound its Backups in the
+template ([Limiting a backup's impact](../deployment.md#limiting-a-backups-impact)):
+
+```yaml
+  template:
+    spec:
+      storageRef:
+        name: s3
+      timeout: 8h
+      bandwidth: 20Mi            # all agents of a run together
+      priorityClassName: backup-low
+      volumes:
+        parallelism: 1
+        resources:
+          limits: {cpu: 500m, memory: 1Gi}
+```
+
+A limit makes every run longer: at `20Mi` a run stores about 70 GiB an
+hour. Check that the runs still fit in the interval (with `Forbid` a run
+that does not is skipped) and in the template's `timeout`. The limit is
+per Backup: two schedules that run at the same time use up to the sum
+of their limits. Stagger their times, or bound everything that goes to
+the storage with its `spec.gateway.bandwidth`.
+
 ### Daylight saving time
 
 The schedule is read in its time zone, clock changes included. A time
@@ -358,6 +384,9 @@ kubectl delete backup nightly-20261101020000
   ([deployment.md](../deployment.md#incremental-volume-copies)).
 - An imported Backup is never used as a parent: after a rebuild the
   first run of a schedule copies every volume in full.
+- A template's `bandwidth` stretches every run; a run that reaches its
+  `timeout` fails, and with `Forbid` a run that outlasts the interval
+  makes the next one be skipped.
 
 ## Related
 
