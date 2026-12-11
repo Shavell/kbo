@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A datastore restore no longer changes the snapshot it restored. Every
+  snapshot holds the agent pod that takes it, running; after a restore
+  the kubelet found that pod again, its Job ran the agent once more, and
+  the new snapshot replaced the stored one of the finished backup
+  (`kbo storage verify` still passed). Agents now refuse to write into a
+  directory that holds a finished artifact.
+
 ## [0.6.1] - 2026-12-10
 
 ### Added

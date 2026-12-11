@@ -292,6 +292,32 @@ func TestEtcdSnapshotThatBreaksOffIsNotStored(t *testing.T) {
 	wantNoArtifact(t, s)
 }
 
+// Every snapshot holds the agent pod that takes it, running. After the
+// cluster's datastore was restored from the snapshot, the kubelet finds
+// that pod again and the Job runs the agent once more: its new snapshot
+// must not replace the one the finished backup stored.
+func TestEtcdSnapshotRunAgainKeepsTheStoredOne(t *testing.T) {
+	p := newPKI(t)
+	s := newStore(t)
+	first := snapshotStream(8)
+	if _, err := Backup(testContext(t), s, prefix, Options{Etcd: p.source(p.serve(t, &member{stream: first}))}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Backup(testContext(t), s, prefix, Options{Etcd: p.source(p.serve(t, &member{stream: snapshotStream(12)}))})
+	if !errors.Is(err, artifact.ErrCommitted) || result.OK {
+		t.Fatalf("Backup into a finished part = %+v, %v; want ErrCommitted", result, err)
+	}
+	_, r, err := artifact.Open(testContext(t), s, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	stored, err := io.ReadAll(r)
+	if err != nil || !bytes.Equal(stored, first) {
+		t.Fatalf("the stored snapshot changed (%d bytes, want %d; %v)", len(stored), len(first), err)
+	}
+}
+
 func TestEtcdSnapshotComesFromTheFirstUsableMember(t *testing.T) {
 	p := newPKI(t)
 	down := "https://127.0.0.1:1" // nothing listens there

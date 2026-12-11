@@ -176,18 +176,73 @@ func TestDataThatFillsTheLastChunkExactlyMakesNoEmptyChunk(t *testing.T) {
 
 func TestANewAttemptRemovesWhatTheFirstLeftBehind(t *testing.T) {
 	s, _ := newStore(t)
-	first := write(t, s, incompressible(500<<10, 3), Options{ChunkSize: MinChunkSize})
-	second := write(t, s, incompressible(100<<10, 4), Options{ChunkSize: MinChunkSize})
-	if len(second.Chunks) >= len(first.Chunks) {
-		t.Fatalf("test setup: the second attempt must have fewer chunks (%d, %d)", len(first.Chunks), len(second.Chunks))
+	ctx := context.Background()
+	// The first attempt's pod was killed after it had stored six chunks.
+	const left = 6
+	for i := range left {
+		if _, err := s.Put(ctx, store.Join(prefix, layout.ChunkName(layout.VolumeName, i)), bytes.NewReader(incompressible(1<<10, uint64(i)))); err != nil {
+			t.Fatal(err)
+		}
 	}
-	listing, err := s.List(context.Background(), prefix)
+	second := write(t, s, incompressible(100<<10, 4), Options{ChunkSize: MinChunkSize})
+	if len(second.Chunks) >= left {
+		t.Fatalf("test setup: the second attempt must have fewer chunks than %d, it has %d", left, len(second.Chunks))
+	}
+	listing, err := s.List(ctx, prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := len(second.Chunks) + 1; len(listing.Objects) != want {
 		t.Fatalf("the directory holds %d objects, want %d: the chunks of the second attempt and its descriptor", len(listing.Objects), want)
 	}
+}
+
+// A pod of a part that finished long ago can run again: the Job's pod
+// that the kubelet finds again after the cluster's datastore was restored
+// from a snapshot taken while the part ran. Its data must not replace
+// what the finished backup stored, not even for a moment.
+func TestAFinishedArtifactIsNeverReplaced(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	data := incompressible(300<<10, 9)
+	first := write(t, s, data, Options{ChunkSize: MinChunkSize})
+	before, err := s.List(ctx, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = NewWriter(ctx, s, prefix, layout.VolumeName, Options{ChunkSize: MinChunkSize})
+	if !errors.Is(err, ErrCommitted) || !strings.Contains(err.Error(), prefix) {
+		t.Fatalf("NewWriter over a finished artifact = %v, want ErrCommitted naming the directory", err)
+	}
+	after, err := s.List(ctx, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Objects) != len(before.Objects) || len(after.Objects) != len(first.Chunks)+1 {
+		t.Fatalf("the directory held %d objects and holds %d, want %d", len(before.Objects), len(after.Objects), len(first.Chunks)+1)
+	}
+	got, err := readAll(t, s)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("the finished artifact changed: %d bytes read, err %v", len(got), err)
+	}
+
+	// Whether the directory holds a finished artifact must be known: a
+	// storage that cannot answer stops the writer before it deletes anything.
+	_, err = NewWriter(ctx, unknownStat{s}, prefix, layout.VolumeName, Options{})
+	if !errors.Is(err, store.ErrUnavailable) {
+		t.Fatalf("NewWriter with a storage that cannot answer = %v, want its error", err)
+	}
+	if got, err := readAll(t, s); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("the finished artifact changed: %d bytes read, err %v", len(got), err)
+	}
+}
+
+// unknownStat cannot say whether an object exists.
+type unknownStat struct{ store.Store }
+
+func (unknownStat) Stat(context.Context, string) (store.Object, error) {
+	return store.Object{}, store.ErrUnavailable
 }
 
 func TestAnAbortedArtifactHasNoDescriptor(t *testing.T) {

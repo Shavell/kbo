@@ -134,7 +134,12 @@ kbo-probe/<random>                                written and removed by probes
   (`layout.Artifact`) is written after the last chunk and lists the
   chunks; without it the directory is not an artifact. A writer first
   clears its directory, so a retry never leaves chunks the descriptor does
-  not list.
+  not list. A directory that holds a descriptor is a finished artifact,
+  and a writer refuses it without changing anything: an agent pod of a
+  part that finished long ago may run again (every datastore snapshot
+  holds its own agent pod, running; after a restore from it the kubelet
+  finds that pod again), and its data must not replace what a finished
+  backup stored.
 - **Index** (`layout.Index`): the Backup object (metadata, spec, status)
   as it was when the run finished. It is written last and is the commit
   marker: a backup exists for readers when its index exists.

@@ -54,6 +54,11 @@ func storeIncremental(t testing.TB, s store.Store, archive, index []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// It replaces the copy of b1 the test stored before, which a writer
+	// never does on its own.
+	if _, err := s.DeletePrefix(ctx, prefixOf("b1")); err != nil {
+		t.Fatal(err)
+	}
 	w, err := artifact.NewWriter(ctx, s, prefixOf("b1"), layout.VolumeName, artifact.Options{})
 	if err != nil {
 		t.Fatal(err)
