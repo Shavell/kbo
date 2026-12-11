@@ -211,9 +211,13 @@ func TestAFinishedArtifactIsNeverReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = NewWriter(ctx, s, prefix, layout.VolumeName, Options{ChunkSize: MinChunkSize})
-	if !errors.Is(err, ErrCommitted) || !strings.Contains(err.Error(), prefix) {
-		t.Fatalf("NewWriter over a finished artifact = %v, want ErrCommitted naming the directory", err)
+	// Whatever the writer's settings: a part that runs again with another
+	// compression level (spec.compression) is refused as well.
+	for _, opts := range []Options{{ChunkSize: MinChunkSize}, {Level: zstd.SpeedBestCompression}} {
+		_, err = NewWriter(ctx, s, prefix, layout.VolumeName, opts)
+		if !errors.Is(err, ErrCommitted) || !strings.Contains(err.Error(), prefix) {
+			t.Fatalf("NewWriter(%+v) over a finished artifact = %v, want ErrCommitted naming the directory", opts, err)
+		}
 	}
 	after, err := s.List(ctx, prefix)
 	if err != nil {

@@ -886,7 +886,11 @@ default) to match; a run that reaches it fails. A datastore snapshot of
 etcd is streamed while it is uploaded, and etcd holds the snapshot's read
 transaction open for as long as that takes; for a large etcd database,
 take the snapshot in a Backup of its own without a limit
-(`manifests.enabled: false`, `volumes.enabled: false`).
+(`manifests.enabled: false`, `volumes.enabled: false`). The alert
+`KboBackupTooOld` gives a schedule its interval times
+`prometheusRule.backupAgeFactor` plus `backupAgeGraceSeconds` (two hours
+by default) for its next completed backup; when a limit makes its runs
+longer than that grace, raise it.
 
 `spec.gateway.bandwidth` of a BackupStorage bounds everything its
 gateway receives and sends, every run and reader together: overlapping

@@ -520,7 +520,7 @@ Restore), and a list that fails leaves its metrics out of that scrape.
 
 | Metric | Labels | Meaning |
 |---|---|---|
-| `kbo_storage_ready` | `storage`, `type` | 1 when the BackupStorage is `Ready` (it answered its last probe), else 0; `type` is `S3`, `NFS` or `PVC` |
+| `kbo_storage_ready` | `storage`, `type` | 1 when the BackupStorage is `Ready` (it answered its last probe), else 0; `type` is `S3`, `NFS`, `PVC`, `Azure`, `GCS` or `SFTP` |
 | `kbo_storage_backups` | `storage` | Restorable backups found in the storage at its last scan (`syncPeriod`) |
 | `kbo_backups` | `storage`, `phase` | Backup objects by phase |
 | `kbo_backup_last_success_timestamp_seconds` | `storage`, `schedule` | Completion time of the newest Completed backup; `schedule=""` for Backups without the label `kbo.kubebench.io/schedule`: made by hand or imported |

@@ -133,6 +133,38 @@ kbo_build_info{version="dev"} 1
 	}
 }
 
+// The storages of the new destinations have series of their own type, so
+// that KboStorageUnavailable names them as it names the others.
+func TestMetricsOfTheNewDestinations(t *testing.T) {
+	ref := kbov1.SecretReference{Name: "credentials"}
+	storage := func(name string, spec kbov1.BackupStorageSpec, phase kbov1.BackupStoragePhase) client.Object {
+		return &kbov1.BackupStorage{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec, Status: kbov1.BackupStorageStatus{Phase: phase}}
+	}
+	scheme := runtime.NewScheme()
+	if err := kbov1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		storage("azure", kbov1.BackupStorageSpec{Azure: &kbov1.AzureStorageSpec{Account: "kbobackups", Container: "backups", CredentialsSecretRef: ref}},
+			kbov1.BackupStorageReady),
+		storage("gcs", kbov1.BackupStorageSpec{GCS: &kbov1.GCSStorageSpec{Bucket: "kbo", CredentialsSecretRef: ref}},
+			kbov1.BackupStorageUnavailable),
+		storage("sftp", kbov1.BackupStorageSpec{SFTP: &kbov1.SFTPStorageSpec{Host: "files", Path: "/upload", Username: "kbo",
+			CredentialsSecretRef: ref, KnownHosts: "ssh-ed25519 AAAA"}}, kbov1.BackupStorageReady),
+	).Build()
+
+	want := `
+# HELP kbo_storage_ready 1 when the BackupStorage answered its last probe, 0 otherwise.
+# TYPE kbo_storage_ready gauge
+kbo_storage_ready{storage="azure",type="Azure"} 1
+kbo_storage_ready{storage="gcs",type="GCS"} 0
+kbo_storage_ready{storage="sftp",type="SFTP"} 1
+`
+	if err := testutil.CollectAndCompare(&MetricsCollector{Reader: c}, strings.NewReader(want), "kbo_storage_ready"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestScheduleInterval(t *testing.T) {
 	for _, tc := range []struct {
 		cron, zone string

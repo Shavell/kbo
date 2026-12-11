@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shavell/kbo/internal/limit"
 	"github.com/Shavell/kbo/internal/store"
 	"github.com/Shavell/kbo/internal/store/storetest"
 )
@@ -726,6 +728,42 @@ func TestClientDialAddress(t *testing.T) {
 			t.Fatalf("Status = %v, want a certificate that does not match the name", err)
 		}
 	})
+}
+
+// The options combine: a client that dials an address of its own also
+// moves object bodies at the rate of its limiter, both ways.
+func TestClientDialAddressWithALimit(t *testing.T) {
+	gw := startGateway(t, nil)
+	const rate, size = 1 << 20, 512 << 10
+	clock := &limitClock{now: testNow}
+	l := limit.NewWithClock(rate, clock)
+	c, err := NewClient("https://localhost:1", adminToken, gw.ca, DialAddress(strings.TrimPrefix(gw.url, "https://")), WithLimit(l))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	data := randomBytes(t, size)
+
+	if _, err := c.Put(t.Context(), "dialled/x", bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	// The bucket starts with a piece in it.
+	if took, want := clock.Now().Sub(testNow), time.Duration(float64(size-l.Piece())/rate*float64(time.Second)); took < want {
+		t.Fatalf("the upload took %v on the limiter's clock, want %v", took, want)
+	}
+	start := clock.Now()
+	rc, _, err := c.Get(t.Context(), "dialled/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("read %d bytes (%v), want the %d stored", len(got), err, len(data))
+	}
+	if took, want := clock.Now().Sub(start), time.Duration(float64(size)/rate*float64(time.Second)); took < want {
+		t.Fatalf("the download took %v on the limiter's clock, want %v", took, want)
+	}
 }
 
 // The client and a gateway on a file store behave like any store.

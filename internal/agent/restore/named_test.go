@@ -193,3 +193,57 @@ func TestNamedNamespaceObject(t *testing.T) {
 		t.Fatalf("the run created%s\nwant%s", joined(c.created()), joined(want))
 	}
 }
+
+// kbo's own objects come back only when they are named (since 0.6.2 by
+// includedResources). Naming one in includedObjects counts as naming its
+// type for that object alone, with clusterResources Auto too; the
+// definitions of kbo's kinds do not come back as what it needs, only when
+// they are named themselves.
+func TestKbosOwnObjectsNamedInIncludedObjects(t *testing.T) {
+	objs := func() []map[string]any {
+		return []map[string]any{
+			definitionOf("kbo.kubebench.io", "backupstorages"),
+			definitionOf("kbo.kubebench.io", "backupschedules"),
+			object("kbo.kubebench.io/v1alpha1", "BackupStorage", "", "s3"),
+			object("kbo.kubebench.io/v1alpha1", "BackupSchedule", "", "nightly"),
+			object("kbo.kubebench.io/v1alpha1", "BackupSchedule", "", "weekly"),
+			object("v1", "Namespace", "", "shop"),
+			object("v1", "ConfigMap", "shop", "settings"),
+		}
+	}
+	tests := []struct {
+		name   string
+		spec   kbov1.RestoreSpec
+		want   []string
+		failed string
+	}{
+		{"one schedule", named("BackupSchedule.kbo.kubebench.io nightly"),
+			[]string{"backupschedules nightly"}, ""},
+		{"one schedule without its group, and an object of the cluster's", named("backupschedule weekly", "ConfigMap shop/settings"),
+			[]string{"namespaces shop", "configmaps shop/settings", "backupschedules weekly"}, ""},
+		{"the definition of the schedules named itself", named("CustomResourceDefinition backupschedules.kbo.kubebench.io", "BackupSchedule nightly"),
+			[]string{"customresourcedefinitions backupschedules.kbo.kubebench.io", "backupschedules nightly"}, ""},
+		{"a schedule of another group is none of kbo's", named("BackupSchedule.example.com nightly"),
+			nil, "BackupSchedule.example.com nightly: the backup holds no such object"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newCluster(t, nil, objs()...)
+			c.serve("kbo.kubebench.io/v1alpha1", "backupstorages", "backupschedules")
+			c.establishDefinitions()
+			result, err := c.run(Options{Spec: tt.spec})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.created(); !slices.Equal(got, tt.want) {
+				t.Fatalf("the run created%s\nwant%s", joined(got), joined(tt.want))
+			}
+			switch {
+			case tt.failed == "" && result.Failed != 0:
+				t.Errorf("result %+v, want nothing failed", result)
+			case tt.failed != "" && (result.Failed != 1 || !strings.Contains(result.Message, tt.failed)):
+				t.Errorf("result %+v, want one failure: %s", result, tt.failed)
+			}
+		})
+	}
+}
