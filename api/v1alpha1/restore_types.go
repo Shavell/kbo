@@ -105,9 +105,70 @@ type ManifestsRestoreSpec struct {
 	// +optional
 	// +kubebuilder:default=Skip
 	ExistingResourcePolicy ExistingResourcePolicy `json:"existingResourcePolicy,omitempty"`
+
+	// IncludedObjects restores only these objects of the backup, with what
+	// they cannot exist without (their Namespace, the
+	// CustomResourceDefinition of a custom resource, the statically
+	// provisioned PersistentVolume of a claim). The namespace filter, the
+	// resource filter and the label selector still apply: a named object
+	// they leave out is not restored, and the report says so. A named
+	// object the backup does not hold counts as failed. Naming an object
+	// of kube-system, kube-public, kube-node-lease or the operator
+	// namespace restores it like naming the namespace in
+	// includedNamespaces. Empty restores every selected object.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=1024
+	IncludedObjects []ObjectReference `json:"includedObjects,omitempty"`
 }
 
+// ObjectReference names one object of a backup.
+type ObjectReference struct {
+	// Group is the API group of the object, for example "apps"; "core"
+	// names the core group. Empty matches the kind in any group.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
+	Group string `json:"group,omitempty"`
+
+	// Kind of the object, for example Deployment. The case does not matter.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[A-Za-z][A-Za-z0-9]*$`
+	Kind string `json:"kind"`
+
+	// Namespace of the object in the backup, before the namespace mapping;
+	// empty for a cluster-scoped object.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Namespace string `json:"namespace,omitempty"`
+
+	// Name of the object.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+}
+
+// String names the object in messages, for example "Deployment.apps
+// shop/web" or "Namespace shop".
+func (o ObjectReference) String() string {
+	kind := o.Kind
+	if o.Group != "" {
+		kind += "." + o.Group
+	}
+	if o.Namespace != "" {
+		return kind + " " + o.Namespace + "/" + o.Name
+	}
+	return kind + " " + o.Name
+}
+
+// CoreGroup is how an ObjectReference names the core API group, whose
+// name is empty.
+const CoreGroup = "core"
+
 // VolumesRestoreSpec configures the restore of PersistentVolumeClaim contents.
+// +kubebuilder:validation:XValidation:rule="!has(self.items) || size(self.items) == 0 || !has(self.enabled) || self.enabled",message="items need volume restores enabled"
 type VolumesRestoreSpec struct {
 	// Enabled restores volume data. The claims are created from the
 	// backup's manifests first (or must exist), then filled, and only then
@@ -118,9 +179,21 @@ type VolumesRestoreSpec struct {
 
 	// Overwrite allows restoring into a volume that already holds files:
 	// files of the backup replace files with the same path, other files
-	// stay. Without it a volume that is not empty is skipped.
+	// stay. Without it a volume that is not empty is skipped; a restore of
+	// some paths (items[].paths) restores what is missing and leaves every
+	// file, link and directory that exists as it is.
 	// +optional
 	Overwrite bool `json:"overwrite,omitempty"`
+
+	// Items restores only these claims of the backup, each whole or only
+	// some of its paths, into its own claim or into another one. Empty
+	// restores every completed volume of the selected namespaces, or with
+	// manifests.includedObjects the volumes of the claims named there.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:XValidation:rule="self.all(x, self.exists_one(y, y.__namespace__ == x.__namespace__ && (has(y.targetClaim) ? y.targetClaim : y.claim) == (has(x.targetClaim) ? x.targetClaim : x.claim)))",message="two items restore into the same claim"
+	Items []VolumeRestoreItem `json:"items,omitempty"`
 
 	// Parallelism is the number of volumes restored at the same time.
 	// +optional
@@ -138,6 +211,72 @@ type VolumesRestoreSpec struct {
 	// operator's settings.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+}
+
+// VolumeRestoreItem selects one claim of the backup to restore: the whole
+// volume or some of its paths, into the claim of the same name or into
+// another claim, at its root or below a directory.
+type VolumeRestoreItem struct {
+	// Namespace of the claim in the backup. The target claim is in the
+	// namespace namespaceMapping maps it to.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Namespace string `json:"namespace"`
+
+	// Claim is the name of the PersistentVolumeClaim in the backup.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
+	Claim string `json:"claim"`
+
+	// Paths restores only these paths of the volume: a path names a file,
+	// a link or a directory with everything below it, relative to the
+	// root of the volume ("data/db" or "/data/db"; no "*" patterns).
+	// Directories on the way that the target lacks are created; those it
+	// has are left as they are. A path the backup does not hold fails the
+	// volume before anything is written. Empty restores the whole volume.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	Paths []VolumePath `json:"paths,omitempty"`
+
+	// TargetClaim restores into this existing claim instead of the claim
+	// of the same name, for example to compare the files of the backup
+	// with the live ones before overwriting them.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
+	TargetClaim string `json:"targetClaim,omitempty"`
+
+	// TargetPath restores below this directory of the target claim
+	// instead of its root; it is created when it is missing. A restore of
+	// the whole volume needs it empty unless overwrite is set.
+	// +optional
+	TargetPath VolumePath `json:"targetPath,omitempty"`
+}
+
+// VolumePath is a path inside a volume, relative to its root: elements
+// separated by "/", none of them empty, "." or "..". A leading or trailing
+// "/" is allowed and ignored.
+// +kubebuilder:validation:MinLength=1
+// +kubebuilder:validation:MaxLength=4096
+// +kubebuilder:validation:XValidation:rule="self != '/' && !self.contains('//') && !self.matches('(^|/)[.][.]?(/|$)')",message="a path names an entry below the root of the volume: no empty, \".\" or \"..\" elements"
+type VolumePath string
+
+// TargetClaimOrDefault returns the claim an item restores into, before the
+// namespace mapping.
+func (i *VolumeRestoreItem) TargetClaimOrDefault() string {
+	if i.TargetClaim != "" {
+		return i.TargetClaim
+	}
+	return i.Claim
+}
+
+// Selective reports whether the item restores less than the whole volume
+// into the root of its target.
+func (i *VolumeRestoreItem) Selective() bool {
+	return len(i.Paths) > 0 || i.TargetPath != ""
 }
 
 // RestorePhase is the state of a Restore.
@@ -212,6 +351,11 @@ type VolumeRestoreStatus struct {
 	// +optional
 	SourceNamespace string `json:"sourceNamespace,omitempty"`
 
+	// SourceClaim is the name of the claim in the backup when it differs
+	// from Name (spec.volumes.items[].targetClaim).
+	// +optional
+	SourceClaim string `json:"sourceClaim,omitempty"`
+
 	// Phase of the volume restore.
 	// +optional
 	Phase ComponentPhase `json:"phase,omitempty"`
@@ -231,6 +375,12 @@ type VolumeRestoreStatus struct {
 	// Bytes is the size of the restored file contents.
 	// +optional
 	Bytes int64 `json:"bytes,omitempty"`
+
+	// SkippedFiles is the number of files, directories and links of a
+	// restore of some paths that were left as they were because they exist
+	// and overwrite is not set.
+	// +optional
+	SkippedFiles int64 `json:"skippedFiles,omitempty"`
 
 	// Warnings is the number of attributes that could not be restored.
 	// +optional

@@ -141,6 +141,54 @@ spec:
                     - Skip
                     - Update
                     type: string
+                  includedObjects:
+                    description: |-
+                      IncludedObjects restores only these objects of the backup, with what
+                      they cannot exist without (their Namespace, the
+                      CustomResourceDefinition of a custom resource, the statically
+                      provisioned PersistentVolume of a claim). The namespace filter, the
+                      resource filter and the label selector still apply: a named object
+                      they leave out is not restored, and the report says so. A named
+                      object the backup does not hold counts as failed. Naming an object
+                      of kube-system, kube-public, kube-node-lease or the operator
+                      namespace restores it like naming the namespace in
+                      includedNamespaces. Empty restores every selected object.
+                    items:
+                      description: ObjectReference names one object of a backup.
+                      properties:
+                        group:
+                          description: |-
+                            Group is the API group of the object, for example "apps"; "core"
+                            names the core group. Empty matches the kind in any group.
+                          maxLength: 253
+                          pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                          type: string
+                        kind:
+                          description: Kind of the object, for example Deployment.
+                            The case does not matter.
+                          maxLength: 63
+                          minLength: 1
+                          pattern: ^[A-Za-z][A-Za-z0-9]*$
+                          type: string
+                        name:
+                          description: Name of the object.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        namespace:
+                          description: |-
+                            Namespace of the object in the backup, before the namespace mapping;
+                            empty for a cluster-scoped object.
+                          maxLength: 63
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                      required:
+                      - kind
+                      - name
+                      type: object
+                    maxItems: 1024
+                    type: array
+                    x-kubernetes-list-type: atomic
                   includedResources:
                     description: |-
                       Resource types to include. An entry is "<resource>.<group>" (for
@@ -224,11 +272,95 @@ spec:
                       backup's manifests first (or must exist), then filled, and only then
                       are workloads restored.
                     type: boolean
+                  items:
+                    description: |-
+                      Items restores only these claims of the backup, each whole or only
+                      some of its paths, into its own claim or into another one. Empty
+                      restores every completed volume of the selected namespaces, or with
+                      manifests.includedObjects the volumes of the claims named there.
+                    items:
+                      description: |-
+                        VolumeRestoreItem selects one claim of the backup to restore: the whole
+                        volume or some of its paths, into the claim of the same name or into
+                        another claim, at its root or below a directory.
+                      properties:
+                        claim:
+                          description: Claim is the name of the PersistentVolumeClaim
+                            in the backup.
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                          type: string
+                        namespace:
+                          description: |-
+                            Namespace of the claim in the backup. The target claim is in the
+                            namespace namespaceMapping maps it to.
+                          maxLength: 63
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        paths:
+                          description: |-
+                            Paths restores only these paths of the volume: a path names a file,
+                            a link or a directory with everything below it, relative to the
+                            root of the volume ("data/db" or "/data/db"; no "*" patterns).
+                            Directories on the way that the target lacks are created; those it
+                            has are left as they are. A path the backup does not hold fails the
+                            volume before anything is written. Empty restores the whole volume.
+                          items:
+                            description: |-
+                              VolumePath is a path inside a volume, relative to its root: elements
+                              separated by "/", none of them empty, "." or "..". A leading or trailing
+                              "/" is allowed and ignored.
+                            maxLength: 4096
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: 'a path names an entry below the root of the
+                                volume: no empty, "." or ".." elements'
+                              rule: self != '/' && !self.contains('//') && !self.matches('(^|/)[.][.]?(/|$)')
+                          maxItems: 32
+                          type: array
+                          x-kubernetes-list-type: set
+                        targetClaim:
+                          description: |-
+                            TargetClaim restores into this existing claim instead of the claim
+                            of the same name, for example to compare the files of the backup
+                            with the live ones before overwriting them.
+                          maxLength: 253
+                          pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                          type: string
+                        targetPath:
+                          description: |-
+                            TargetPath restores below this directory of the target claim
+                            instead of its root; it is created when it is missing. A restore of
+                            the whole volume needs it empty unless overwrite is set.
+                          maxLength: 4096
+                          minLength: 1
+                          type: string
+                          x-kubernetes-validations:
+                          - message: 'a path names an entry below the root of the
+                              volume: no empty, "." or ".." elements'
+                            rule: self != '/' && !self.contains('//') && !self.matches('(^|/)[.][.]?(/|$)')
+                      required:
+                      - claim
+                      - namespace
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: atomic
+                    x-kubernetes-validations:
+                    - message: two items restore into the same claim
+                      rule: 'self.all(x, self.exists_one(y, y.__namespace__ == x.__namespace__
+                        && (has(y.targetClaim) ? y.targetClaim : y.claim) == (has(x.targetClaim)
+                        ? x.targetClaim : x.claim)))'
                   overwrite:
                     description: |-
                       Overwrite allows restoring into a volume that already holds files:
                       files of the backup replace files with the same path, other files
-                      stay. Without it a volume that is not empty is skipped.
+                      stay. Without it a volume that is not empty is skipped; a restore of
+                      some paths (items[].paths) restores what is missing and leaves every
+                      file, link and directory that exists as it is.
                     type: boolean
                   parallelism:
                     default: 2
@@ -309,6 +441,10 @@ spec:
                     - Workload
                     type: string
                 type: object
+                x-kubernetes-validations:
+                - message: items need volume restores enabled
+                  rule: '!has(self.items) || size(self.items) == 0 || !has(self.enabled)
+                    || self.enabled'
             required:
             - backupRef
             type: object
@@ -492,6 +628,18 @@ spec:
                           - PartiallyFailed
                           - Failed
                           - Skipped
+                          type: string
+                        skippedFiles:
+                          description: |-
+                            SkippedFiles is the number of files, directories and links of a
+                            restore of some paths that were left as they were because they exist
+                            and overwrite is not set.
+                          format: int64
+                          type: integer
+                        sourceClaim:
+                          description: |-
+                            SourceClaim is the name of the claim in the backup when it differs
+                            from Name (spec.volumes.items[].targetClaim).
                           type: string
                         sourceNamespace:
                           description: |-
