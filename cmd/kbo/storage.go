@@ -18,12 +18,16 @@ import (
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
 	"github.com/Shavell/kbo/internal/artifact"
+	"github.com/Shavell/kbo/internal/controller"
 	"github.com/Shavell/kbo/internal/incremental"
 	"github.com/Shavell/kbo/internal/layout"
 	"github.com/Shavell/kbo/internal/store"
+	"github.com/Shavell/kbo/internal/store/azure"
 	"github.com/Shavell/kbo/internal/store/crypt"
 	"github.com/Shavell/kbo/internal/store/fs"
+	"github.com/Shavell/kbo/internal/store/gcs"
 	"github.com/Shavell/kbo/internal/store/s3"
+	"github.com/Shavell/kbo/internal/store/sftp"
 )
 
 const storageUsage = `Usage: kbo storage <command> [flags] [arguments]
@@ -42,13 +46,28 @@ Commands:
                                archive) or "volume/<namespace>/<claim>" (a tar
                                archive); "-o -" writes to standard output
 
-Flags of every command:
-  --dir <path>                 the storage is a directory (a mounted export or volume)
-  --s3-endpoint <url>          the storage is a bucket; credentials are read from
+Flags of every command, for one kind of storage:
+  --dir <path>                 a directory (a mounted export or volume)
+  --s3-endpoint <url>          an S3-compatible bucket; credentials are read from
   --s3-bucket <name>           AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and
   --s3-region <name>           AWS_SESSION_TOKEN
   --s3-addressing-style <s>    Auto, Path or VirtualHosted
   --s3-ca-file <file>          PEM certificates to trust for the endpoint
+  --azure-account <name>       a container of Azure Blob Storage; credentials are
+  --azure-container <name>     read from AZURE_STORAGE_KEY (a shared key) or
+  --azure-endpoint <url>       AZURE_STORAGE_SAS_TOKEN
+  --gcs-bucket <name>          a bucket of Google Cloud Storage
+  --gcs-endpoint <url>         another endpoint, such as an emulator
+  --gcs-credentials-file <f>   the JSON key of a service account; defaults to
+                               GOOGLE_APPLICATION_CREDENTIALS. Without one, requests
+                               are not authenticated (for an emulator only)
+  --sftp-host <name>           a directory of an SFTP server; the password is read
+  --sftp-port <port>           from KBO_SFTP_PASSWORD (default port 22)
+  --sftp-path <dir>            the directory of spec.sftp.path
+  --sftp-user <name>           the user to log in as
+  --sftp-private-key <file>    a private key without a passphrase
+  --sftp-known-hosts <file>    the server's host keys (spec.sftp.knownHosts), required
+Flags of every command:
   --prefix <path>              the prefix of the BackupStorage
   --age-identity <file>        age identities of an encrypted storage
                                (the "identity" key of its encryption Secret)
@@ -59,6 +78,10 @@ Flags of every command:
 // storageFlags are the flags that say where the storage is.
 type storageFlags struct {
 	dir, endpoint, bucket, region, addressing, caFile, prefix, identity string
+	azureAccount, azureContainer, azureEndpoint                         string
+	gcsBucket, gcsEndpoint, gcsCredentials                              string
+	sftpHost, sftpPath, sftpUser, sftpPrivateKey, sftpKnownHosts        string
+	sftpPort                                                            int
 	output                                                              string
 	encryptedOnly                                                       bool
 }
@@ -70,6 +93,18 @@ func (f *storageFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.region, "s3-region", "", "")
 	fs.StringVar(&f.addressing, "s3-addressing-style", "", "")
 	fs.StringVar(&f.caFile, "s3-ca-file", "", "")
+	fs.StringVar(&f.azureAccount, "azure-account", "", "")
+	fs.StringVar(&f.azureContainer, "azure-container", "", "")
+	fs.StringVar(&f.azureEndpoint, "azure-endpoint", "", "")
+	fs.StringVar(&f.gcsBucket, "gcs-bucket", "", "")
+	fs.StringVar(&f.gcsEndpoint, "gcs-endpoint", "", "")
+	fs.StringVar(&f.gcsCredentials, "gcs-credentials-file", os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"), "")
+	fs.StringVar(&f.sftpHost, "sftp-host", "", "")
+	fs.IntVar(&f.sftpPort, "sftp-port", sftp.DefaultPort, "")
+	fs.StringVar(&f.sftpPath, "sftp-path", "", "")
+	fs.StringVar(&f.sftpUser, "sftp-user", "", "")
+	fs.StringVar(&f.sftpPrivateKey, "sftp-private-key", "", "")
+	fs.StringVar(&f.sftpKnownHosts, "sftp-known-hosts", "", "")
 	fs.StringVar(&f.prefix, "prefix", "", "")
 	fs.StringVar(&f.identity, "age-identity", "", "")
 	fs.BoolVar(&f.encryptedOnly, "encrypted-only", false, "")
@@ -77,8 +112,8 @@ func (f *storageFlags) register(fs *flag.FlagSet) {
 
 // open opens the storage the flags describe, decrypting with the age
 // identities when they are given.
-func (f *storageFlags) open() (store.Store, error) {
-	s, err := f.openRaw()
+func (f *storageFlags) open(ctx context.Context) (store.Store, error) {
+	s, err := f.openRaw(ctx)
 	if err != nil || f.identity == "" {
 		return s, err
 	}
@@ -94,13 +129,52 @@ func (f *storageFlags) open() (store.Store, error) {
 	return c, nil
 }
 
-func (f *storageFlags) openRaw() (store.Store, error) {
+func (f *storageFlags) openRaw(ctx context.Context) (store.Store, error) {
 	if err := store.ValidatePrefix(f.prefix); err != nil {
 		return nil, fmt.Errorf("--prefix: %w", err)
 	}
+	given := 0
+	for _, flag := range []string{f.dir, f.endpoint, f.azureAccount, f.gcsBucket, f.sftpHost} {
+		if flag != "" {
+			given++
+		}
+	}
 	switch {
-	case f.dir != "" && f.endpoint != "":
-		return nil, errors.New("give either --dir or --s3-endpoint, not both")
+	case given > 1:
+		return nil, errors.New("give one of --dir, --s3-endpoint, --azure-account, --gcs-bucket and --sftp-host")
+	case f.azureAccount != "":
+		return azure.New(azure.Config{
+			Account: f.azureAccount, Container: f.azureContainer, Endpoint: f.azureEndpoint, Prefix: f.prefix,
+			AccountKey: os.Getenv(controller.EnvAzureKey), SASToken: os.Getenv(controller.EnvAzureSASToken),
+		})
+	case f.gcsBucket != "":
+		cfg := gcs.Config{Bucket: f.gcsBucket, Endpoint: f.gcsEndpoint, Prefix: f.prefix}
+		if f.gcsCredentials != "" {
+			key, err := os.ReadFile(f.gcsCredentials)
+			if err != nil {
+				return nil, fmt.Errorf("--gcs-credentials-file: %w", err)
+			}
+			cfg.CredentialsJSON = key
+		}
+		return gcs.New(ctx, cfg)
+	case f.sftpHost != "":
+		if f.sftpKnownHosts == "" {
+			return nil, errors.New("--sftp-known-hosts is required: the host key of the server is always checked")
+		}
+		known, err := os.ReadFile(f.sftpKnownHosts)
+		if err != nil {
+			return nil, fmt.Errorf("--sftp-known-hosts: %w", err)
+		}
+		cfg := sftp.Config{
+			Host: f.sftpHost, Port: f.sftpPort, Path: f.sftpPath, Prefix: f.prefix, User: f.sftpUser,
+			Password: os.Getenv(controller.EnvSFTPPassword), KnownHosts: string(known),
+		}
+		if f.sftpPrivateKey != "" {
+			if cfg.PrivateKey, err = os.ReadFile(f.sftpPrivateKey); err != nil {
+				return nil, fmt.Errorf("--sftp-private-key: %w", err)
+			}
+		}
+		return sftp.New(cfg)
 	case f.dir != "":
 		return fs.New(path.Join(f.dir, f.prefix))
 	case f.endpoint != "":
@@ -118,7 +192,7 @@ func (f *storageFlags) openRaw() (store.Store, error) {
 		}
 		return s3.New(cfg)
 	}
-	return nil, errors.New("say where the storage is: --dir or --s3-endpoint with --s3-bucket")
+	return nil, errors.New("say where the storage is: --dir, --s3-endpoint, --azure-account, --gcs-bucket or --sftp-host")
 }
 
 // runStorage runs "kbo storage".
@@ -171,7 +245,7 @@ func runStorage(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		// Without keys nothing is decrypted, and nothing would be refused.
 		return usage("--encrypted-only needs --age-identity")
 	}
-	s, err := flags.open()
+	s, err := flags.open(ctx)
 	if err != nil {
 		return err
 	}

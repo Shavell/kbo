@@ -67,8 +67,8 @@ on macOS the binary is the storage tool and the MCP server.
 kbo storage <command> [flags] [arguments]
 ```
 
-Reads a storage directly: the bucket, the NFS export or the volume a
-BackupStorage points at. It needs no cluster and no running operator,
+Reads a storage directly: the bucket, the container, the SFTP
+directory, the NFS export or the volume a BackupStorage points at. It needs no cluster and no running operator,
 only read access to the storage, so it is how a datastore snapshot
 reaches a control-plane node when the cluster is gone. It never writes
 to the storage. Settings are also listed in
@@ -108,22 +108,39 @@ chain and the missing backup.
 | `--s3-region <name>` | string | `us-east-1` | The bucket's region |
 | `--s3-addressing-style <s>` | string | `Auto` | `Auto`, `Path` or `VirtualHosted` |
 | `--s3-ca-file <file>` | string | | PEM certificates to trust for the endpoint, in addition to the system ones |
+| `--azure-account <name>` | string | | The storage is a container of this Azure storage account |
+| `--azure-container <name>` | string | | The container; required with `--azure-account` |
+| `--azure-endpoint <url>` | string | `https://<account>.blob.core.windows.net` | The account's Blob service, as in `spec.azure.endpoint` |
+| `--gcs-bucket <name>` | string | | The storage is this Google Cloud Storage bucket |
+| `--gcs-endpoint <url>` | string | Google's | The JSON API, as in `spec.gcs.endpoint` |
+| `--gcs-credentials-file <file>` | string | `$GOOGLE_APPLICATION_CREDENTIALS` | The JSON key of a service account. Without one, requests are not authenticated: for an emulator only |
+| `--sftp-host <name>` | string | | The storage is a directory of this SFTP server |
+| `--sftp-port <port>` | int | `22` | The port of its SSH service |
+| `--sftp-path <dir>` | string | | The directory of `spec.sftp.path` |
+| `--sftp-user <name>` | string | | The user to log in as |
+| `--sftp-private-key <file>` | string | | A private key without a passphrase; tried before the password |
+| `--sftp-known-hosts <file>` | string | | Required with `--sftp-host`: the server's host keys, in the format of `spec.sftp.knownHosts`. The host key is always checked |
 | `--prefix <path>` | string | `""` | The `spec.prefix` of the BackupStorage |
 | `--age-identity <file>` | string | | Age identities of an encrypted storage, one per line: the `identity` key of its encryption Secret |
 | `--encrypted-only` | bool | `false` | With `--age-identity`: refuse objects that are not encrypted, like `spec.encryption.readUnencrypted: false` |
 | `-o <file>` | string | | `download` only, required: the output file, `-` for standard output |
 
-Give exactly one of `--dir` and `--s3-endpoint`. There is no flag to skip
-TLS verification; use `--s3-ca-file` for a private certificate
-authority.
+Give exactly one of `--dir`, `--s3-endpoint`, `--azure-account`,
+`--gcs-bucket` and `--sftp-host`. There is no flag to skip TLS
+verification or the check of an SFTP server's host key; use
+`--s3-ca-file` for a private certificate authority.
 
-Environment, for S3 only:
+Environment:
 
 | Variable | Meaning |
 |---|---|
-| `AWS_ACCESS_KEY_ID` | Access key; required |
-| `AWS_SECRET_ACCESS_KEY` | Secret key; required |
-| `AWS_SESSION_TOKEN` | Session token of temporary credentials; optional |
+| `AWS_ACCESS_KEY_ID` | S3: access key; required |
+| `AWS_SECRET_ACCESS_KEY` | S3: secret key; required |
+| `AWS_SESSION_TOKEN` | S3: session token of temporary credentials; optional |
+| `AZURE_STORAGE_KEY` | Azure: a shared key of the account; give it or `AZURE_STORAGE_SAS_TOKEN` |
+| `AZURE_STORAGE_SAS_TOKEN` | Azure: a shared access signature with read and list on the container |
+| `GOOGLE_APPLICATION_CREDENTIALS` | GCS: the default of `--gcs-credentials-file` |
+| `KBO_SFTP_PASSWORD` | SFTP: the password; optional with `--sftp-private-key` |
 
 ### Examples
 
@@ -137,6 +154,30 @@ kbo storage show nightly-20261208020000 $S3
 kbo storage verify nightly-20261208020000 $S3
 kbo storage download nightly-20261208020000 etcd -o snapshot.db $S3
 kbo storage download nightly-20261208020000 manifests -o - $S3 | tar -tf - | head
+```
+
+A container of Azure Blob Storage, with a SAS token that may read and
+list:
+
+```bash
+export AZURE_STORAGE_SAS_TOKEN='sv=…&sp=rl&sig=…'
+kbo storage list --azure-account kbobackups --azure-container backups --prefix clusters/production
+```
+
+A bucket of Google Cloud Storage, with a service account key:
+
+```bash
+kbo storage verify nightly-20261208020000 --gcs-bucket kbo-backups \
+  --gcs-credentials-file kbo-backups-key.json --prefix clusters/production
+```
+
+A directory of an SFTP server; `known_hosts` holds the line of
+`spec.sftp.knownHosts`:
+
+```bash
+kbo storage download nightly-20261208020000 etcd -o snapshot.db \
+  --sftp-host files.example.com --sftp-path /backups --sftp-user kbo \
+  --sftp-private-key ~/.ssh/kbo-backup --sftp-known-hosts known_hosts --prefix clusters/production
 ```
 
 An NFS export, mounted read-only on the machine first:
@@ -313,7 +354,7 @@ entirely through its environment; it takes no flags.
 
 | Variable | Meaning |
 |---|---|
-| `KBO_STORE` | `s3` or `fs`; required |
+| `KBO_STORE` | `s3`, `azure`, `gcs`, `sftp` or `fs`; required |
 | `KBO_STORE_PREFIX` | The storage's `spec.prefix` |
 | `KBO_READ_ONLY` | `true` for a read-only storage: nothing is written or swept |
 | `KBO_FS_ROOT` | `fs`: the mounted export or volume (`/storage`); required |
@@ -321,6 +362,13 @@ entirely through its environment; it takes no flags.
 | `KBO_S3_CA_FILE` | `s3`: extra PEM certificates to trust |
 | `KBO_S3_INSECURE_SKIP_TLS_VERIFY` | `s3`: `true` skips certificate verification |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | `s3`: credentials, from the storage's Secret |
+| `KBO_AZURE_ACCOUNT`, `KBO_AZURE_CONTAINER`, `KBO_AZURE_ENDPOINT` | `azure`: the container |
+| `AZURE_STORAGE_KEY`, `AZURE_STORAGE_SAS_TOKEN` | `azure`: one of them, from the storage's Secret |
+| `KBO_GCS_BUCKET`, `KBO_GCS_ENDPOINT` | `gcs`: the bucket |
+| `KBO_GCS_CREDENTIALS` | `gcs`: the service account's JSON key itself, from the storage's Secret; required |
+| `KBO_SFTP_HOST`, `KBO_SFTP_PORT`, `KBO_SFTP_PATH`, `KBO_SFTP_USER` | `sftp`: the server, the directory and the login |
+| `KBO_SFTP_KNOWN_HOSTS` | `sftp`: the server's host keys (`spec.sftp.knownHosts`); required |
+| `KBO_SFTP_PASSWORD`, `KBO_SFTP_PRIVATE_KEY` | `sftp`: the password and the private key itself, from the storage's Secret; at least one |
 | `KBO_TOKEN_KEY` | File with the key that signs the agents' tokens; required |
 | `KBO_READER_TOKEN_KEY` | File with the reader key (read tokens of the MCP server); optional |
 | `KBO_TLS_CERT`, `KBO_TLS_KEY` | Files of the gateway's certificate and key; required |
@@ -328,8 +376,9 @@ entirely through its environment; it takes no flags.
 | `KBO_AGE_IDENTITY_FILE`, `KBO_AGE_RECIPIENTS_FILE` | Age keys of an encrypted storage |
 | `KBO_AGE_READ_UNENCRYPTED` | `false` refuses objects that are not encrypted |
 
-A writable gateway removes, at start, temporary files and pending
-multipart uploads older than 24 hours that interrupted uploads left. It
+A writable gateway removes, at start, temporary files (`fs`, `sftp`) and
+pending multipart uploads (`s3`) older than 24 hours that interrupted
+uploads left. It
 logs JSON lines to standard error and never logs credentials or tokens.
 
 ## kbo agent (internal)

@@ -3,6 +3,7 @@ package controller
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 
@@ -54,6 +55,17 @@ func storageTarget(spec *kbov1.BackupStorageSpec) string {
 		target = "nfs://" + spec.NFS.Server + spec.NFS.Path
 	case spec.PVC != nil:
 		target = "pvc://" + spec.PVC.ClaimName
+	case spec.Azure != nil:
+		target = "azure://" + spec.Azure.Account + "/" + spec.Azure.Container
+	case spec.GCS != nil:
+		target = "gs://" + spec.GCS.Bucket
+	case spec.SFTP != nil:
+		sftp := spec.SFTP
+		dir := sftp.Path
+		if !strings.HasPrefix(dir, "/") {
+			dir = "/~/" + dir // relative to the login directory
+		}
+		target = fmt.Sprintf("sftp://%s@%s%s", sftp.Username, net.JoinHostPort(sftp.Host, strconv.Itoa(int(sftp.PortOrDefault()))), dir)
 	}
 	if spec.Prefix != "" {
 		target = strings.TrimSuffix(target, "/") + "/" + spec.Prefix
@@ -181,16 +193,52 @@ func (c *Config) gatewayDeployment(storage *kbov1.BackupStorage, configHash stri
 		mounts = append(mounts, corev1.VolumeMount{Name: "encryption", MountPath: EncryptionPath, ReadOnly: true})
 	}
 
+	// secretEnv reads one key of a credentials Secret into the environment.
+	secretEnv := func(secret, env, key string, optional bool) corev1.EnvVar {
+		return corev1.EnvVar{Name: env, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: secret},
+			Key:                  key,
+			Optional:             new(optional),
+		}}}
+	}
 	switch {
+	case spec.Azure != nil:
+		azure := spec.Azure
+		secret := azure.CredentialsSecretRef.Name
+		// The controller checked that exactly one of the keys is there.
+		env = append(env,
+			corev1.EnvVar{Name: EnvStoreType, Value: "azure"},
+			corev1.EnvVar{Name: EnvAzureAccount, Value: azure.Account},
+			corev1.EnvVar{Name: EnvAzureContainer, Value: azure.Container},
+			corev1.EnvVar{Name: EnvAzureEndpoint, Value: azure.Endpoint},
+			secretEnv(secret, EnvAzureKey, SecretKeyAzureAccountKey, true),
+			secretEnv(secret, EnvAzureSASToken, SecretKeyAzureSASToken, true),
+		)
+	case spec.GCS != nil:
+		gcs := spec.GCS
+		env = append(env,
+			corev1.EnvVar{Name: EnvStoreType, Value: "gcs"},
+			corev1.EnvVar{Name: EnvGCSBucket, Value: gcs.Bucket},
+			corev1.EnvVar{Name: EnvGCSEndpoint, Value: gcs.Endpoint},
+			secretEnv(gcs.CredentialsSecretRef.Name, EnvGCSCredentials, SecretKeyGCSServiceAccountKey, false),
+		)
+	case spec.SFTP != nil:
+		sftp := spec.SFTP
+		secret := sftp.CredentialsSecretRef.Name
+		env = append(env,
+			corev1.EnvVar{Name: EnvStoreType, Value: "sftp"},
+			corev1.EnvVar{Name: EnvSFTPHost, Value: sftp.Host},
+			corev1.EnvVar{Name: EnvSFTPPort, Value: strconv.Itoa(int(sftp.PortOrDefault()))},
+			corev1.EnvVar{Name: EnvSFTPPath, Value: sftp.Path},
+			corev1.EnvVar{Name: EnvSFTPUser, Value: sftp.Username},
+			corev1.EnvVar{Name: EnvSFTPKnownHosts, Value: sftp.KnownHosts},
+			// The controller checked that at least one of them is there.
+			secretEnv(secret, EnvSFTPPassword, SecretKeySFTPPassword, true),
+			secretEnv(secret, EnvSFTPPrivateKey, SecretKeySFTPPrivateKey, true),
+		)
 	case spec.S3 != nil:
 		s3 := spec.S3
-		secretEnv := func(env, key string, optional bool) corev1.EnvVar {
-			return corev1.EnvVar{Name: env, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: s3.CredentialsSecretRef.Name},
-				Key:                  key,
-				Optional:             new(optional),
-			}}}
-		}
+		secret := s3.CredentialsSecretRef.Name
 		env = append(env,
 			corev1.EnvVar{Name: EnvStoreType, Value: "s3"},
 			corev1.EnvVar{Name: EnvS3Endpoint, Value: s3.Endpoint},
@@ -198,9 +246,9 @@ func (c *Config) gatewayDeployment(storage *kbov1.BackupStorage, configHash stri
 			corev1.EnvVar{Name: EnvS3Region, Value: s3.Region},
 			corev1.EnvVar{Name: EnvS3Addressing, Value: string(s3.AddressingStyle)},
 			corev1.EnvVar{Name: EnvS3SkipTLSVerify, Value: strconv.FormatBool(s3.InsecureSkipTLSVerify)},
-			secretEnv(EnvS3AccessKey, SecretKeyAccessKeyID, false),
-			secretEnv(EnvS3SecretKey, SecretKeySecretAccessKey, false),
-			secretEnv(EnvS3SessionToken, SecretKeySessionToken, true),
+			secretEnv(secret, EnvS3AccessKey, SecretKeyAccessKeyID, false),
+			secretEnv(secret, EnvS3SecretKey, SecretKeySecretAccessKey, false),
+			secretEnv(secret, EnvS3SessionToken, SecretKeySessionToken, true),
 		)
 		if ref := s3.CABundleSecretRef; ref != nil {
 			env = append(env, corev1.EnvVar{Name: EnvS3CAFile, Value: CABundlePath + "/" + SecretKeyCACert})

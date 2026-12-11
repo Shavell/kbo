@@ -13,7 +13,7 @@ to the category `kbo`, so `kubectl get kbo` lists every one of them.
 
 | Kind | Short name | What it is |
 |---|---|---|
-| BackupStorage | `kbst` | A destination: an S3-compatible bucket, an NFS export or a PersistentVolumeClaim, with an optional `prefix` |
+| BackupStorage | `kbst` | A destination: an S3-compatible bucket, an Azure Blob Storage container, a Google Cloud Storage bucket, a directory of an SFTP server, an NFS export or a PersistentVolumeClaim, with an optional `prefix` |
 | Backup | `kbb` | One backup run into one storage; its spec cannot be changed after it was created |
 | BackupSchedule | `kbs` | A cron schedule that creates Backups from a template, and the retention that deletes old ones |
 | Restore | `kbr` | One restore run from one Backup; its spec cannot be changed either |
@@ -38,9 +38,13 @@ kinds of pods; together they are **the operator**.
   runs the hooks and writes the status of every object.
 - A **storage gateway** per BackupStorage, the Deployment and Service
   `kbo-gateway-<storage>` in the operator namespace. It is the only pod
-  that holds the storage's credentials or mounts it. The storage is
-  `Ready` while the gateway's probe can write, read back and delete a
-  small object (a read-only storage is only listed).
+  that holds the storage's credentials or mounts it. Every destination
+  looks the same to the rest of kbo: objects under keys, written whole or
+  not at all. Object storages (S3, Azure, GCS) commit an upload only
+  when it is complete; file destinations (SFTP, NFS, a claim) write a
+  temporary file and rename it. The storage is `Ready` while the
+  gateway's probe can write, read back and delete a small object (a
+  read-only storage is only listed).
 - **Agents**, Jobs that each do one piece of a run and end:
 
 | Agent | Runs in | Does |
@@ -388,7 +392,7 @@ imports and restores; it never writes or deletes.
 | Parent | The earlier copy an incremental copy is based on |
 | Part | One of the datastore, manifests and volumes of a backup |
 | Phase | The state of a run, part, volume or hook, in `status.phase` |
-| Prefix | The directory below a bucket, export or claim that a BackupStorage uses; also the scope of a token |
+| Prefix | The directory below a bucket, container, export, claim or SFTP directory that a BackupStorage uses; also the scope of a token |
 | Retention | The keep rules of a schedule |
 | Snapshot | A CSI VolumeSnapshot that a claim is read from; also the datastore snapshot |
 | Token | A signed permission for one prefix, one access level and a limited time |

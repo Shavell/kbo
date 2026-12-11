@@ -14,6 +14,14 @@ updates:
         patterns: ["k8s.io/*", "sigs.k8s.io/*"]
       etcd:
         patterns: ["go.etcd.io/*"]
+    ignore:
+      # azblob v1.8.1 and later link github.com/apache/arrow-go for an
+      # opt-in listing format that kbo does not use: about 4.7 MB more in
+      # every binary and image. The fixes since v1.8.0 are in code kbo does
+      # not call; azcore, which does the requests, is updated as usual.
+      # Lift this when a release drops the dependency or fixes code kbo uses.
+      - dependency-name: github.com/Azure/azure-sdk-for-go/sdk/storage/azblob
+        versions: [">= 1.8.1"]
 
   - package-ecosystem: npm
     directory: /kubebench-plugin

@@ -17,6 +17,12 @@ const (
 	StorageTypeNFS StorageType = "NFS"
 	// StorageTypePVC is a PersistentVolumeClaim of the operator namespace.
 	StorageTypePVC StorageType = "PVC"
+	// StorageTypeAzure is a container of Azure Blob Storage.
+	StorageTypeAzure StorageType = "Azure"
+	// StorageTypeGCS is a bucket of Google Cloud Storage.
+	StorageTypeGCS StorageType = "GCS"
+	// StorageTypeSFTP is a directory of an SFTP server.
+	StorageTypeSFTP StorageType = "SFTP"
 )
 
 // DefaultSyncPeriod is how often a storage is scanned for backups to import
@@ -24,8 +30,8 @@ const (
 const DefaultSyncPeriod = 10 * time.Minute
 
 // BackupStorageSpec describes where backups are stored. Exactly one of s3,
-// nfs and pvc is set.
-// +kubebuilder:validation:XValidation:rule="(has(self.s3) ? 1 : 0) + (has(self.nfs) ? 1 : 0) + (has(self.pvc) ? 1 : 0) == 1",message="exactly one of s3, nfs and pvc must be set"
+// nfs, pvc, azure, gcs and sftp is set.
+// +kubebuilder:validation:XValidation:rule="(has(self.s3) ? 1 : 0) + (has(self.nfs) ? 1 : 0) + (has(self.pvc) ? 1 : 0) + (has(self.azure) ? 1 : 0) + (has(self.gcs) ? 1 : 0) + (has(self.sftp) ? 1 : 0) == 1",message="exactly one of s3, nfs, pvc, azure, gcs and sftp must be set"
 type BackupStorageSpec struct {
 	// S3 stores backups in a bucket of an S3-compatible object storage.
 	// +optional
@@ -40,9 +46,22 @@ type BackupStorageSpec struct {
 	// +optional
 	PVC *PVCStorageSpec `json:"pvc,omitempty"`
 
-	// Prefix is a path below the bucket, export or volume under which
-	// everything is stored, for example "clusters/production". Use a prefix
-	// per cluster when several clusters share one destination.
+	// Azure stores backups in a container of Azure Blob Storage.
+	// +optional
+	Azure *AzureStorageSpec `json:"azure,omitempty"`
+
+	// GCS stores backups in a bucket of Google Cloud Storage.
+	// +optional
+	GCS *GCSStorageSpec `json:"gcs,omitempty"`
+
+	// SFTP stores backups in a directory of an SFTP server.
+	// +optional
+	SFTP *SFTPStorageSpec `json:"sftp,omitempty"`
+
+	// Prefix is a path below the bucket, container, export, volume or
+	// directory under which everything is stored, for example
+	// "clusters/production". Use a prefix per cluster when several clusters
+	// share one destination.
 	// +optional
 	// +kubebuilder:validation:MaxLength=512
 	// +kubebuilder:validation:Pattern=`^([A-Za-z0-9][A-Za-z0-9._-]*)(/[A-Za-z0-9][A-Za-z0-9._-]*)*$|^$`
@@ -156,6 +175,112 @@ type PVCStorageSpec struct {
 	ClaimName string `json:"claimName"`
 }
 
+// AzureStorageSpec describes a container of Azure Blob Storage.
+type AzureStorageSpec struct {
+	// Account is the name of the storage account.
+	// +kubebuilder:validation:MinLength=3
+	// +kubebuilder:validation:MaxLength=24
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]+$`
+	Account string `json:"account"`
+
+	// Container that holds the backups. It must exist.
+	// +kubebuilder:validation:MinLength=3
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9](-?[a-z0-9])*$`
+	Container string `json:"container"`
+
+	// Endpoint is the URL of the account's Blob service. Defaults to
+	// "https://<account>.blob.core.windows.net". Set it for another cloud,
+	// for example "https://<account>.blob.core.usgovcloudapi.net", or for an
+	// emulator that addresses accounts by path, for example
+	// "http://blob-emulator:10000/<account>".
+	// +optional
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https?://[^\s?#]+$`
+	Endpoint string `json:"endpoint,omitempty"`
+
+	// CredentialsSecretRef names a Secret in the operator namespace with
+	// exactly one of the keys "accountKey" (a shared key of the account)
+	// and "sasToken" (a shared access signature that allows read, add,
+	// create, write, delete and list on the container).
+	CredentialsSecretRef SecretReference `json:"credentialsSecretRef"`
+}
+
+// GCSStorageSpec describes a bucket of Google Cloud Storage.
+type GCSStorageSpec struct {
+	// Bucket that holds the backups. It must exist.
+	// +kubebuilder:validation:MinLength=3
+	// +kubebuilder:validation:MaxLength=222
+	// +kubebuilder:validation:Pattern=`^[a-z0-9][a-z0-9._-]*[a-z0-9]$`
+	Bucket string `json:"bucket"`
+
+	// Endpoint is the URL of the JSON API, for a private endpoint or an
+	// emulator, for example "http://gcs-emulator:4443". When the URL has no
+	// path, "/storage/v1/" is appended. Defaults to Google's endpoint.
+	// +optional
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https?://[^\s?#]+$`
+	Endpoint string `json:"endpoint,omitempty"`
+
+	// CredentialsSecretRef names a Secret in the operator namespace with
+	// the key "serviceAccountKey": the JSON key of a service account that
+	// may read, create and delete objects in the bucket.
+	CredentialsSecretRef SecretReference `json:"credentialsSecretRef"`
+}
+
+// SFTPStorageSpec describes a directory of an SFTP server. The server's
+// host key is always verified against knownHosts.
+type SFTPStorageSpec struct {
+	// Host is the host name or IP address of the server.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[^\s/@\[\]]+$`
+	Host string `json:"host"`
+
+	// Port of the server's SSH service.
+	// +optional
+	// +kubebuilder:default=22
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port int32 `json:"port,omitempty"`
+
+	// Path is the directory that holds the backups, absolute or relative
+	// to the login directory, for example "/upload/backups". It must exist.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=1024
+	Path string `json:"path"`
+
+	// Username to log in as.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	Username string `json:"username"`
+
+	// CredentialsSecretRef names a Secret in the operator namespace with
+	// the key "password", the key "privateKey" (a private key without a
+	// passphrase, in OpenSSH or PEM format) or both; the key is tried
+	// first.
+	CredentialsSecretRef SecretReference `json:"credentialsSecretRef"`
+
+	// KnownHosts pins the server's host key: lines in the format of an
+	// OpenSSH known_hosts file, as "ssh-keyscan -p <port> <host>" prints
+	// them, or bare public keys ("ssh-ed25519 AAAA…"), which stand for
+	// this server whatever its name. "@cert-authority" lines accept host
+	// certificates of that authority, "@revoked" lines refuse a key. The
+	// connection is refused unless the server proves one of the keys;
+	// host key verification cannot be turned off.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=65536
+	KnownHosts string `json:"knownHosts"`
+}
+
+// PortOrDefault returns the port, 22 when it is not set.
+func (s *SFTPStorageSpec) PortOrDefault() int32 {
+	if s.Port == 0 {
+		return 22
+	}
+	return s.Port
+}
+
 // EncryptionSpec configures the encryption of a storage's objects with
 // age: X25519 public-key encryption with authenticated chunks.
 type EncryptionSpec struct {
@@ -237,7 +362,7 @@ type BackupStorageStatus struct {
 	// +optional
 	Phase BackupStoragePhase `json:"phase,omitempty"`
 
-	// Type is the kind of destination: S3, NFS or PVC.
+	// Type is the kind of destination: S3, NFS, PVC, Azure, GCS or SFTP.
 	// +optional
 	Type StorageType `json:"type,omitempty"`
 
@@ -246,7 +371,8 @@ type BackupStorageStatus struct {
 	Encrypted bool `json:"encrypted,omitempty"`
 
 	// Target is a display form of the destination, for example
-	// "s3://bucket/prefix" or "nfs://server/path".
+	// "s3://bucket/prefix", "nfs://server/path" or
+	// "sftp://user@host:22/path".
 	// +optional
 	Target string `json:"target,omitempty"`
 
@@ -281,9 +407,11 @@ type BackupStorageStatus struct {
 }
 
 // BackupStorage is a destination for backups: a bucket of an S3-compatible
-// object storage, a directory of an NFS export or a PersistentVolumeClaim.
-// The operator runs one storage gateway pod per BackupStorage; it is the
-// only pod that holds the credentials or mounts the destination.
+// object storage, a directory of an NFS export, a PersistentVolumeClaim, a
+// container of Azure Blob Storage, a bucket of Google Cloud Storage or a
+// directory of an SFTP server. The operator runs one storage gateway pod
+// per BackupStorage; it is the only pod that holds the credentials or
+// mounts the destination.
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
@@ -321,6 +449,12 @@ func (s *BackupStorageSpec) Type() StorageType {
 		return StorageTypeNFS
 	case s.PVC != nil:
 		return StorageTypePVC
+	case s.Azure != nil:
+		return StorageTypeAzure
+	case s.GCS != nil:
+		return StorageTypeGCS
+	case s.SFTP != nil:
+		return StorageTypeSFTP
 	}
 	return ""
 }

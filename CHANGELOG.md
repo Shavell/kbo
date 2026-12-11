@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Azure Blob Storage destination: `spec.azure` of a BackupStorage names
+  an account, a container and optionally an endpoint (another cloud, a
+  private endpoint or an emulator), with a Secret holding either a
+  shared key (`accountKey`) or a SAS token (`sasToken`). Objects are
+  block blobs uploaded in 8 MiB blocks and committed at the end, so an
+  interrupted upload leaves nothing visible; the signature of a SAS
+  token never appears in an error.
+- Google Cloud Storage destination: `spec.gcs` names a bucket and
+  optionally an endpoint, with a Secret holding the JSON key of a
+  service account (`serviceAccountKey`); other credential types are
+  refused. Objects are written as resumable uploads in 16 MiB chunks.
+- SFTP destination: `spec.sftp` names a host, port, directory and user,
+  with a Secret holding a password, a private key or both, and the
+  required `knownHosts` that pins the server's host key (known_hosts
+  lines with hashed names, wildcards, `@cert-authority` and `@revoked`,
+  or bare keys). The host key is always checked. Objects are written
+  under a temporary name and renamed into place.
+- The new BackupStorage condition reason `KnownHostsInvalid`, and
+  `SecretInvalid` for Azure, GCS and SFTP credentials that cannot be
+  used (both or neither Azure key, a credential that is not a service
+  account key, a private key with a passphrase).
+- `kbo storage` reads the new destinations: `--azure-account`,
+  `--azure-container`, `--azure-endpoint` (credentials from
+  `AZURE_STORAGE_KEY` or `AZURE_STORAGE_SAS_TOKEN`); `--gcs-bucket`,
+  `--gcs-endpoint`, `--gcs-credentials-file`; `--sftp-host`,
+  `--sftp-port`, `--sftp-path`, `--sftp-user`, `--sftp-private-key` and
+  the required `--sftp-known-hosts` (a password from
+  `KBO_SFTP_PASSWORD`). Encryption works on every one of them.
+- `make e2e-destinations` (`test/e2e/destinations.sh`, also a CI job):
+  backups, restores and `kbo storage verify` through each new
+  destination against emulators, plain and encrypted.
+
+### Changed
+
+- The `kbo` binary grows from 56 MiB to 61 MiB with the three new
+  destinations.
+
+### Security
+
+- The binary and the image are built with Go 1.27.5 and
+  golang.org/x/net v0.64.0, which fix GO-2026-7037, GO-2026-7038,
+  GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052.
+
 ## [0.6.1] - 2026-12-10
 
 ### Added

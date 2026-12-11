@@ -17,7 +17,8 @@ Goals, in priority order:
 4. **Coverage** — the cluster datastore (etcd, or the SQLite database of a
    single-server k3s cluster), the cluster's objects as cleaned manifests
    and the contents of PersistentVolumeClaims of any provisioner, to
-   S3-compatible object storage, an NFS export or a volume.
+   S3-compatible object storage, Azure Blob Storage, Google Cloud
+   Storage, an SFTP server, an NFS export or a volume.
 5. **Distribution** — one image and one binary; Helm chart and a plain
    manifest; k3s, k3d and kubeadm clusters.
 
@@ -70,7 +71,7 @@ Group `kbo.kubebench.io`, version `v1alpha1`, all kinds cluster-scoped
 
 | Kind | Short | Meaning |
 |---|---|---|
-| `BackupStorage` | `kbst` | a destination: `s3`, `nfs` or `pvc` |
+| `BackupStorage` | `kbst` | a destination: `s3`, `nfs`, `pvc`, `azure`, `gcs` or `sftp` (a CEL rule allows exactly one) |
 | `Backup` | `kbb` | one backup run; the spec is immutable |
 | `BackupSchedule` | `kbs` | cron schedule, Backup template, retention |
 | `Restore` | `kbr` | one restore run from a Backup; the spec is immutable |
@@ -204,9 +205,10 @@ Package `internal/gateway`; the package comment lists the protocol.
 
 - One gateway Deployment (one replica, strategy `Recreate`) and Service
   `kbo-gateway-<storage>` per BackupStorage, port 8443, TLS 1.3.
-- It is the only pod with the storage's credentials (S3: environment from
-  the credentials Secret) or mount (NFS, PVC: mounted at `/storage`). It
-  has no Kubernetes API access (`automountServiceAccountToken: false`).
+- It is the only pod with the storage's credentials (S3, Azure, GCS,
+  SFTP: environment from the credentials Secret) or mount (NFS, PVC:
+  mounted at `/storage`). It has no Kubernetes API access
+  (`automountServiceAccountToken: false`).
 - The manager keeps a Secret `kbo-gateway-<storage>` with a signing key
   (32 random bytes) and a self-signed certificate for the Service's DNS
   names. Clients trust exactly that certificate; it is re-issued 30 days
@@ -259,6 +261,55 @@ Package `internal/gateway`; the package comment lists the protocol.
 - **Files** (`internal/store/fs`): all operations are confined to the root
   directory (`os.Root`); an object is written to a temporary file, synced
   and renamed; directories `0750`, files `0640`.
+- **Azure Blob Storage** (`internal/store/azure`): block blobs in the
+  container `spec.azure.container` of the account, below
+  `spec.azure.endpoint` (default `https://<account>.blob.core.windows.net`);
+  credentials are a shared key (`accountKey`) or a SAS token
+  (`sasToken`), exactly one, which the controller checks. A stream is
+  staged in blocks of 8 MiB, two in flight, and committed as a block list
+  at the end; a stream that ends within the first block is one request.
+  An upload that fails before the commit leaves no blob and an existing
+  blob unchanged; its uncommitted blocks expire in the service after a
+  week. `DeletePrefix` lists the blobs below the prefix and deletes them,
+  eight at a time. Errors carry no SAS signature. Service error codes map
+  to the store's errors (`BlobNotFound` → not found, `ContainerNotFound`
+  → unavailable, authentication and authorization failures →
+  unauthorized, throttling and server errors → unavailable).
+- **Google Cloud Storage** (`internal/store/gcs`): the JSON API through
+  Google's generated client (`google.golang.org/api/storage/v1`), at
+  `spec.gcs.endpoint` when set (`/storage/v1/` appended to a URL without
+  a path); credentials are the JSON key of a service account, and no
+  other credential type is accepted (a credential configuration of
+  another type can run a program or fetch a URL). A stream that ends
+  within the first 16 MiB chunk is one request; a longer one a resumable
+  upload in 16 MiB chunks, one chunk in memory, with a CRC32C of the
+  whole object sent with the last chunk. The object appears only with
+  that last chunk: a stream that fails or a context that ends stops the
+  upload before it. Uploads are retried even though they are not
+  conditional (every write replaces the object with the same bytes).
+  A read asks for the object's generation and then reads exactly that
+  generation. Other calls are retried at most four times (about 15 s,
+  throttling, server errors and network failures only), so a storage
+  that is gone is reported within one probe. A 404 of a listing or an
+  upload means a missing bucket (unavailable), of an object a missing
+  object. Telemetry of the client is turned off.
+- **SFTP** (`internal/store/sftp`): files below `spec.sftp.path` (it
+  must exist; relative paths start at the login directory) on one SSH
+  connection that the gateway opens on first use, checks every 20 s
+  (`keepalive@openssh.com`, closed after 15 s without an answer) and
+  replaces when it broke; a call that may be repeated is repeated once on
+  the new connection. The host key must be one of `spec.sftp.knownHosts`
+  (known_hosts lines with patterns, hashed names, `[host]:port`,
+  `@cert-authority` and `@revoked`, or bare keys); the client asks only
+  for the host key algorithms the pinned keys can check, and nothing
+  turns the check off. Login with the private key, then the password. An
+  object is written to `<name>~<random>.tmp` (`~` is not allowed in keys,
+  so it never collides with an object and is never listed), flushed with
+  `fsync@openssh.com` when offered, and renamed with
+  `posix-rename@openssh.com` (without the extension the old object is
+  removed first); directories `0750`, files `0640` where the server
+  allows it. The gateway removes temporary files older than a day at
+  start, as for files.
 
 ## 5. Agents
 
@@ -802,8 +853,12 @@ cached.
 ### 6.1 BackupStorage
 
 1. Validate the references (credentials Secret with both keys, CA bundle
-   key, claim). A missing one: `Ready=False`, reason `SecretNotFound` or
-   `ClaimNotFound`.
+   key, claim; for Azure exactly one of `accountKey` and a well-formed
+   `sasToken`; for GCS a `serviceAccountKey` of the type
+   `service_account`; for SFTP a `password` or a `privateKey` without a
+   passphrase, and `knownHosts` with a key for the server). A missing
+   one: `Ready=False`, reason `SecretNotFound` or `ClaimNotFound`; an
+   unusable one `SecretInvalid` or `KnownHostsInvalid`.
 2. Ensure the gateway Secret, the storage's entries in `kbo-read-access`
    (§4), the NFS volume pair, the Deployment and the Service. The pod template carries a checksum of everything it depends
    on, so a change of credentials restarts the gateway.
@@ -947,7 +1002,13 @@ holds files while `volumes.overwrite` is not set is the one case of
 `kbo storage` reads a storage directly (`--s3-endpoint`, `--s3-bucket`,
 `--s3-region`, `--s3-addressing-style`, `--s3-ca-file`, credentials from
 `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`; or
-`--dir`; `--prefix`). With `--age-identity <file>` it decrypts a
+`--azure-account`, `--azure-container`, `--azure-endpoint` with
+`AZURE_STORAGE_KEY` or `AZURE_STORAGE_SAS_TOKEN`; or `--gcs-bucket`,
+`--gcs-endpoint`, `--gcs-credentials-file` (default
+`GOOGLE_APPLICATION_CREDENTIALS`); or `--sftp-host`, `--sftp-port`,
+`--sftp-path`, `--sftp-user`, `--sftp-private-key`, the required
+`--sftp-known-hosts` and `KBO_SFTP_PASSWORD`; or `--dir`; exactly one of
+them; `--prefix`). With `--age-identity <file>` it decrypts a
 storage with `spec.encryption` with those identities, and
 `--encrypted-only` then refuses unencrypted objects like
 `readUnencrypted: false`:
@@ -1006,7 +1067,9 @@ cluster is gone.
   labels. CRDs are generated by controller-gen into `config/crd` and
   copied into the chart.
 - Unit tests next to the code; every `store.Store` implementation passes
-  `store/storetest`. Controllers are tested with a fake client and the
+  `store/storetest`: the Azure, GCS and SFTP stores against emulators in
+  Docker (images pinned by digest; skipped without Docker or with
+  `KBO_TEST_DOCKER=0`), plain and encrypted. Controllers are tested with a fake client and the
   status subresource.
 - End-to-end tests (`test/e2e`, `make e2e`) run on k3d with an S3 server
   and an NFS server in containers: backup and restore of a workload with
@@ -1031,6 +1094,13 @@ cluster is gone.
   incremental backup (the rows, the files and the objects must equal the
   final state, the database passes amcheck) and an older backup into
   another namespace (exactly the rows written before its freeze).
+  `make e2e-destinations` (`test/e2e/destinations.sh`) runs emulators of
+  Azure Blob Storage and Google Cloud Storage (with a stand-in token
+  endpoint for its service account key) and an SFTP server on the
+  cluster's network: one storage of each and an encrypted SFTP storage
+  back up and restore a namespace with a claim, `kbo storage verify`
+  checks each backup, a wrong host key pin keeps a storage from being
+  ready, and deleting the backups deletes their data.
   `make e2e-upgrade` (`test/e2e/upgrade.sh`) installs an older release
   (`KBO_UPGRADE_FROM`, default v0.4.0) built from its tag, takes backups
   to S3 and NFS, plain and encrypted, upgrades with `helm upgrade

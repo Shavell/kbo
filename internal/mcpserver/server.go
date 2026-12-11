@@ -32,7 +32,7 @@ type Options struct {
 const instructions = `kbo backs up a Kubernetes cluster: the datastore (etcd or the SQLite
 database of k3s), every object as cleaned YAML manifests and the files of
 PersistentVolumeClaims, to a BackupStorage (S3-compatible object storage,
-NFS or a volume). Backups run as Backup objects, recurring ones from a
+Azure Blob Storage, Google Cloud Storage, SFTP, NFS or a volume). Backups run as Backup objects, recurring ones from a
 BackupSchedule, and a Restore brings objects and volume data back.
 Use the list_ and get_ tools to inspect them. A backup or restore runs in
 the background: create it, then poll get_backup or get_restore until its

@@ -2133,9 +2133,11 @@ spec:
       openAPIV3Schema:
         description: |-
           BackupStorage is a destination for backups: a bucket of an S3-compatible
-          object storage, a directory of an NFS export or a PersistentVolumeClaim.
-          The operator runs one storage gateway pod per BackupStorage; it is the
-          only pod that holds the credentials or mounts the destination.
+          object storage, a directory of an NFS export, a PersistentVolumeClaim, a
+          container of Azure Blob Storage, a bucket of Google Cloud Storage or a
+          directory of an SFTP server. The operator runs one storage gateway pod
+          per BackupStorage; it is the only pod that holds the credentials or
+          mounts the destination.
         properties:
           apiVersion:
             description: |-
@@ -2157,8 +2159,53 @@ spec:
           spec:
             description: |-
               BackupStorageSpec describes where backups are stored. Exactly one of s3,
-              nfs and pvc is set.
+              nfs, pvc, azure, gcs and sftp is set.
             properties:
+              azure:
+                description: Azure stores backups in a container of Azure Blob Storage.
+                properties:
+                  account:
+                    description: Account is the name of the storage account.
+                    maxLength: 24
+                    minLength: 3
+                    pattern: ^[a-z0-9]+$
+                    type: string
+                  container:
+                    description: Container that holds the backups. It must exist.
+                    maxLength: 63
+                    minLength: 3
+                    pattern: ^[a-z0-9](-?[a-z0-9])*$
+                    type: string
+                  credentialsSecretRef:
+                    description: |-
+                      CredentialsSecretRef names a Secret in the operator namespace with
+                      exactly one of the keys "accountKey" (a shared key of the account)
+                      and "sasToken" (a shared access signature that allows read, add,
+                      create, write, delete and list on the container).
+                    properties:
+                      name:
+                        description: Name of the Secret in the operator namespace.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  endpoint:
+                    description: |-
+                      Endpoint is the URL of the account's Blob service. Defaults to
+                      "https://<account>.blob.core.windows.net". Set it for another cloud,
+                      for example "https://<account>.blob.core.usgovcloudapi.net", or for an
+                      emulator that addresses accounts by path, for example
+                      "http://blob-emulator:10000/<account>".
+                    maxLength: 2048
+                    pattern: ^https?://[^\s?#]+$
+                    type: string
+                required:
+                - account
+                - container
+                - credentialsSecretRef
+                type: object
               encryption:
                 description: |-
                   Encryption encrypts every object before it reaches the storage. The
@@ -2325,6 +2372,41 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                 type: object
+              gcs:
+                description: GCS stores backups in a bucket of Google Cloud Storage.
+                properties:
+                  bucket:
+                    description: Bucket that holds the backups. It must exist.
+                    maxLength: 222
+                    minLength: 3
+                    pattern: ^[a-z0-9][a-z0-9._-]*[a-z0-9]$
+                    type: string
+                  credentialsSecretRef:
+                    description: |-
+                      CredentialsSecretRef names a Secret in the operator namespace with
+                      the key "serviceAccountKey": the JSON key of a service account that
+                      may read, create and delete objects in the bucket.
+                    properties:
+                      name:
+                        description: Name of the Secret in the operator namespace.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  endpoint:
+                    description: |-
+                      Endpoint is the URL of the JSON API, for a private endpoint or an
+                      emulator, for example "http://gcs-emulator:4443". When the URL has no
+                      path, "/storage/v1/" is appended. Defaults to Google's endpoint.
+                    maxLength: 2048
+                    pattern: ^https?://[^\s?#]+$
+                    type: string
+                required:
+                - bucket
+                - credentialsSecretRef
+                type: object
               nfs:
                 description: NFS stores backups in a directory of an NFS export.
                 properties:
@@ -2354,9 +2436,10 @@ spec:
                 type: object
               prefix:
                 description: |-
-                  Prefix is a path below the bucket, export or volume under which
-                  everything is stored, for example "clusters/production". Use a prefix
-                  per cluster when several clusters share one destination.
+                  Prefix is a path below the bucket, container, export, volume or
+                  directory under which everything is stored, for example
+                  "clusters/production". Use a prefix per cluster when several clusters
+                  share one destination.
                 maxLength: 512
                 pattern: ^([A-Za-z0-9][A-Za-z0-9._-]*)(/[A-Za-z0-9][A-Za-z0-9._-]*)*$|^$
                 type: string
@@ -2455,6 +2538,68 @@ spec:
                 - credentialsSecretRef
                 - endpoint
                 type: object
+              sftp:
+                description: SFTP stores backups in a directory of an SFTP server.
+                properties:
+                  credentialsSecretRef:
+                    description: |-
+                      CredentialsSecretRef names a Secret in the operator namespace with
+                      the key "password", the key "privateKey" (a private key without a
+                      passphrase, in OpenSSH or PEM format) or both; the key is tried
+                      first.
+                    properties:
+                      name:
+                        description: Name of the Secret in the operator namespace.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  host:
+                    description: Host is the host name or IP address of the server.
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[^\s/@\[\]]+$
+                    type: string
+                  knownHosts:
+                    description: |-
+                      KnownHosts pins the server's host key: lines in the format of an
+                      OpenSSH known_hosts file, as "ssh-keyscan -p <port> <host>" prints
+                      them, or bare public keys ("ssh-ed25519 AAAA…"), which stand for
+                      this server whatever its name. "@cert-authority" lines accept host
+                      certificates of that authority, "@revoked" lines refuse a key. The
+                      connection is refused unless the server proves one of the keys;
+                      host key verification cannot be turned off.
+                    maxLength: 65536
+                    minLength: 1
+                    type: string
+                  path:
+                    description: |-
+                      Path is the directory that holds the backups, absolute or relative
+                      to the login directory, for example "/upload/backups". It must exist.
+                    maxLength: 1024
+                    minLength: 1
+                    type: string
+                  port:
+                    default: 22
+                    description: Port of the server's SSH service.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                  username:
+                    description: Username to log in as.
+                    maxLength: 256
+                    minLength: 1
+                    type: string
+                required:
+                - credentialsSecretRef
+                - host
+                - knownHosts
+                - path
+                - username
+                type: object
               syncPeriod:
                 description: |-
                   SyncPeriod is how often the storage is scanned for backups that are
@@ -2463,8 +2608,9 @@ spec:
                 type: string
             type: object
             x-kubernetes-validations:
-            - message: exactly one of s3, nfs and pvc must be set
+            - message: exactly one of s3, nfs, pvc, azure, gcs and sftp must be set
               rule: '(has(self.s3) ? 1 : 0) + (has(self.nfs) ? 1 : 0) + (has(self.pvc)
+                ? 1 : 0) + (has(self.azure) ? 1 : 0) + (has(self.gcs) ? 1 : 0) + (has(self.sftp)
                 ? 1 : 0) == 1'
           status:
             description: BackupStorageStatus is the observed state of a BackupStorage.
@@ -2569,10 +2715,12 @@ spec:
               target:
                 description: |-
                   Target is a display form of the destination, for example
-                  "s3://bucket/prefix" or "nfs://server/path".
+                  "s3://bucket/prefix", "nfs://server/path" or
+                  "sftp://user@host:22/path".
                 type: string
               type:
-                description: 'Type is the kind of destination: S3, NFS or PVC.'
+                description: 'Type is the kind of destination: S3, NFS, PVC, Azure,
+                  GCS or SFTP.'
                 type: string
             type: object
         required:

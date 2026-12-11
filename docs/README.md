@@ -3,8 +3,9 @@
 kbo, the Kubernetes Backup Operator, is a Kubernetes backup suite that
 runs inside the cluster it protects. It backs up the cluster datastore,
 every object as cleaned YAML and the files of PersistentVolumeClaims to
-S3-compatible object storage, an NFS export or a volume, and restores
-them, driven by four custom resources.
+S3-compatible object storage, Azure Blob Storage, Google Cloud Storage,
+an SFTP server, an NFS export or a volume, and restores them, driven by
+four custom resources.
 
 ## Start here
 
@@ -19,8 +20,10 @@ learn the model behind it.
 the cluster, and know when something fails.
 
 1. [Deploying kbo](deployment.md): requirements, installation and a
-   real storage ([S3](deployment.md#s3-compatible-object-storage) or
-   [NFS](deployment.md#nfs)).
+   real storage ([S3](deployment.md#s3-compatible-object-storage),
+   [Azure Blob Storage](deployment.md#azure-blob-storage),
+   [Google Cloud Storage](deployment.md#google-cloud-storage),
+   [SFTP](deployment.md#sftp) or [NFS](deployment.md#nfs)).
 2. [Encryption](guides/encryption.md) of everything a storage holds.
 3. [Schedules and retention](guides/schedules-and-retention.md), with
    incremental copies.
@@ -93,8 +96,11 @@ it on a disposable cluster.
 
 - Try kbo without a storage server:
   [Getting started](getting-started.md).
-- Back up to a bucket or an NFS export:
+- Back up to a bucket, a container, an SFTP server or an NFS export:
   [S3](deployment.md#s3-compatible-object-storage),
+  [Azure Blob Storage](deployment.md#azure-blob-storage),
+  [Google Cloud Storage](deployment.md#google-cloud-storage),
+  [SFTP](deployment.md#sftp),
   [NFS](deployment.md#nfs).
 - Back up every night and keep a week, or store only what changed:
   [Schedules and retention](guides/schedules-and-retention.md).

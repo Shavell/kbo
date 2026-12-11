@@ -21,7 +21,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
+	"github.com/Shavell/kbo/internal/store/azure"
 	"github.com/Shavell/kbo/internal/store/crypt"
+	"github.com/Shavell/kbo/internal/store/gcs"
+	"github.com/Shavell/kbo/internal/store/sftp"
 )
 
 const (
@@ -37,8 +40,11 @@ const (
 	ReasonSecretNotFound = "SecretNotFound"
 	ReasonSecretInvalid  = "SecretInvalid"
 	ReasonClaimNotFound  = "ClaimNotFound"
-	ReasonGatewayPending = "GatewayNotReady"
-	ReasonStorageFailed  = "StorageUnavailable"
+	// ReasonKnownHostsInvalid: spec.sftp.knownHosts cannot be read or
+	// holds no key for the server.
+	ReasonKnownHostsInvalid = "KnownHostsInvalid"
+	ReasonGatewayPending    = "GatewayNotReady"
+	ReasonStorageFailed     = "StorageUnavailable"
 )
 
 // StorageReconciler reconciles BackupStorage objects: it runs a storage
@@ -193,6 +199,55 @@ func (r *StorageReconciler) ensure(ctx context.Context, storage *kbov1.BackupSto
 			}
 			hashParts = append(hashParts, bundle.ResourceVersion)
 		}
+	case storage.Spec.Azure != nil:
+		credentials, trouble, err := r.credentials(ctx, storage.Spec.Azure.CredentialsSecretRef.Name, "Azure credentials")
+		if trouble != nil || err != nil {
+			return trouble, err
+		}
+		key, sas := len(credentials.Data[SecretKeyAzureAccountKey]) > 0, len(credentials.Data[SecretKeyAzureSASToken]) > 0
+		if key == sas {
+			return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s must have exactly one of the keys %q and %q",
+				cfg.Namespace, credentials.Name, SecretKeyAzureAccountKey, SecretKeyAzureSASToken)}, nil
+		}
+		if sas {
+			if _, err := azure.ParseSASToken(string(credentials.Data[SecretKeyAzureSASToken])); err != nil {
+				return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s: %v", cfg.Namespace, credentials.Name, err)}, nil
+			}
+		}
+		hashParts = append(hashParts, credentials.ResourceVersion)
+	case storage.Spec.GCS != nil:
+		credentials, trouble, err := r.credentials(ctx, storage.Spec.GCS.CredentialsSecretRef.Name, "GCS credentials")
+		if trouble != nil || err != nil {
+			return trouble, err
+		}
+		data := credentials.Data[SecretKeyGCSServiceAccountKey]
+		if len(data) == 0 {
+			return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s has no key %q", cfg.Namespace, credentials.Name, SecretKeyGCSServiceAccountKey)}, nil
+		}
+		if _, err := gcs.ParseServiceAccountKey(data); err != nil {
+			return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s: %v", cfg.Namespace, credentials.Name, err)}, nil
+		}
+		hashParts = append(hashParts, credentials.ResourceVersion)
+	case storage.Spec.SFTP != nil:
+		spec := storage.Spec.SFTP
+		if trouble := knownHostsProblem(spec); trouble != nil {
+			return trouble, nil
+		}
+		credentials, trouble, err := r.credentials(ctx, spec.CredentialsSecretRef.Name, "SFTP credentials")
+		if trouble != nil || err != nil {
+			return trouble, err
+		}
+		password, privateKey := credentials.Data[SecretKeySFTPPassword], credentials.Data[SecretKeySFTPPrivateKey]
+		if len(password) == 0 && len(privateKey) == 0 {
+			return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s has neither the key %q nor the key %q",
+				cfg.Namespace, credentials.Name, SecretKeySFTPPassword, SecretKeySFTPPrivateKey)}, nil
+		}
+		if len(privateKey) > 0 {
+			if _, err := sftp.ParsePrivateKey(privateKey); err != nil {
+				return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s: %v", cfg.Namespace, credentials.Name, err)}, nil
+			}
+		}
+		hashParts = append(hashParts, credentials.ResourceVersion)
 	case storage.Spec.PVC != nil:
 		var claim corev1.PersistentVolumeClaim
 		err := r.Get(ctx, types.NamespacedName{Namespace: cfg.Namespace, Name: storage.Spec.PVC.ClaimName}, &claim)
@@ -233,6 +288,33 @@ func (r *StorageReconciler) ensure(ctx context.Context, storage *kbov1.BackupSto
 		return nil, err
 	}
 	return nil, nil
+}
+
+// knownHostsProblem checks that spec.sftp.knownHosts can be read and holds
+// a key for the server.
+func knownHostsProblem(spec *kbov1.SFTPStorageSpec) *problem {
+	known, err := sftp.ParseKnownHosts(spec.KnownHosts)
+	if err == nil {
+		_, err = known.HostKeyAlgorithms(sftp.Address(spec.Host, int(spec.PortOrDefault())))
+	}
+	if err != nil {
+		return &problem{ReasonKnownHostsInvalid, "spec.sftp.knownHosts: " + err.Error()}
+	}
+	return nil
+}
+
+// credentials reads the credentials Secret of a storage; what names it in
+// the problem when it does not exist.
+func (r *StorageReconciler) credentials(ctx context.Context, name, what string) (*corev1.Secret, *problem, error) {
+	var secret corev1.Secret
+	err := r.Get(ctx, types.NamespacedName{Namespace: r.Config.Namespace, Name: name}, &secret)
+	if apierrors.IsNotFound(err) {
+		return nil, &problem{ReasonSecretNotFound, fmt.Sprintf("Secret %s/%s with the %s does not exist", r.Config.Namespace, name, what)}, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return &secret, nil, nil
 }
 
 // ensureSecret keeps the gateway's Secret (signing key and certificate) and

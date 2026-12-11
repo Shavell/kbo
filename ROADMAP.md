@@ -49,7 +49,7 @@ The candidates come from the "out of scope" list of the v0.1 contract
 
 | Item | Value | Size |
 |---|---|---|
-| More destinations | Azure Blob Storage, Google Cloud Storage, SFTP and WebDAV as storage types besides S3, NFS and volumes | M each |
+| More destinations | WebDAV as a storage type besides S3, Azure Blob Storage, Google Cloud Storage, SFTP, NFS and volumes | M |
 | NFS options | Kerberos (`sec=krb5`, `krb5i`, `krb5p`) and the node configuration it needs, for authentication and encryption in transit | M |
 
 ### Operations
