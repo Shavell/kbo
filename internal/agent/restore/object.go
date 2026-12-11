@@ -77,26 +77,34 @@ func objectLabels(obj map[string]any) labels.Set {
 }
 
 // wanted reports whether the object of a planned item is restored, now
-// that the object itself is known.
-func (r *runner) wanted(it *item, obj map[string]any) bool {
+// that the object itself is known, and if not, why.
+func (r *runner) wanted(it *item, obj map[string]any) (bool, string) {
 	if it.required {
-		return true
+		return true, ""
 	}
 	res := filter.Resource{Group: it.entry.Group, Resource: it.entry.Resource}
 	if it.entry.Namespace == "" && res == resVolumes {
 		if _, dynamic, _ := unstructured.NestedFieldNoCopy(obj, "metadata", "annotations", provisionedByAnnotation); dynamic {
-			return false
+			return false, "a dynamically provisioned PersistentVolume is never restored: its claim gets a new one"
 		}
 		namespace, _, _ := unstructured.NestedString(obj, "spec", "claimRef", "namespace")
 		name, _, _ := unstructured.NestedString(obj, "spec", "claimRef", "name")
 		if _, bound := r.plan.claims[claimKey{namespace, name}]; bound {
-			return true
+			return true, ""
 		}
-		if r.sel.policy != kbov1.ClusterResourcesAll || !r.sel.resource(res) {
-			return false
+		switch {
+		case r.sel.objects != nil && !r.sel.names(it.entry):
+			return false, ""
+		case r.sel.objects == nil && (r.sel.policy != kbov1.ClusterResourcesAll || !r.sel.resource(res)):
+			return false, ""
+		case !r.sel.resource(res):
+			return false, "left out by the resource filter"
 		}
 	}
-	return r.sel.labels.Matches(objectLabels(obj))
+	if !r.sel.labels.Matches(objectLabels(obj)) {
+		return false, "left out by the label selector"
+	}
+	return true, ""
 }
 
 // prepare turns a stored object into the one that is sent to the cluster:

@@ -331,11 +331,14 @@ type ManifestsRestoreStatus struct {
 	// +optional
 	Updated int32 `json:"updated,omitempty"`
 
-	// Skipped is the number of objects left out because they exist.
+	// Skipped is the number of objects left out because they exist, and of
+	// objects includedObjects names that a filter leaves out (the report
+	// says which).
 	// +optional
 	Skipped int32 `json:"skipped,omitempty"`
 
-	// Failed is the number of objects the API server refused.
+	// Failed is the number of objects the API server refused, and of
+	// objects includedObjects names that the backup does not hold.
 	// +optional
 	Failed int32 `json:"failed,omitempty"`
 }

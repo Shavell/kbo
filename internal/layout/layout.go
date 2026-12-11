@@ -320,6 +320,8 @@ const MaxReportObjects = 20000
 // ReportObject is the outcome for one restored object.
 type ReportObject struct {
 	// Resource is "<resource>.<group>", or "<resource>" for the core group.
+	// For an object a Restore names that the backup does not hold, it is
+	// the kind as named, "<Kind>" or "<Kind>.<group>".
 	Resource  string `json:"resource"`
 	Namespace string `json:"namespace,omitempty"`
 	Name      string `json:"name"`

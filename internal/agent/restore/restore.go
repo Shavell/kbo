@@ -195,7 +195,8 @@ func (r *runner) run(ctx context.Context) (agent.Result, error) {
 	}
 	r.plan = newPlan(index, r.sel)
 	r.log.Info("planned the restore", "archived", len(index.Objects), "candidates", len(r.plan.items),
-		"namespacesWithoutObject", len(r.plan.bareNamespaces))
+		"namespacesWithoutObject", len(r.plan.bareNamespaces), "named", len(r.opts.Spec.Manifests.IncludedObjects))
+	r.recordNamed()
 
 	unavailable, err := r.resolver.refresh(ctx)
 	if err != nil {
