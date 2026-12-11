@@ -850,7 +850,12 @@ cached.
    every directory with an index and without a Backup
    object, create the Backup from the index (its `storageRef` set to this
    storage, label `kbo.kubebench.io/imported: "true"`) and set its status
-   from the index. `status.backups` counts the indexes. An index that is
+   from the index. `status.backups` counts the indexes. A Backup the
+   scan imported (label `imported`, `deletionPolicy: Retain`, this
+   `storageRef`) whose directory or index the storage no longer holds
+   (the cluster that took it deleted it) is deleted with an
+   `ImportRemoved` Event; with `Retain` that touches no data, and Backups
+   this cluster took are never removed so. An index that is
    an age file (it starts with the age header) read by a storage without
    `spec.encryption` is an encrypted backup read without its key: the
    storage is then `Ready=False` with reason `EncryptionKeyMissing`

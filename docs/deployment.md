@@ -754,8 +754,11 @@ Then create a Restore as above, with `namespaceMapping` if needed.
 An imported Backup gets `deletionPolicy: Retain` and no `ttl`, and does
 not belong to a schedule: the data may belong to another cluster, so
 deleting the object here never deletes it. A backup whose expiry has
-passed is not imported. `readOnly: true` is still recommended for a
-cluster that only restores.
+passed is not imported. When the other cluster deletes a backup (its
+retention, a `ttl`), the next scan deletes the imported object whose
+index the storage no longer holds, with an `ImportRemoved` Event; it
+never deletes data, and never a Backup this cluster took itself.
+`readOnly: true` is still recommended for a cluster that only restores.
 
 See also: [Migrate applications to another cluster](guides/migrate-cluster.md).
 

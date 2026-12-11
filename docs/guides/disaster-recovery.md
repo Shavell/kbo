@@ -533,8 +533,10 @@ After any restore:
 - Only one cluster may write to a prefix. A run whose name exists in
   the storage fails with `a backup named <backup> already exists in
   the storage; nothing was written`.
-- Imported Backups belong to no schedule: retention never prunes them,
-  and a deleted one is imported again at the next scan, because its
+- Imported Backups belong to no schedule: this cluster's retention
+  never prunes them. When the cluster that took them deletes them (its
+  retention, a `ttl`), the next scan removes their objects here. A
+  deleted one is imported again at the next scan, because its
   data stays. To be rid of them, delete the read-only BackupStorage
   (its Backup objects go with it), or delete `backups/<backup>/` in the
   storage itself.

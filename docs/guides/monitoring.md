@@ -482,6 +482,7 @@ default); the status and the metrics stay.
 | BackupStorage | `Ready` | Normal | The storage became ready |
 | BackupStorage | `SecretNotFound`, `SecretInvalid`, `ClaimNotFound`, `GatewayNotReady`, `StorageUnavailable`, `EncryptionKeyMissing` | Warning | A ready storage stopped being ready, or a storage got another problem than a starting gateway (`GatewayNotReady`), also before it was ever ready |
 | BackupStorage | `Imported`, `ImportFailed` | Normal, Warning | The scan imported a backup, or could not |
+| BackupStorage | `ImportRemoved` | Normal | The scan deleted the object of an imported backup whose index the storage no longer holds |
 | Backup | `Started`, `Completed` | Normal | The run started, or completed with its size |
 | Backup | `PartiallyFailed`, `Failed` | Warning | The run ended so, with its message |
 | Backup | `HookFailed`, `SnapshotUnavailable` | Warning | A hook failed; a claim is read live instead of from a snapshot |

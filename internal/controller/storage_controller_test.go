@@ -12,6 +12,7 @@ import (
 	"filippo.io/age"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -313,5 +314,86 @@ func TestStorageScansAgainAfterItsSpecChanged(t *testing.T) {
 	if s.Status.Phase != kbov1.BackupStorageReady || !s.Status.LastSyncTime.Time.Equal(f.now) || s.Status.Backups != 1 {
 		t.Fatalf("status = %s %q, last scan %v, %d backups; want Ready, scanned now, one backup",
 			s.Status.Phase, s.Status.Message, s.Status.LastSyncTime, s.Status.Backups)
+	}
+}
+
+// backupObject returns a Completed Backup of a storage; imported ones carry
+// the label and deletionPolicy Retain, as the import makes them.
+func backupObject(name, storage string, imported bool) *kbov1.Backup {
+	b := &kbov1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Finalizers: []string{kbov1.Finalizer}},
+		Spec:       kbov1.BackupSpec{StorageRef: kbov1.StorageReference{Name: storage}},
+		Status:     kbov1.BackupStatus{Phase: kbov1.BackupCompleted},
+	}
+	if imported {
+		b.Labels = map[string]string{kbov1.LabelImported: "true"}
+		b.Spec.DeletionPolicy = kbov1.DeletionPolicyRetain
+	}
+	return b
+}
+
+// gone reports whether a Backup object is deleted or being deleted.
+func (f *storageFixture) gone(name string) bool {
+	f.t.Helper()
+	var b kbov1.Backup
+	err := f.c.Get(context.Background(), types.NamespacedName{Name: name}, &b)
+	if apierrors.IsNotFound(err) {
+		return true
+	}
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return !b.DeletionTimestamp.IsZero()
+}
+
+// The source cluster's retention deletes backups another cluster imported.
+// The scan removes the imported objects whose index is gone, and nothing
+// else: no data, and no Backup this cluster made itself.
+func TestImportedBackupsWhoseIndexIsGoneAreRemoved(t *testing.T) {
+	f := newStorageFixture(t,
+		backupObject("pruned", "s3", true),           // imported; its directory is gone
+		backupObject("own", "s3", false),             // made here; no directory either
+		backupObject("elsewhere", "other", true),     // imported from another storage
+		backupObject("half-deleted", "s3", true),     // its index is gone, a chunk is left
+		backupObject("still-there-own", "s3", false), // made here, in the storage
+	)
+	f.putIndex("still-there-own", false)
+	f.putIndex("kept", false)
+	if _, err := f.store.Put(context.Background(), "backups/half-deleted/etcd/snapshot.db.zst.00000", strings.NewReader("chunk")); err != nil {
+		t.Fatal(err)
+	}
+	f.ready()
+
+	for name, want := range map[string]bool{
+		"pruned": true, "half-deleted": true,
+		"own": false, "elsewhere": false, "still-there-own": false, "kept": false,
+	} {
+		if got := f.gone(name); got != want {
+			t.Errorf("Backup %s removed = %v, want %v", name, got, want)
+		}
+	}
+	if s := f.storage(); s.Status.Backups != 2 {
+		t.Errorf("%d backups found, want kept and still-there-own", s.Status.Backups)
+	}
+	got := f.events()
+	for _, name := range []string{"pruned", "half-deleted"} {
+		want := "Normal ImportRemoved Backup " + name + " was imported from this storage, which no longer holds its index: the object is deleted, no data"
+		if !slices.Contains(got, want) {
+			t.Errorf("events = %q, want %q", got, want)
+		}
+	}
+	// Nothing of the storage was deleted.
+	if _, err := f.store.Stat(context.Background(), "backups/half-deleted/etcd/snapshot.db.zst.00000"); err != nil {
+		t.Errorf("the chunk of half-deleted: %v", err)
+	}
+
+	// The source deletes "kept" too: the next scan removes it.
+	if _, err := f.store.DeletePrefix(context.Background(), layout.BackupPrefix("kept")); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(kbov1.DefaultSyncPeriod)
+	f.reconcile()
+	if !f.gone("kept") || f.gone("still-there-own") {
+		t.Fatalf("kept removed = %v, still-there-own removed = %v; want true and false", f.gone("kept"), f.gone("still-there-own"))
 	}
 }

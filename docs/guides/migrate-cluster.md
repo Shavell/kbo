@@ -140,7 +140,9 @@ move-1   old-cluster   Completed   20.8 MiB   64s                 3s
 - An imported Backup keeps its name and its labels except
   `kbo.kubebench.io/schedule`, gets `kbo.kubebench.io/imported=true`,
   `deletionPolicy: Retain` and no `ttl`, and belongs to no schedule:
-  deleting it in the new cluster never deletes the data.
+  deleting it in the new cluster never deletes the data. When the old
+  cluster deletes a backup (its retention, a `ttl`), the next scan
+  deletes the imported object (Event `ImportRemoved`).
 - With `readOnly: true` the new cluster never writes to or deletes from
   the old cluster's prefix: a Backup that names this storage fails with
   `BackupStorage old-cluster is read-only`, and each stage of a Restore

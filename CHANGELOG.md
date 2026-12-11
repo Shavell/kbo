@@ -60,6 +60,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `status.manifests.message`, and the Restore's message when nothing
   failed, is
   `manifests: the report could not be written: the storage is read-only`.
+- Backups imported into another cluster stayed as objects after the
+  cluster that took them deleted them (its retention, a `ttl`). Each
+  import scan now deletes the imported Backup objects of the storage
+  (label `kbo.kubebench.io/imported`, `deletionPolicy: Retain`) whose
+  directory or index the storage no longer holds, with an
+  `ImportRemoved` Event. It never deletes data, and never a Backup this
+  cluster took itself.
 
 ## [0.6.1] - 2026-12-10
 

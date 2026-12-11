@@ -369,6 +369,15 @@ finished backup etcd-b
 kubectl -n shop-copy rollout status deploy/web --timeout=180s >/dev/null
 "$work/kbo" storage verify etcd-b --s3-endpoint "http://$s3_ip:7070" --s3-bucket kbo --prefix e2e
 
+log "an imported backup goes when cluster a deletes it"
+kubectl get backup hooks >/dev/null || fail "the backup hooks of cluster a was not imported"
+kubectl patch backupstorage s3 --type merge -p '{"spec":{"syncPeriod":"15s"}}' >/dev/null
+kubectl --kubeconfig "$work/a.kubeconfig" delete backup hooks --wait --timeout=120s >/dev/null
+wait_for 120 bash -c "! kubectl get backup hooks" || fail "the imported backup hooks stays after cluster a deleted it"
+kubectl get events -n default --field-selector involvedObject.name=s3,reason=ImportRemoved --no-headers | grep -q 'Backup hooks' ||
+  fail "no ImportRemoved Event for the backup hooks"
+kubectl get backup full etcd-b >/dev/null || fail "another backup went with the imported backup hooks"
+
 log "delete a backup with its data"
 kubectl delete backup etcd-b --wait --timeout=120s >/dev/null
 ! "$work/kbo" storage show etcd-b --s3-endpoint "http://$s3_ip:7070" --s3-bucket kbo --prefix e2e >/dev/null 2>&1 ||
