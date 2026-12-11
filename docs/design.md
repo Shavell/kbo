@@ -1201,7 +1201,13 @@ cluster is gone.
   from the chain in place and into another claim, and checks the
   checksums, that every other file keeps its inode and time, that a
   missing object and a path deleted in the chain are reported, a
-  restore without overwrite, and the full copy of a deleted file.
+  restore without overwrite, and the full copy of a deleted file; the
+  object and the two files are restored at the smallest bandwidth.
+  `make e2e-limits` (`test/e2e/limits.sh`) backs up 200 MiB at `10Mi`
+  and restores it at `10Mi`, checking the rate at the gateway and that
+  the agent pods carry their share, priority class and resources; three
+  agents of one backup share `30Mi` equally, and less than `64Ki` is
+  refused.
   `make e2e-snapshots` (`test/e2e/snapshots.sh`) installs the
   snapshot API, its controller and the CSI hostpath driver and backs up a
   CSI claim from a snapshot next to a `local-path` claim read live, then

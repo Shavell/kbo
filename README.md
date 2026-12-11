@@ -245,6 +245,8 @@ make generate                    # deepcopy code and CRDs after API changes
 make manifests                   # deploy/kubernetes/kbo.yaml from the chart
 make e2e                         # throwaway k3d clusters, S3 and NFS servers
 make e2e-destinations            # Azure, GCS and SFTP storages against emulators
+make e2e-limits                  # bandwidth, resources and priority class of agents
+make e2e-selective-restore       # single objects and files of a volume
 ```
 
 Checks before a pull request:
