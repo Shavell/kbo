@@ -19,7 +19,7 @@ operator then does the work.
 | `list_restores` | | Restores, newest first |
 | `get_restore` | | One Restore: objects created, updated, skipped and failed, every volume |
 | `create_backup` | yes | A Backup to a storage; optional `namespaces` (then without the datastore unless `datastore: true`), `datastore`, `manifests`, `volumes`, `ttl`, `applications` (each `{kind, namespace, name}` of a workload or `{helmRelease: true, namespace, name}`; then without the datastore unless `datastore: true`) |
-| `create_restore` | yes | A Restore of a completed Backup; optional `namespaces`, `namespaceMapping`, `existingResourcePolicy` (`Skip` or `Update`), `volumes` |
+| `create_restore` | yes | A Restore of a completed Backup; optional `namespaces`, `namespaceMapping`, `existingResourcePolicy` (`Skip` or `Update`), `manifests`, `volumes`, `overwrite`; selective with `objects` (each `{group, kind, namespace, name}`) and `volumeItems` (each `{namespace, claim, paths, targetClaim, targetPath}`), checked before the Restore is created ([configuration.md](configuration.md#selective-restores)) |
 | `set_schedule_suspended` | yes | Suspends or resumes a BackupSchedule |
 | `delete_backup` | yes | Deletes a Backup (and its data unless its `deletionPolicy` is `Retain`); `confirm` must repeat the name |
 
@@ -120,7 +120,8 @@ Ingress or a gateway).
 An assistant with `list_backup_contents` sees the names of every object
 and file in a backup, not their contents (the server itself could read
 them, see above). An assistant with the writing tools can start a
-restore, which writes objects into the cluster, and delete backups with their data. Give
+restore, which writes objects into the cluster (with `overwrite`,
+also over files of a claim), and delete backups with their data. Give
 `--allow-write` only to assistants whose actions you review, and prefer
 the read-only server for monitoring. Everything the tools do is visible as
 changes of kbo's objects and in the API server's audit log under the
