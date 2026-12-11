@@ -279,6 +279,14 @@ func TestServerABrokenConnectionIsReplaced(t *testing.T) {
 	if _, err := s.Put(ctx, "a/c", bytes.NewReader([]byte("y"))); err != nil {
 		t.Fatalf("Put after the connection broke = %v", err)
 	}
+	// A connection that dies under the store, as when the server drops it.
+	if c, err = s.client(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.ssh.Close()
+	if _, err := s.Put(ctx, "a/d", bytes.NewReader([]byte("z"))); err != nil {
+		t.Fatalf("Put on a connection the server dropped = %v", err)
+	}
 }
 
 func TestServerAWrongPasswordIsUnauthorized(t *testing.T) {

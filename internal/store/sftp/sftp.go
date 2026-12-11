@@ -348,9 +348,35 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader) (store.Object,
 	if err := store.ValidateKey(key); err != nil {
 		return store.Object{}, err
 	}
-	c, err := s.client(ctx)
+	name := s.file(key)
+	suffix, err := randomSuffix()
 	if err != nil {
 		return store.Object{}, err
+	}
+	temp := name + tempMarker + suffix + tempSuffix
+	// Until the first byte is read the upload can start over on a new
+	// connection, for example after the server dropped an idle one.
+	var (
+		c *conn
+		f *sftpclient.File
+	)
+	for attempt := 0; ; attempt++ {
+		if c, err = s.client(ctx); err != nil {
+			return store.Object{}, err
+		}
+		if err = s.mkdirAll(c.sftp, path.Dir(name)); err == nil {
+			f, err = c.sftp.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+		}
+		if err == nil {
+			break
+		}
+		if !c.broken(err) {
+			return store.Object{}, wrap(err)
+		}
+		c.close()
+		if attempt > 0 || ctx.Err() != nil {
+			return store.Object{}, fmt.Errorf("%w: %s: the connection broke: %w", store.ErrUnavailable, s.addr, err)
+		}
 	}
 	fail := func(err error) error {
 		if c.broken(err) {
@@ -358,19 +384,6 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader) (store.Object,
 			return fmt.Errorf("%w: %s: the connection broke: %w", store.ErrUnavailable, s.addr, err)
 		}
 		return wrap(err)
-	}
-	name := s.file(key)
-	if err := s.mkdirAll(c.sftp, path.Dir(name)); err != nil {
-		return store.Object{}, fail(err)
-	}
-	suffix, err := randomSuffix()
-	if err != nil {
-		return store.Object{}, err
-	}
-	temp := name + tempMarker + suffix + tempSuffix
-	f, err := c.sftp.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
-	if err != nil {
-		return store.Object{}, fail(err)
 	}
 	committed := false
 	defer func() {
