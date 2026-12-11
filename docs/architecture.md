@@ -107,10 +107,14 @@ The manager starts every gateway and agent with its own image
 3. `Ready` follows the gateway's readiness, which follows its storage
    probe (write, read back and delete a small object every minute; list
    only, for a read-only storage). When it is not ready the status
-   message is the probe's error or the pod's waiting reason.
+   message is the probe's error, which the operator asks the gateway
+   pod for at its own address (its Service has no endpoint then), or the
+   pod's waiting reason.
 4. Every `syncPeriod` list the backups in the storage and create a Backup
    object, labelled `kbo.kubebench.io/imported`, for every complete one
-   the cluster does not know.
+   the cluster does not know; delete the imported objects whose index is
+   gone (never data). Encrypted backups read without a key make the
+   storage not ready (`EncryptionKeyMissing`).
 5. On deletion, delete the Backup objects that use the storage without
    touching their data.
 
