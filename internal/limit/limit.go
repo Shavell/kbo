@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	// MinPiece and MaxPiece bound a piece, the most a transfer moves at
-	// once and the size of the bucket.
+	// MinPiece is the smallest piece: the most a transfer moves at once,
+	// and the size of the bucket.
 	MinPiece = 1 << 10
+	// MaxPiece is the largest piece.
 	MaxPiece = 256 << 10
 	// piecesPerSecond sets a piece to this fraction of a second's worth of
 	// bytes, within MinPiece and MaxPiece.
