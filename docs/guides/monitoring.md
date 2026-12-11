@@ -311,6 +311,7 @@ after their `timeout`; Restores from it wait; no backups are imported.
 | `ClaimNotFound` | `PersistentVolumeClaim kbo-system/<claim> does not exist` |
 | `GatewayNotReady` | `The storage gateway is starting`, `… is being created`, `… does not start: <reason>` |
 | `StorageUnavailable` | `The storage cannot be used: <probe error>` |
+| `EncryptionKeyMissing` | `The storage holds encrypted backups (<n> found), but this BackupStorage has no key: …`: the last scan found encrypted backups it would import, and the storage has no `spec.encryption` |
 
 The gateway probes the storage every minute; a gateway whose probe
 fails is not ready. The operator asks the gateway's pod for the error
@@ -429,7 +430,7 @@ default); the status and the metrics stay.
 | Kind | Reason | Type | When |
 |---|---|---|---|
 | BackupStorage | `Ready` | Normal | The storage became ready |
-| BackupStorage | `SecretNotFound`, `SecretInvalid`, `ClaimNotFound`, `GatewayNotReady`, `StorageUnavailable` | Warning | A ready storage stopped being ready, or a storage got another problem than a starting gateway (`GatewayNotReady`), also before it was ever ready |
+| BackupStorage | `SecretNotFound`, `SecretInvalid`, `ClaimNotFound`, `GatewayNotReady`, `StorageUnavailable`, `EncryptionKeyMissing` | Warning | A ready storage stopped being ready, or a storage got another problem than a starting gateway (`GatewayNotReady`), also before it was ever ready |
 | BackupStorage | `Imported`, `ImportFailed` | Normal, Warning | The scan imported a backup, or could not |
 | Backup | `Started`, `Completed` | Normal | The run started, or completed with its size |
 | Backup | `PartiallyFailed`, `Failed` | Warning | The run ended so, with its message |
@@ -445,7 +446,7 @@ Conditions:
 
 | Kind | Condition | Reasons |
 |---|---|---|
-| BackupStorage | `Ready` | `Ready` (True); `SecretNotFound`, `SecretInvalid`, `ClaimNotFound`, `GatewayNotReady`, `StorageUnavailable` (False) |
+| BackupStorage | `Ready` | `Ready` (True); `SecretNotFound`, `SecretInvalid`, `ClaimNotFound`, `GatewayNotReady`, `StorageUnavailable`, `EncryptionKeyMissing` (False) |
 | BackupSchedule | `Ready` | `Scheduled`, `Suspended` (True); `InvalidSchedule` (False) |
 | Backup, Restore | `Complete` | `Completed` (True); `InProgress`, `PartiallyFailed`, `Failed` (False) |
 | Backup, Restore | `Failed` | `PartiallyFailed`, `Failed` (True, with the message); `InProgress`, `Completed` (False) |

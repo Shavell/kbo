@@ -42,6 +42,9 @@ const (
 	ReasonClaimNotFound  = "ClaimNotFound"
 	ReasonGatewayPending = "GatewayNotReady"
 	ReasonStorageFailed  = "StorageUnavailable"
+	// ReasonEncryptionKeyMissing: the last scan found encrypted backups,
+	// and the storage has no spec.encryption to read them with.
+	ReasonEncryptionKeyMissing = "EncryptionKeyMissing"
 )
 
 // StorageReconciler reconciles BackupStorage objects: it runs a storage
@@ -86,6 +89,11 @@ func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	before := storage.Status.DeepCopy()
 	status := &storage.Status
+	if before.ObservedGeneration != storage.Generation {
+		// Another prefix, bucket or key may show other backups: scan
+		// again as soon as the storage is ready.
+		status.LastSyncTime = nil
+	}
 	status.ObservedGeneration = storage.Generation
 	status.Type = storage.Spec.Type()
 	status.Encrypted = storage.Spec.Encryption != nil
@@ -102,19 +110,15 @@ func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 	}
 	now := metav1.NewTime(r.Config.now())
+	previous := meta.FindStatusCondition(before.Conditions, kbov1.ConditionReady)
+	if trouble == nil {
+		status.LastProbeTime = &now
+		trouble = r.sync(ctx, &storage, previous, now)
+	}
 	condition := metav1.Condition{Type: kbov1.ConditionReady, ObservedGeneration: storage.Generation, LastTransitionTime: now}
 	if trouble == nil {
 		status.Phase, status.Message = kbov1.BackupStorageReady, ""
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionTrue, ReasonReady, "The storage answered the last probe"
-		status.LastProbeTime = &now
-		if every := storage.Spec.SyncEvery(); every > 0 && (status.LastSyncTime == nil || now.Sub(status.LastSyncTime.Time) >= every) {
-			if err := r.importBackups(ctx, &storage); err != nil {
-				// The storage is usable; the scan is retried at the next turn.
-				logf.FromContext(ctx).Error(err, "scan of the storage failed")
-			} else {
-				status.LastSyncTime = &now
-			}
-		}
 	} else {
 		status.Phase = kbov1.BackupStorageUnavailable
 		if trouble.Reason == ReasonGatewayPending && before.Phase == "" {
@@ -123,7 +127,6 @@ func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		status.Message = trouble.Message
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, trouble.Reason, trouble.Message
 	}
-	previous := meta.FindStatusCondition(before.Conditions, kbov1.ConditionReady)
 	meta.SetStatusCondition(&status.Conditions, condition)
 
 	// A Normal Event when the storage becomes ready; a Warning when it
@@ -149,6 +152,34 @@ func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{RequeueAfter: notReadyRequeue}, nil
 	}
 	return ctrl.Result{RequeueAfter: readyRequeue}, nil
+}
+
+// sync scans a storage that answers its probe for backups to import when
+// a scan is due. It returns the problem the last scan found: encrypted
+// backups that the storage, without spec.encryption, cannot read. Its
+// gateway then hands out their ciphertext, and nothing of them could be
+// imported or restored.
+func (r *StorageReconciler) sync(ctx context.Context, storage *kbov1.BackupStorage, previous *metav1.Condition, now metav1.Time) *problem {
+	status := &storage.Status
+	if every := storage.Spec.SyncEvery(); every > 0 && (status.LastSyncTime == nil || now.Sub(status.LastSyncTime.Time) >= every) {
+		encrypted, err := r.importBackups(ctx, storage)
+		if err == nil {
+			status.LastSyncTime = &now
+			if encrypted == 0 {
+				return nil
+			}
+			return &problem{ReasonEncryptionKeyMissing, fmt.Sprintf("The storage holds encrypted backups (%d found), "+
+				"but this BackupStorage has no key: set spec.encryption with the key that encrypted them", encrypted)}
+		}
+		// The storage is usable; the scan is retried at the next turn.
+		logf.FromContext(ctx).Error(err, "scan of the storage failed")
+	}
+	// Between two scans the last one's finding stands. A changed spec
+	// (spec.encryption set) clears LastSyncTime, and with it the finding.
+	if previous != nil && previous.Reason == ReasonEncryptionKeyMissing && status.LastSyncTime != nil {
+		return &problem{previous.Reason, previous.Message}
+	}
+	return nil
 }
 
 // ensure creates or updates everything a storage's gateway consists of. A

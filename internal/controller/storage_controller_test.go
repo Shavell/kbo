@@ -1,12 +1,15 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -19,6 +22,7 @@ import (
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
 	"github.com/Shavell/kbo/internal/gateway"
+	"github.com/Shavell/kbo/internal/layout"
 	"github.com/Shavell/kbo/internal/store"
 )
 
@@ -34,6 +38,8 @@ type storageFixture struct {
 	readiness gateway.Readiness
 	// asked are the addresses the operator asked for the gateway's status.
 	asked []string
+	// now is the clock of the reconciler.
+	now time.Time
 }
 
 const gatewayPodIP = "10.42.0.7"
@@ -61,10 +67,10 @@ func newStorageFixture(t *testing.T, objects ...client.Object) *storageFixture {
 	objects = append(objects, storage, credentials, pod)
 	c := fake.NewClientBuilder().WithScheme(hookScheme(t)).WithObjects(objects...).
 		WithStatusSubresource(&kbov1.BackupStorage{}, &kbov1.Backup{}, &appsv1.Deployment{}).Build()
-	f := &storageFixture{t: t, c: c, store: newFakeStore(t), recorder: events.NewFakeRecorder(32)}
+	f := &storageFixture{t: t, c: c, store: newFakeStore(t), recorder: events.NewFakeRecorder(32), now: testNow}
 	f.r = &StorageReconciler{
 		Client: c, Reader: c, Scheme: c.Scheme(), Recorder: f.recorder,
-		Config: &Config{Namespace: "kbo-system", Image: "kbo:test", Now: func() time.Time { return testNow }},
+		Config: &Config{Namespace: "kbo-system", Image: "kbo:test", Now: func() time.Time { return f.now }},
 		// Through its Service a gateway that is not ready cannot be reached.
 		Open: func(context.Context, string) (gatewayClient, error) {
 			return serviceWithoutEndpoint{fakeGateway{f.store}}, nil
@@ -178,22 +184,134 @@ func TestStorageWarnsOnceForAProblemOfItsOwn(t *testing.T) {
 // is the same as through the Service.
 func TestStorageIsReadyWhenTheGatewayIs(t *testing.T) {
 	f := newStorageFixture(t)
-	f.readiness = gateway.Readiness{Ready: true}
-	f.reconcile() // creates the Deployment
-
-	var deployment appsv1.Deployment
-	if err := f.c.Get(context.Background(), types.NamespacedName{Namespace: "kbo-system", Name: "kbo-gateway-s3"}, &deployment); err != nil {
-		t.Fatal(err)
-	}
-	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: deployment.Generation, UpdatedReplicas: 1, Replicas: 1, AvailableReplicas: 1}
-	if err := f.c.Status().Update(context.Background(), &deployment); err != nil {
-		t.Fatal(err)
-	}
-	f.reconcile()
+	f.ready()
 	if s := f.storage(); s.Status.Phase != kbov1.BackupStorageReady || s.Status.Message != "" {
 		t.Fatalf("status = %s %q, want Ready", s.Status.Phase, s.Status.Message)
 	}
 	if got := f.events(); len(got) != 1 || !strings.HasPrefix(got[0], "Normal Ready ") {
 		t.Fatalf("events = %q, want one Ready Event", got)
+	}
+}
+
+// ready makes the gateway answer its probe and its Deployment available,
+// and reconciles: the storage is ready and scanned.
+func (f *storageFixture) ready() {
+	f.t.Helper()
+	f.readiness = gateway.Readiness{Ready: true}
+	f.reconcile() // creates the Deployment
+	var deployment appsv1.Deployment
+	if err := f.c.Get(context.Background(), types.NamespacedName{Namespace: "kbo-system", Name: "kbo-gateway-s3"}, &deployment); err != nil {
+		f.t.Fatal(err)
+	}
+	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: deployment.Generation, UpdatedReplicas: 1, Replicas: 1, AvailableReplicas: 1}
+	if err := f.c.Status().Update(context.Background(), &deployment); err != nil {
+		f.t.Fatal(err)
+	}
+	f.reconcile()
+}
+
+// putIndex stores the index of a Completed backup; with age it is stored
+// as the gateway of an encrypted storage stores it, which is what a
+// gateway without the key returns.
+func (f *storageFixture) putIndex(name string, age bool) {
+	f.t.Helper()
+	data := []byte(`{"formatVersion":1,"backup":{"metadata":{"name":"` + name + `"},"spec":{"storageRef":{"name":"elsewhere"}},"status":{"phase":"Completed"}}}`)
+	if age {
+		data = []byte("age-encryption.org/v1\n-> X25519 c3RhbnphCg\nYm9keQo\n--- aGVhZGVyCg\n\x8f\x01\x02ciphertext")
+	}
+	if _, err := f.store.Put(context.Background(), layout.IndexKey(name), bytes.NewReader(data)); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// A storage read without the key of its encrypted backups would import
+// none of them and look fine. It is not ready, and says why.
+func TestStorageWithEncryptedBackupsAndNoKey(t *testing.T) {
+	f := newStorageFixture(t)
+	f.putIndex("nightly-1", true)
+	f.putIndex("nightly-2", true)
+	f.putIndex("plain", false)
+	f.ready()
+
+	want := "The storage holds encrypted backups (2 found), but this BackupStorage has no key: " +
+		"set spec.encryption with the key that encrypted them"
+	check := func(when string) {
+		t.Helper()
+		s := f.storage()
+		ready := meta.FindStatusCondition(s.Status.Conditions, kbov1.ConditionReady)
+		if s.Status.Phase != kbov1.BackupStorageUnavailable || s.Status.Message != want ||
+			ready.Status != metav1.ConditionFalse || ready.Reason != ReasonEncryptionKeyMissing || ready.Message != want {
+			t.Fatalf("%s: status = %s %q, condition %+v; want Unavailable because of the key", when, s.Status.Phase, s.Status.Message, ready)
+		}
+		if s.Status.Backups != 1 {
+			t.Fatalf("%s: %d backups found, want the unencrypted one", when, s.Status.Backups)
+		}
+	}
+	check("after the scan")
+	if err := f.c.Get(context.Background(), types.NamespacedName{Name: "plain"}, &kbov1.Backup{}); err != nil {
+		t.Fatalf("the unencrypted backup was not imported: %v", err)
+	}
+	got := f.events()
+	if !slices.Contains(got, "Warning EncryptionKeyMissing "+want) {
+		t.Fatalf("events = %q, want a Warning EncryptionKeyMissing", got)
+	}
+	for _, e := range got {
+		if strings.Contains(e, "invalid backup index") || strings.Contains(e, "ImportFailed") {
+			t.Fatalf("event %q: the encrypted backups are reported one by one", e)
+		}
+	}
+
+	// Until the next scan the storage keeps what the last one found.
+	f.now = f.now.Add(time.Minute)
+	f.reconcile()
+	check("between scans")
+	if got := f.events(); len(got) != 0 {
+		t.Fatalf("events = %q, want none between scans", got)
+	}
+
+	// The encrypted backups are gone: the next scan finds the storage fine.
+	for _, name := range []string{"nightly-1", "nightly-2"} {
+		if _, err := f.store.DeletePrefix(context.Background(), layout.BackupPrefix(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.now = f.now.Add(kbov1.DefaultSyncPeriod)
+	f.reconcile()
+	if s := f.storage(); s.Status.Phase != kbov1.BackupStorageReady {
+		t.Fatalf("status = %s %q, want Ready once no encrypted backup is left", s.Status.Phase, s.Status.Message)
+	}
+}
+
+// A changed spec (here: the key added) is scanned again as soon as the
+// storage is ready, not a sync period later, and the key is not missing
+// any more from that moment on.
+func TestStorageScansAgainAfterItsSpecChanged(t *testing.T) {
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "kbo-system", Name: "age"},
+		Data: map[string][]byte{SecretKeyAgeIdentity: []byte(id.String())}}
+	f := newStorageFixture(t, keys)
+	f.putIndex("nightly-1", true)
+	f.ready()
+	if s := f.storage(); s.Status.Phase != kbov1.BackupStorageUnavailable || s.Status.LastSyncTime == nil {
+		t.Fatalf("status = %s %q, want Unavailable after a scan", s.Status.Phase, s.Status.Message)
+	}
+
+	s := f.storage()
+	s.Spec.Encryption = &kbov1.EncryptionSpec{SecretRef: kbov1.SecretReference{Name: "age"}}
+	s.Generation++
+	if err := f.c.Update(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	// The gateway now decrypts: what it returns is the plain index.
+	f.putIndex("nightly-1", false)
+	f.now = f.now.Add(time.Minute)
+	f.reconcile()
+	s = f.storage()
+	if s.Status.Phase != kbov1.BackupStorageReady || !s.Status.LastSyncTime.Time.Equal(f.now) || s.Status.Backups != 1 {
+		t.Fatalf("status = %s %q, last scan %v, %d backups; want Ready, scanned now, one backup",
+			s.Status.Phase, s.Status.Message, s.Status.LastSyncTime, s.Status.Backups)
 	}
 }

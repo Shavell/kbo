@@ -386,23 +386,34 @@ storage in one family.
 - an `ImportFailed` Event
   `Backup <backup> cannot be imported: cannot decrypt the object backups/<backup>/kbo-backup.json: identity did not match any of the recipients: …`
   (with several identities: `no identity matched any of the recipients`);
-- an `ImportFailed` Event for every backup with
-  `Backup <backup> cannot be imported: invalid backup index: invalid character 'a' looking for beginning of value`,
-  while the storage is `Ready` and `ENCRYPTED` is empty;
+- the storage is `Unavailable` with reason `EncryptionKeyMissing` and
+  `The storage holds encrypted backups (<n> found), but this BackupStorage has no key: set spec.encryption with the key that encrypted them`,
+  and `ENCRYPTED` is empty;
 - `cannot decrypt the object <key>: the object is not encrypted, and this storage reads only encrypted objects`;
-- `kbo storage list` shows `invalid backup index: …` in its `NOTE`
-  column for every backup.
+- `kbo storage list` shows `encrypted: pass --age-identity with the key that encrypted it`
+  in its `NOTE` column, and `show`, `verify` and `download` fail with
+  `backup <backup> is encrypted: pass --age-identity <file> with the key that encrypted it`.
 
 **Cause.** The identity is not one the backups were encrypted to; the
 BackupStorage has no `spec.encryption` although the backups are
-encrypted, so it reads their ciphertext (an age file starts with `a`);
-the storage has `encryption.readUnencrypted: false` and holds objects
+encrypted, so its gateway returns their ciphertext (an age file); the
+storage has `encryption.readUnencrypted: false` and holds objects
 written before encryption was turned on (or planted by someone who may
 write to the storage); `kbo storage` was run without `--age-identity`.
 
+A storage without `spec.encryption` checks the indexes of the backups
+it would import (those this cluster has no Backup object for) at each
+scan. When one is an age file, the storage is not ready until the key
+is set or no such backup is left: backups to it wait, as for any
+storage that is not ready, rather than write unencrypted backups next
+to encrypted ones. Before 0.6.2 such a storage was `Ready`, and each
+backup failed its import with
+`invalid backup index: invalid character 'a' looking for beginning of value`.
+
 **Fix.** Add the old identity as a second line of `identity`. Give the
 BackupStorage the `encryption.secretRef` of the storage that wrote the
-backups. Set `readUnencrypted: false` only once every backup is
+backups; the storage scans again as soon as its gateway restarted with
+the key. Set `readUnencrypted: false` only once every backup is
 encrypted. Pass `--age-identity <file>` to `kbo storage`.
 
 ### kbo storage refuses --encrypted-only

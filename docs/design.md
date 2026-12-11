@@ -837,11 +837,19 @@ cached.
    Event with the reason is emitted when a ready storage stops being
    ready, and when the reason changes to one other than a starting
    gateway (`GatewayNotReady`), also for a storage that was never ready.
-4. **Import**: every `syncPeriod` (default 10m, `0s` off) list
-   `backups/`; for every directory with an index and without a Backup
+4. **Import**: every `syncPeriod` (default 10m, `0s` off), and at once
+   when the storage is ready after its spec changed, list `backups/`; for
+   every directory with an index and without a Backup
    object, create the Backup from the index (its `storageRef` set to this
    storage, label `kbo.kubebench.io/imported: "true"`) and set its status
-   from the index. `status.backups` counts the indexes.
+   from the index. `status.backups` counts the indexes. An index that is
+   an age file (it starts with the age header) read by a storage without
+   `spec.encryption` is an encrypted backup read without its key: the
+   storage is then `Ready=False` with reason `EncryptionKeyMissing`
+   (`The storage holds encrypted backups (<n> found), but this
+   BackupStorage has no key: set spec.encryption with the key that
+   encrypted them`) until a scan finds none or the spec changes, instead
+   of failing each import on the ciphertext.
 5. Deletion: the finalizer deletes the Backup objects that reference the
    storage, without touching stored data, removes the storage's entries
    from `kbo-read-access`, then lets the owned objects go.
@@ -977,7 +985,9 @@ holds files while `volumes.overwrite` is not set is the one case of
 `--dir`; `--prefix`). With `--age-identity <file>` it decrypts a
 storage with `spec.encryption` with those identities, and
 `--encrypted-only` then refuses unencrypted objects like
-`readUnencrypted: false`:
+`readUnencrypted: false`. Without `--age-identity` an encrypted index
+(an age file) is reported as an encrypted backup, with the flag to pass,
+not as an invalid index:
 
 - `list` — the backups with phase, time and size;
 - `show <backup>` — its parts and volumes;

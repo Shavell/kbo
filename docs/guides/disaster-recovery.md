@@ -214,6 +214,10 @@ the Restore-based recoveries there.
    kubectl get backupstorage s3 -o wide      # PHASE Ready, BACKUPS > 0
    ```
 
+   `Unavailable` with `The storage holds encrypted backups (<n> found),
+   but this BackupStorage has no key: …` means the `encryption` settings
+   are missing: add them with the Secret of step 3.
+
 5. Choose the backup. The first scan imports every complete backup as
    soon as the storage is `Ready`:
 

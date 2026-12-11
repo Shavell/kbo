@@ -22,17 +22,19 @@ import (
 // importBackups creates a Backup object for every backup in the storage
 // that this cluster does not know: backups another cluster took, or this
 // cluster before it was rebuilt. That is what makes them restorable here.
-func (r *StorageReconciler) importBackups(ctx context.Context, storage *kbov1.BackupStorage) error {
+// It returns how many of them are encrypted although the storage has no
+// spec.encryption: their indexes come back as ciphertext.
+func (r *StorageReconciler) importBackups(ctx context.Context, storage *kbov1.BackupStorage) (encrypted int, err error) {
 	log := logf.FromContext(ctx)
 	gw, err := r.open(ctx, storage.Name)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer gw.Close()
 
 	listing, err := gw.List(ctx, layout.BackupsDir)
 	if err != nil {
-		return fmt.Errorf("list backups: %w", err)
+		return 0, fmt.Errorf("list backups: %w", err)
 	}
 	found := 0
 	for _, dir := range listing.Prefixes {
@@ -49,11 +51,15 @@ func (r *StorageReconciler) importBackups(ctx context.Context, storage *kbov1.Ba
 			continue
 		}
 		if !apierrors.IsNotFound(err) {
-			return err
+			return 0, err
 		}
 		index, err := readIndex(ctx, gw, name)
 		if errors.Is(err, store.ErrNotFound) {
 			continue // a run in progress elsewhere, or one that never finished
+		}
+		if errors.Is(err, layout.ErrEncrypted) && storage.Spec.Encryption == nil {
+			encrypted++ // the storage's status says so, once for all of them
+			continue
 		}
 		if err != nil {
 			log.Error(err, "backup in the storage cannot be imported", "backup", name)
@@ -64,14 +70,14 @@ func (r *StorageReconciler) importBackups(ctx context.Context, storage *kbov1.Ba
 			continue // expired; its data was retained on purpose
 		}
 		if err := r.createImported(ctx, storage, index); err != nil {
-			return err
+			return 0, err
 		}
 		found++
 		log.Info("imported backup", "backup", name)
 		r.Recorder.Eventf(storage, nil, corev1.EventTypeNormal, "Imported", "Import", "Imported backup %s", name)
 	}
 	storage.Status.Backups = int32(min(found, 1<<31-1))
-	return nil
+	return encrypted, nil
 }
 
 // readIndex reads the index of a backup that can be restored.

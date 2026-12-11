@@ -228,6 +228,23 @@ curl -sf -o "$work/stored-index" --aws-sigv4 "aws:amz:us-east-1:s3" --user "$acc
   "http://$s3_ip:7070/kbo/encrypted/backups/encrypted/kbo-backup.json" || fail "the stored index cannot be fetched"
 [[ "$(head -c 21 "$work/stored-index")" == "age-encryption.org/v1" ]] || fail "the stored index is not encrypted"
 ! grep -q '"formatVersion"' "$work/stored-index" || fail "the stored index holds plaintext"
+"$work/kbo" storage list "${enc_flags[@]}" | grep -q 'encrypted: pass --age-identity' ||
+  fail "kbo storage list without the key does not say that the backup is encrypted"
+# The same prefix without the key: not ready, and the message says why.
+kubectl apply -f - >/dev/null <<'EOF'
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata: {name: s3-without-key}
+spec:
+  prefix: encrypted
+  readOnly: true
+  s3: {endpoint: "http://s3:7070", bucket: kbo, credentialsSecretRef: {name: s3-credentials}}
+EOF
+wait_for 180 bash -c "[[ \$(kubectl get backupstorage s3-without-key -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].reason}') == EncryptionKeyMissing ]]" ||
+  fail "a storage without the key of its backups: $(kubectl get backupstorage s3-without-key -o jsonpath='{.status.phase} {.status.message}')"
+kubectl get backupstorage s3-without-key -o jsonpath='{.status.message}' | grep -q '^The storage holds encrypted backups (1 found)' ||
+  fail "the message of a storage without the key: $(kubectl get backupstorage s3-without-key -o jsonpath='{.status.message}')"
+kubectl delete backupstorage s3-without-key --wait --timeout=120s >/dev/null
 
 log "backup hooks"
 kubectl apply -f "$root/test/e2e/hooks.yaml" >/dev/null

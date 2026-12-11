@@ -165,8 +165,10 @@ kubectl -n kbo-system get secret kbo-age -o jsonpath='{.data.identity}' | base64
 kbo storage verify nightly-20261208020000 $S3 --age-identity kbo-age.txt --encrypted-only
 ```
 
-Without `--age-identity` the commands read the ciphertext: `list` then
-reports `invalid backup index: …` for every encrypted backup.
+Without `--age-identity` the commands read the ciphertext and say so:
+`list` notes `encrypted: pass --age-identity with the key that encrypted it`
+for every encrypted backup, and `show`, `verify` and `download` fail
+with `backup <backup> is encrypted: pass --age-identity <file> with the key that encrypted it`.
 
 What `verify` and `download` print (the format is fixed; sizes and
 names vary):

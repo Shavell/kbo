@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a disaster recovery. Backups still hold them; a Restore with
   `includedResources: [backupschedules.kbo.kubebench.io]` brings the
   schedules back.
+- A storage without `spec.encryption` whose backups are encrypted is no
+  longer `Ready` while every import failed with
+  `invalid backup index: invalid character 'a' looking for beginning of value`:
+  the scan recognizes the age header and makes the storage `Unavailable`
+  with reason `EncryptionKeyMissing` and
+  `The storage holds encrypted backups (<n> found), but this BackupStorage has no key: set spec.encryption with the key that encrypted them`,
+  so that no unencrypted backup is written next to them either. A
+  storage whose spec changed is scanned again as soon as it is ready.
+  `kbo storage` without `--age-identity` says that a backup is
+  encrypted and which flag reads it.
 
 ## [0.6.1] - 2026-12-10
 
