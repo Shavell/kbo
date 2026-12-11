@@ -12,12 +12,15 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	// The time zone database, for schedules in named time zones: the image
 	// has none of its own that the binary could rely on.
 	_ "time/tzdata"
 
+	"github.com/Shavell/kbo/internal/controller"
+	"github.com/Shavell/kbo/internal/limit"
 	"github.com/Shavell/kbo/internal/version"
 )
 
@@ -102,4 +105,18 @@ func requireEnv(name string) (string, error) {
 		return "", fmt.Errorf("the environment variable %s is not set", name)
 	}
 	return v, nil
+}
+
+// bandwidthLimit returns the limiter of the bytes per second the operator
+// set in KBO_BANDWIDTH; nil, no limit, when it is unset.
+func bandwidthLimit() (*limit.Limiter, error) {
+	raw := os.Getenv(controller.EnvBandwidth)
+	if raw == "" {
+		return nil, nil
+	}
+	rate, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || rate <= 0 {
+		return nil, fmt.Errorf("%s=%q: want a positive number of bytes per second", controller.EnvBandwidth, raw)
+	}
+	return limit.New(rate), nil
 }

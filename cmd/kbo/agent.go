@@ -29,6 +29,7 @@ import (
 	"github.com/Shavell/kbo/internal/gateway"
 	"github.com/Shavell/kbo/internal/incremental"
 	"github.com/Shavell/kbo/internal/layout"
+	"github.com/Shavell/kbo/internal/limit"
 	"github.com/Shavell/kbo/internal/version"
 )
 
@@ -47,8 +48,13 @@ func runAgent(ctx context.Context, args []string, log *slog.Logger, stderr io.Wr
 		return 2
 	}
 	log = log.With("agent", args[0])
-	log.Info("agent starts", "version", version.Version)
-	result, err := agents[args[0]](ctx, log)
+	var err error
+	transferLimit, err = bandwidthLimit()
+	log.Info("agent starts", "version", version.Version, "bandwidth", transferLimit.Rate())
+	var result agent.Result
+	if err == nil {
+		result, err = agents[args[0]](ctx, log)
+	}
 	if err != nil {
 		log.Error("agent failed", "error", err.Error())
 		result = agent.Failure(err)
@@ -68,6 +74,11 @@ func runAgent(ctx context.Context, args []string, log *slog.Logger, stderr io.Wr
 // and gatewayPoll how often it asks.
 var gatewayWait, gatewayPoll = 3 * time.Minute, 2 * time.Second
 
+// transferLimit is the agent's share of its run's spec.bandwidth
+// (KBO_BANDWIDTH): every gateway client of the agent sends and receives
+// object data through it, so that they share the rate. nil: no limit.
+var transferLimit *limit.Limiter
+
 // openGateway returns the client for the gateway the agent's environment
 // names, and the directory the agent works on, once the gateway is ready:
 // a gateway restarts when its storage changes and when kbo is upgraded,
@@ -85,7 +96,7 @@ func openGateway(ctx context.Context, tokenEnv, prefixEnv string) (*gateway.Clie
 	if err != nil {
 		return nil, "", err
 	}
-	client, err := gateway.NewClient(url, token, []byte(os.Getenv(controller.EnvGatewayCA)))
+	client, err := gateway.NewClient(url, token, []byte(os.Getenv(controller.EnvGatewayCA)), gateway.WithLimit(transferLimit))
 	if err != nil {
 		return nil, "", err
 	}
@@ -96,17 +107,21 @@ func openGateway(ctx context.Context, tokenEnv, prefixEnv string) (*gateway.Clie
 	return client, prefix, nil
 }
 
-// artifactOptions reads the chunk size the operator may have set.
+// artifactOptions reads the chunk size and the compression level the
+// operator may have set.
 func artifactOptions() (artifact.Options, error) {
-	raw := os.Getenv(controller.EnvChunkSize)
-	if raw == "" {
-		return artifact.Options{}, nil
-	}
-	size, err := strconv.ParseInt(raw, 10, 64)
+	var opts artifact.Options
+	level, err := artifact.LevelOf(os.Getenv(controller.EnvCompression))
 	if err != nil {
-		return artifact.Options{}, fmt.Errorf("%s: %w", controller.EnvChunkSize, err)
+		return opts, fmt.Errorf("%s: %w", controller.EnvCompression, err)
 	}
-	return artifact.Options{ChunkSize: size}, nil
+	opts.Level = level
+	if raw := os.Getenv(controller.EnvChunkSize); raw != "" {
+		if opts.ChunkSize, err = strconv.ParseInt(raw, 10, 64); err != nil {
+			return opts, fmt.Errorf("%s: %w", controller.EnvChunkSize, err)
+		}
+	}
+	return opts, nil
 }
 
 // decodeSpec reads the part of a spec the operator passed as JSON.
@@ -297,7 +312,7 @@ func chainLayers() ([]incremental.Layer, func(), error) {
 		return nil, closeAll, err
 	}
 	for _, l := range links {
-		c, err := gateway.NewClient(url, l.Token, []byte(os.Getenv(controller.EnvGatewayCA)))
+		c, err := gateway.NewClient(url, l.Token, []byte(os.Getenv(controller.EnvGatewayCA)), gateway.WithLimit(transferLimit))
 		if err != nil {
 			closeAll()
 			return nil, func() {}, err

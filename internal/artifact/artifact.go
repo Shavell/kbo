@@ -56,6 +56,24 @@ type Options struct {
 	ChunkSize int64
 	// Concurrency is the number of goroutines that compress; 2 when 0.
 	Concurrency int
+	// Level is the zstd encoder level; zstd.SpeedDefault when 0. Every
+	// level writes frames with a window of at most 8 MiB, which every
+	// reader accepts (MaxWindow): the level changes the size and the CPU
+	// time, not the format.
+	Level zstd.EncoderLevel
+}
+
+// LevelOf returns the encoder level of a compression setting of the API:
+// Fastest, Default, Better or Best; empty means Default.
+func LevelOf(name string) (zstd.EncoderLevel, error) {
+	if name == "" {
+		return zstd.SpeedDefault, nil
+	}
+	ok, level := zstd.EncoderLevelFromString(name)
+	if !ok {
+		return 0, fmt.Errorf("compression %q: want Fastest, Default, Better or Best", name)
+	}
+	return level, nil
 }
 
 // Writer stores one artifact. The data written to it (a snapshot file, a
@@ -105,6 +123,9 @@ func newWriter(ctx context.Context, s store.Store, prefix, name string, opts Opt
 	if opts.Concurrency <= 0 {
 		opts.Concurrency = 2
 	}
+	if opts.Level == 0 {
+		opts.Level = zstd.SpeedDefault
+	}
 	if clearDir {
 		if _, err := s.DeletePrefix(ctx, prefix); err != nil {
 			return nil, fmt.Errorf("clear %s: %w", prefix, err)
@@ -112,7 +133,7 @@ func newWriter(ctx context.Context, s store.Store, prefix, name string, opts Opt
 	}
 	cw := &chunkWriter{ctx: ctx, store: s, prefix: prefix, name: name, size: opts.ChunkSize}
 	zw, err := zstd.NewWriter(cw,
-		zstd.WithEncoderLevel(zstd.SpeedDefault),
+		zstd.WithEncoderLevel(opts.Level),
 		zstd.WithEncoderConcurrency(opts.Concurrency),
 		zstd.WithEncoderCRC(true))
 	if err != nil {

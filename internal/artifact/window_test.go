@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -79,5 +80,51 @@ func TestTheWritersWindowIsWithinTheLimit(t *testing.T) {
 	}
 	if !bytes.Equal(got, data) {
 		t.Fatal("the data read back differs")
+	}
+}
+
+// Every compression level of the API stores data that any reader can read
+// back, in frames whose window is within the limit; Best stores
+// compressible data in fewer bytes than Fastest.
+func TestEveryLevelIsReadable(t *testing.T) {
+	// Log lines with random numbers in them.
+	var text bytes.Buffer
+	for i, b := range incompressible(64<<10, 11) {
+		fmt.Fprintf(&text, "2027-01-15T08:%02d:%02dZ level=info request=%d path=/v1/objects/backups/b%d status=200\n", i%60, b%60, i*int(b), b)
+	}
+	data := text.Bytes()
+	stored := map[string]int64{}
+	for _, name := range []string{"", "Fastest", "Default", "Better", "Best"} {
+		level, err := LevelOf(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, root := newStore(t)
+		a := write(t, s, data, Options{Level: level})
+		got, err := readAll(t, s)
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("%q: read back %d bytes, err %v", name, len(got), err)
+		}
+		chunk, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(prefix), a.Chunks[0].Name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var header zstd.Header
+		if err := header.Decode(chunk); err != nil {
+			t.Fatal(err)
+		}
+		if header.WindowSize > 8<<20 {
+			t.Fatalf("%q: a window of %d MiB", name, header.WindowSize>>20)
+		}
+		stored[name] = a.StoredBytes
+	}
+	if stored[""] != stored["Default"] {
+		t.Errorf("no level stored %d bytes, Default %d", stored[""], stored["Default"])
+	}
+	if stored["Best"] >= stored["Fastest"] {
+		t.Errorf("stored sizes %v: want Best < Fastest", stored)
+	}
+	if _, err := LevelOf("Turbo"); err == nil {
+		t.Error("an unknown level was accepted")
 	}
 }

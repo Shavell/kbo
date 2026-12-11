@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
+
+	"github.com/Shavell/kbo/internal/artifact"
 	"github.com/Shavell/kbo/internal/controller"
 	"github.com/Shavell/kbo/internal/gateway"
 )
@@ -50,5 +53,46 @@ func TestOpenGatewayWaitsUntilTheGatewayIsReady(t *testing.T) {
 	asked.Store(-1000)
 	if _, _, err := openGateway(context.Background(), controller.EnvGatewayToken, controller.EnvPrefix); err == nil {
 		t.Fatal("openGateway returned a gateway that never became ready")
+	}
+}
+
+func TestBandwidthLimit(t *testing.T) {
+	for _, tc := range []struct {
+		env     string
+		rate    int64
+		wantErr bool
+	}{
+		{"", 0, false},
+		{"52428800", 50 << 20, false},
+		{"50Mi", 0, true},
+		{"0", 0, true},
+		{"-1", 0, true},
+	} {
+		t.Setenv(controller.EnvBandwidth, tc.env)
+		l, err := bandwidthLimit()
+		if (err != nil) != tc.wantErr || l.Rate() != tc.rate {
+			t.Errorf("%s=%q: rate %d, err %v; want %d, error %v", controller.EnvBandwidth, tc.env, l.Rate(), err, tc.rate, tc.wantErr)
+		}
+	}
+}
+
+func TestArtifactOptions(t *testing.T) {
+	for _, tc := range []struct {
+		compression, chunkSize string
+		want                   artifact.Options
+		wantErr                bool
+	}{
+		{want: artifact.Options{Level: zstd.SpeedDefault}},
+		{compression: "Fastest", chunkSize: "1048576", want: artifact.Options{Level: zstd.SpeedFastest, ChunkSize: 1 << 20}},
+		{compression: "Best", want: artifact.Options{Level: zstd.SpeedBestCompression}},
+		{compression: "Turbo", wantErr: true},
+		{chunkSize: "1Mi", wantErr: true},
+	} {
+		t.Setenv(controller.EnvCompression, tc.compression)
+		t.Setenv(controller.EnvChunkSize, tc.chunkSize)
+		got, err := artifactOptions()
+		if (err != nil) != tc.wantErr || (!tc.wantErr && got != tc.want) {
+			t.Errorf("compression %q, chunk size %q: %+v, err %v; want %+v, error %v", tc.compression, tc.chunkSize, got, err, tc.want, tc.wantErr)
+		}
 	}
 }

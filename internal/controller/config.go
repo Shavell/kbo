@@ -66,6 +66,13 @@ const (
 	// full copy first, as JSON (ChainLink), and the backup restored from.
 	EnvChain        = "KBO_CHAIN"
 	EnvDistribution = "KBO_DISTRIBUTION"
+	// EnvBandwidth holds the bytes per second a process may transfer: for
+	// an agent its share of the run's spec.bandwidth, for a gateway the
+	// storage's spec.gateway.bandwidth.
+	EnvBandwidth = "KBO_BANDWIDTH"
+	// EnvCompression holds the run's spec.compression for the agents that
+	// store data.
+	EnvCompression = "KBO_COMPRESSION"
 
 	EnvDatastore     = "KBO_DATASTORE"
 	EnvEtcdEndpoints = "KBO_ETCD_ENDPOINTS"

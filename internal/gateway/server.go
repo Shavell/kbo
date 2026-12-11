@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Shavell/kbo/internal/limit"
 	"github.com/Shavell/kbo/internal/store"
 )
 
@@ -24,6 +25,11 @@ const (
 	DefaultQueueTimeout  = 30 * time.Second
 	probeTimeout         = 45 * time.Second
 	copyBufferSize       = 256 << 10
+	// writePiece is the most the gateway writes to a client at once.
+	writePiece = 32 << 10
+	// idleExtendEvery is how often a transfer moves its idle deadline at
+	// most.
+	idleExtendEvery = time.Second
 )
 
 // Server serves the gateway protocol on top of a store.
@@ -47,12 +53,20 @@ type Server struct {
 	ProbeInterval time.Duration
 	// IdleTimeout aborts an upload or download that makes no progress.
 	IdleTimeout time.Duration
+	// Limit, when set, bounds the object bodies the gateway receives and
+	// sends, all requests together: the BackupStorage's
+	// spec.gateway.bandwidth. Listings, deletions and probes are not
+	// limited.
+	Limit *limit.Limiter
 	// Log receives one line per request.
 	Log *slog.Logger
 
 	// now returns the time that tokens and probe results are judged at;
 	// time.Now unless a test moves the clock.
 	now func() time.Time
+	// idleEvery is how often a transfer's idle deadline moves at most;
+	// idleExtendEvery unless a test shortens it.
+	idleEvery time.Duration
 
 	once    sync.Once
 	uploads chan struct{}
@@ -80,6 +94,9 @@ func (s *Server) init() {
 		}
 		if s.now == nil {
 			s.now = time.Now
+		}
+		if s.idleEvery <= 0 {
+			s.idleEvery = idleExtendEvery
 		}
 		if s.ReadOnly {
 			s.Store = store.ReadOnly(s.Store)
@@ -226,9 +243,10 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, key string) {
 	}
 
 	body := &uploadBody{
-		req:  r,
-		hash: sha256.New(),
-		idle: idleDeadline{set: http.NewResponseController(w).SetReadDeadline, timeout: s.IdleTimeout},
+		req:   r,
+		hash:  sha256.New(),
+		idle:  idleDeadline{set: http.NewResponseController(w).SetReadDeadline, timeout: s.IdleTimeout, every: s.idleEvery},
+		limit: s.Limit,
 	}
 	obj, err := s.Store.Put(r.Context(), key, body)
 	if err != nil {
@@ -258,15 +276,25 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, key string) {
 	objectHeaders(w, obj)
 	w.WriteHeader(http.StatusOK)
 
-	idle := idleDeadline{set: http.NewResponseController(w).SetWriteDeadline, timeout: s.IdleTimeout}
-	buf := make([]byte, copyBufferSize)
+	idle := idleDeadline{set: http.NewResponseController(w).SetWriteDeadline, timeout: s.IdleTimeout, every: s.idleEvery}
+	buf := make([]byte, min(copyBufferSize, s.Limit.Piece()))
 	var sent int64
 	for {
 		n, rerr := rc.Read(buf)
 		if n > 0 {
-			idle.extend()
-			if _, werr := w.Write(buf[:n]); werr != nil {
+			// The wait comes before the deadline moves: only the writes
+			// themselves must keep up with the client.
+			if err := s.Limit.Wait(r.Context(), n); err != nil {
 				return // the client went away
+			}
+			// Small writes, each with the deadline moved forward: a client
+			// that reads slowly, such as one that limits its rate, needs
+			// to take in only writePiece bytes per idle timeout.
+			for off := 0; off < n; off += writePiece {
+				idle.extend()
+				if _, werr := w.Write(buf[off:min(off+writePiece, n)]); werr != nil {
+					return // the client went away
+				}
 			}
 			sent += int64(n)
 		}
@@ -341,15 +369,26 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, c Claims, prefix s
 // the hash with the request's trailer. A mismatch surfaces as a read error,
 // so that the store aborts the object instead of committing it.
 type uploadBody struct {
-	req  *http.Request
-	hash hash.Hash
-	idle idleDeadline
+	req   *http.Request
+	hash  hash.Hash
+	idle  idleDeadline
+	limit *limit.Limiter
 }
 
 func (b *uploadBody) Read(p []byte) (int, error) {
+	if len(p) > b.limit.Piece() {
+		p = p[:b.limit.Piece()]
+	}
 	b.idle.extend()
 	n, err := b.req.Body.Read(p)
 	b.hash.Write(p[:n])
+	if n > 0 {
+		// The wait comes after the read: the deadline guards only the
+		// client's part.
+		if werr := b.limit.Wait(b.req.Context(), n); werr != nil {
+			return n, werr
+		}
+	}
 	if err == io.EOF {
 		if cerr := checkChecksum(b.req.Trailer.Get(TrailerSHA256), b.hash.Sum(nil)); cerr != nil {
 			return n, cerr
@@ -362,14 +401,22 @@ func (b *uploadBody) Read(p []byte) (int, error) {
 type idleDeadline struct {
 	set     func(time.Time) error
 	timeout time.Duration
-	last    time.Time
+	// every is how often the deadline moves at most; idleExtendEvery
+	// when 0.
+	every time.Duration
+	last  time.Time
 }
 
 func (d *idleDeadline) extend() { d.extendAt(time.Now()) }
 
-// extendAt moves the deadline to timeout after now, at most once a second.
+// extendAt moves the deadline to timeout after now, at most once every
+// d.every.
 func (d *idleDeadline) extendAt(now time.Time) {
-	if now.Sub(d.last) < time.Second {
+	every := d.every
+	if every <= 0 {
+		every = idleExtendEvery
+	}
+	if now.Sub(d.last) < every {
 		return
 	}
 	d.last = now

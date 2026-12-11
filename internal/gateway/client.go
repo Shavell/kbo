@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Shavell/kbo/internal/limit"
 	"github.com/Shavell/kbo/internal/store"
 )
 
@@ -26,15 +27,26 @@ type Client struct {
 	base  string
 	token string
 	hc    *http.Client
+	limit *limit.Limiter
 }
 
 var _ store.Store = (*Client)(nil)
+
+// ClientOption tunes a Client.
+type ClientOption func(*Client)
+
+// WithLimit lets the bodies of the client's uploads (Put) and downloads
+// (Get) pass at the rate of l, which other clients may share; nil does
+// not limit. Requests without an object body are not limited.
+func WithLimit(l *limit.Limiter) ClientOption {
+	return func(c *Client) { c.limit = l }
+}
 
 // NewClient returns a client for the gateway at baseURL (for example
 // "https://kbo-gateway-s3.kbo-system.svc:8443") that authenticates with
 // token. caPEM holds the certificate the gateway serves; it is the only
 // certificate the client trusts. caPEM may be empty for an http:// URL.
-func NewClient(baseURL, token string, caPEM []byte) (*Client, error) {
+func NewClient(baseURL, token string, caPEM []byte, opts ...ClientOption) (*Client, error) {
 	base, err := baseURLOf(baseURL)
 	if err != nil {
 		return nil, err
@@ -60,11 +72,15 @@ func NewClient(baseURL, token string, caPEM []byte) (*Client, error) {
 		// transfer gets a connection of its own and the kernel's flow control.
 		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}
 	}
-	return &Client{
+	c := &Client{
 		base:  base,
 		token: token,
 		hc:    &http.Client{Transport: transport},
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(c)
+	}
+	return c, nil
 }
 
 // baseURLOf checks the URL of a gateway and returns the base that the
@@ -86,7 +102,9 @@ func (c *Client) Close() { c.hc.CloseIdleConnections() }
 
 // Put streams r to the gateway. The SHA-256 of the stream travels as a
 // trailer; the gateway commits the object only when it received the same
-// bytes, and its answer is compared once more here.
+// bytes, and its answer is compared once more here. With a limit, r is
+// read a piece at a time at the limit's rate, and each piece is sent as
+// soon as it is read.
 func (c *Client) Put(ctx context.Context, key string, r io.Reader) (store.Object, error) {
 	if err := store.ValidateKey(key); err != nil {
 		return store.Object{}, err
@@ -95,7 +113,7 @@ func (c *Client) Put(ctx context.Context, key string, r io.Reader) (store.Object
 	if err != nil {
 		return store.Object{}, err
 	}
-	body := &hashingBody{r: r, hash: sha256.New(), req: req}
+	body := &hashingBody{r: c.limit.Reader(ctx, r), hash: sha256.New(), req: req}
 	req.Body = body
 	req.ContentLength = -1
 	req.Trailer = http.Header{TrailerSHA256: nil}
@@ -133,7 +151,8 @@ func checkStored(result PutResult, size int64, sum string) error {
 	return nil
 }
 
-// Get opens the object as a stream.
+// Get opens the object as a stream. With a limit, the stream is read a
+// piece at a time at the limit's rate.
 func (c *Client) Get(ctx context.Context, key string) (io.ReadCloser, store.Object, error) {
 	if err := store.ValidateKey(key); err != nil {
 		return nil, store.Object{}, err
@@ -150,7 +169,7 @@ func (c *Client) Get(ctx context.Context, key string) (io.ReadCloser, store.Obje
 		defer drain(resp)
 		return nil, store.Object{}, responseError(resp)
 	}
-	return resp.Body, objectOf(key, resp), nil
+	return c.limit.ReadCloser(ctx, resp.Body), objectOf(key, resp), nil
 }
 
 // Stat asks for the object's size and modification time.
