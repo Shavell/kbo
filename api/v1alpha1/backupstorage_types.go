@@ -4,6 +4,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -212,6 +213,16 @@ type GatewaySpec struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	FSGroup *int64 `json:"fsGroup,omitempty"`
+
+	// Bandwidth bounds the object data the gateway receives and sends, all
+	// requests together (every Backup, Restore and reader of the storage),
+	// in bytes per second: a quantity such as "200Mi", at least 1Mi.
+	// Listings, deletions and the gateway's own probes are not limited.
+	// The limit of a Backup or Restore (spec.bandwidth) applies as well.
+	// Changing it restarts the gateway. Unset means no limit.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="type(self) == int ? self >= 1048576 : isQuantity(self) && quantity(self).compareTo(quantity('1Mi')) >= 0",message="bandwidth must be at least 1Mi (bytes per second)"
+	Bandwidth *resource.Quantity `json:"bandwidth,omitempty"`
 }
 
 // BackupStoragePhase summarises the state of a BackupStorage.

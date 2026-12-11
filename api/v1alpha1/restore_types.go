@@ -4,6 +4,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -53,6 +54,26 @@ type RestoreSpec struct {
 	// Timeout bounds the whole run. Defaults to 6h.
 	// +optional
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
+
+	// Bandwidth bounds the data that the run's agents receive from the
+	// storage gateway, all of them together, in bytes per second: a
+	// quantity such as "50Mi", at least 64Ki. It counts the bytes as
+	// stored, before decompression. The manifest restore runs on its own
+	// and gets the whole limit; a volume agent gets the limit divided by
+	// the smaller of volumes.parallelism and the number of volumes not yet
+	// restored when it starts. So the agents never exceed the limit
+	// together. The annotation kbo.kubebench.io/bandwidth of an agent's
+	// Job holds its share. Unset means no limit.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="type(self) == int ? self >= 65536 : isQuantity(self) && quantity(self).compareTo(quantity('64Ki')) >= 0",message="bandwidth must be at least 64Ki (bytes per second)"
+	Bandwidth *resource.Quantity `json:"bandwidth,omitempty"`
+
+	// PriorityClassName is the PriorityClass of the run's agent pods.
+	// Defaults to the operator's setting (the chart's
+	// agents.priorityClassName), which is none.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	PriorityClassName string `json:"priorityClassName,omitempty"`
 }
 
 // ClusterResourcesPolicy selects the cluster-scoped objects a Restore applies.
@@ -105,6 +126,11 @@ type ManifestsRestoreSpec struct {
 	// +optional
 	// +kubebuilder:default=Skip
 	ExistingResourcePolicy ExistingResourcePolicy `json:"existingResourcePolicy,omitempty"`
+
+	// Resources of the pods that restore the objects. Defaults to the
+	// operator's settings (the chart's agents.resources).
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
 // VolumesRestoreSpec configures the restore of PersistentVolumeClaim contents.
@@ -135,7 +161,7 @@ type VolumesRestoreSpec struct {
 	RunAs VolumeRunAs `json:"runAs,omitempty"`
 
 	// Resources of the pods that write the volumes. Defaults to the
-	// operator's settings.
+	// operator's settings (the chart's agents.resources).
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 }

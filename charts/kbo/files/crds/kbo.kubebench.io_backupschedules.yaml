@@ -230,6 +230,41 @@ spec:
                         maxItems: 16
                         type: array
                         x-kubernetes-list-type: atomic
+                      bandwidth:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: |-
+                          Bandwidth bounds the data that the run's agents send to and receive
+                          from the storage gateway, all of them together, in bytes per second:
+                          a quantity such as "50Mi", at least 64Ki. It counts the bytes as
+                          stored, after compression. Each agent gets an equal share when it
+                          starts: the limit divided by the number of the run's agents that can
+                          still run at the same time, that is one for the datastore snapshot
+                          and one for the manifest export while they have not finished, and
+                          the smaller of volumes.parallelism and the number of volumes not yet
+                          copied. So the agents never exceed the limit together, and an agent
+                          that starts when fewer can run beside it gets a larger share. The
+                          annotation kbo.kubebench.io/bandwidth of an agent's Job holds its
+                          share. Unset means no limit.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                        x-kubernetes-validations:
+                        - message: bandwidth must be at least 64Ki (bytes per second)
+                          rule: 'type(self) == int ? self >= 65536 : isQuantity(self)
+                            && quantity(self).compareTo(quantity(''64Ki'')) >= 0'
+                      compression:
+                        description: |-
+                          Compression selects the zstd level of the stored data, a trade of
+                          CPU time for size: Fastest, Default, Better (about twice the CPU
+                          time of Default) or Best (several times more). Unset means Default.
+                          Every level is read by every version of kbo and by zstd.
+                        enum:
+                        - Fastest
+                        - Default
+                        - Better
+                        - Best
+                        type: string
                       deletionPolicy:
                         default: Delete
                         description: |-
@@ -282,6 +317,68 @@ spec:
                             description: |-
                               NodeSelector picks the control-plane nodes the snapshot pod may run
                               on. Defaults to the control-plane label of the distribution.
+                            type: object
+                          resources:
+                            description: |-
+                              Resources of the pod that takes the snapshot. Defaults to the
+                              operator's settings (the chart's agents.resources).
+                            properties:
+                              claims:
+                                description: |-
+                                  Claims lists the names of resources, defined in spec.resourceClaims,
+                                  that are used by this container.
+
+                                  This field depends on the
+                                  DynamicResourceAllocation feature gate.
+
+                                  This field is immutable. It can only be set for containers.
+                                items:
+                                  description: ResourceClaim references one entry
+                                    in PodSpec.ResourceClaims.
+                                  properties:
+                                    name:
+                                      description: |-
+                                        Name must match the name of one entry in pod.spec.resourceClaims of
+                                        the Pod where this field is used. It makes that resource available
+                                        inside a container.
+                                      type: string
+                                    request:
+                                      description: |-
+                                        Request is the name chosen for a request in the referenced claim.
+                                        If empty, everything from the claim is made available, otherwise
+                                        only the result of this request.
+                                      type: string
+                                  required:
+                                  - name
+                                  type: object
+                                type: array
+                                x-kubernetes-list-map-keys:
+                                - name
+                                x-kubernetes-list-type: map
+                              limits:
+                                additionalProperties:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                description: |-
+                                  Limits describes the maximum amount of compute resources allowed.
+                                  More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                                type: object
+                              requests:
+                                additionalProperties:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                description: |-
+                                  Requests describes the minimum amount of compute resources required.
+                                  If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                                  otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                                  More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                                type: object
                             type: object
                           tlsSecretRef:
                             description: |-
@@ -443,7 +540,76 @@ spec:
                                 type: object
                             type: object
                             x-kubernetes-map-type: atomic
+                          resources:
+                            description: |-
+                              Resources of the pod that exports the manifests. Defaults to the
+                              operator's settings (the chart's agents.resources).
+                            properties:
+                              claims:
+                                description: |-
+                                  Claims lists the names of resources, defined in spec.resourceClaims,
+                                  that are used by this container.
+
+                                  This field depends on the
+                                  DynamicResourceAllocation feature gate.
+
+                                  This field is immutable. It can only be set for containers.
+                                items:
+                                  description: ResourceClaim references one entry
+                                    in PodSpec.ResourceClaims.
+                                  properties:
+                                    name:
+                                      description: |-
+                                        Name must match the name of one entry in pod.spec.resourceClaims of
+                                        the Pod where this field is used. It makes that resource available
+                                        inside a container.
+                                      type: string
+                                    request:
+                                      description: |-
+                                        Request is the name chosen for a request in the referenced claim.
+                                        If empty, everything from the claim is made available, otherwise
+                                        only the result of this request.
+                                      type: string
+                                  required:
+                                  - name
+                                  type: object
+                                type: array
+                                x-kubernetes-list-map-keys:
+                                - name
+                                x-kubernetes-list-type: map
+                              limits:
+                                additionalProperties:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                description: |-
+                                  Limits describes the maximum amount of compute resources allowed.
+                                  More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                                type: object
+                              requests:
+                                additionalProperties:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                description: |-
+                                  Requests describes the minimum amount of compute resources required.
+                                  If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                                  otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                                  More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                                type: object
+                            type: object
                         type: object
+                      priorityClassName:
+                        description: |-
+                          PriorityClassName is the PriorityClass of the run's agent pods.
+                          Defaults to the operator's setting (the chart's
+                          agents.priorityClassName), which is none.
+                        maxLength: 253
+                        type: string
                       storageRef:
                         description: StorageRef names the BackupStorage that receives
                           the backup.
@@ -615,7 +781,7 @@ spec:
                           resources:
                             description: |-
                               Resources of the pods that read the volumes. Defaults to the
-                              operator's settings.
+                              operator's settings (the chart's agents.resources).
                             properties:
                               claims:
                                 description: |-

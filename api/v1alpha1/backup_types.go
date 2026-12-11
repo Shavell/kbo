@@ -4,6 +4,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -71,7 +72,52 @@ type BackupSpec struct {
 	// +optional
 	// +kubebuilder:default=Delete
 	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
+
+	// Bandwidth bounds the data that the run's agents send to and receive
+	// from the storage gateway, all of them together, in bytes per second:
+	// a quantity such as "50Mi", at least 64Ki. It counts the bytes as
+	// stored, after compression. Each agent gets an equal share when it
+	// starts: the limit divided by the number of the run's agents that can
+	// still run at the same time, that is one for the datastore snapshot
+	// and one for the manifest export while they have not finished, and
+	// the smaller of volumes.parallelism and the number of volumes not yet
+	// copied. So the agents never exceed the limit together, and an agent
+	// that starts when fewer can run beside it gets a larger share. The
+	// annotation kbo.kubebench.io/bandwidth of an agent's Job holds its
+	// share. Unset means no limit.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="type(self) == int ? self >= 65536 : isQuantity(self) && quantity(self).compareTo(quantity('64Ki')) >= 0",message="bandwidth must be at least 64Ki (bytes per second)"
+	Bandwidth *resource.Quantity `json:"bandwidth,omitempty"`
+
+	// PriorityClassName is the PriorityClass of the run's agent pods.
+	// Defaults to the operator's setting (the chart's
+	// agents.priorityClassName), which is none.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	PriorityClassName string `json:"priorityClassName,omitempty"`
+
+	// Compression selects the zstd level of the stored data, a trade of
+	// CPU time for size: Fastest, Default, Better (about twice the CPU
+	// time of Default) or Best (several times more). Unset means Default.
+	// Every level is read by every version of kbo and by zstd.
+	// +optional
+	Compression CompressionLevel `json:"compression,omitempty"`
 }
+
+// CompressionLevel selects how hard stored data is compressed.
+// +kubebuilder:validation:Enum=Fastest;Default;Better;Best
+type CompressionLevel string
+
+const (
+	// CompressionFastest is the fastest level, about zstd level 1.
+	CompressionFastest CompressionLevel = "Fastest"
+	// CompressionDefault is about zstd level 3.
+	CompressionDefault CompressionLevel = "Default"
+	// CompressionBetter is about zstd level 7.
+	CompressionBetter CompressionLevel = "Better"
+	// CompressionBest is about zstd level 11.
+	CompressionBest CompressionLevel = "Best"
+)
 
 // DeletionPolicy says what happens to stored data when a Backup is deleted.
 // +kubebuilder:validation:Enum=Delete;Retain
@@ -137,6 +183,11 @@ type EtcdBackupSpec struct {
 	// with distribution External.
 	// +optional
 	TLSSecretRef *SecretReference `json:"tlsSecretRef,omitempty"`
+
+	// Resources of the pod that takes the snapshot. Defaults to the
+	// operator's settings (the chart's agents.resources).
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
 // ManifestsBackupSpec configures the export of the cluster's objects.
@@ -164,6 +215,11 @@ type ManifestsBackupSpec struct {
 	// +optional
 	// +kubebuilder:default={}
 	Cleanup ManifestCleanupSpec `json:"cleanup,omitempty"`
+
+	// Resources of the pod that exports the manifests. Defaults to the
+	// operator's settings (the chart's agents.resources).
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
 // ManifestCleanupSpec configures how exported objects are cleaned so that
@@ -239,7 +295,7 @@ type VolumesBackupSpec struct {
 	RunAs VolumeRunAs `json:"runAs,omitempty"`
 
 	// Resources of the pods that read the volumes. Defaults to the
-	// operator's settings.
+	// operator's settings (the chart's agents.resources).
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 
@@ -851,6 +907,14 @@ func (s *BackupSpec) VolumesEnabled() bool { return isTrue(s.Volumes.Enabled) }
 // TimeoutOrDefault returns the bound of the whole run.
 func (s *BackupSpec) TimeoutOrDefault() time.Duration {
 	return durationOr(s.Timeout, metav1.Duration{Duration: DefaultBackupTimeout}).Duration
+}
+
+// CompressionOrDefault returns the configured level, Default when unset.
+func (s *BackupSpec) CompressionOrDefault() CompressionLevel {
+	if s.Compression == "" {
+		return CompressionDefault
+	}
+	return s.Compression
 }
 
 // DistributionOrDefault returns the configured distribution, Auto when unset.
