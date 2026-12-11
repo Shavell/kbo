@@ -241,11 +241,15 @@ Package `internal/gateway`; the package comment lists the protocol.
   storage) succeeded. It needs no token and so says nothing more than
   `ready` or `not ready`. `/v1/status` returns the probe's error, to an
   admin token without a prefix only (the manager's).
-- **Status of a gateway that is not ready**: while its probe fails, a
-  gateway is not ready and its Service has no endpoint. The manager
-  therefore asks the gateway pod for `/v1/status` at the pod's own
-  address (`<pod IP>:8443`), still over TLS and with the certificate
-  checked against the Service's name it is issued for. Agents and other
+- **Status of a gateway that is not ready**: the manager asks for
+  `/v1/status` through the Service, as agents reach the gateway; a
+  storage is ready only when that answers ready. While its probe fails,
+  a gateway is not ready and its Service has no endpoint: the manager
+  then asks the running gateway pod at its own address
+  (`<pod IP>:8443`), still over TLS and with the certificate checked
+  against the Service's name it is issued for, and reports the probe's
+  error. A pod that answers before its first probe ended, or ready
+  before its Service leads to it, is still starting. Agents and other
   readers keep using the Service, which leads only to a ready gateway:
   nothing reaches a gateway that is not ready but the manager's status
   call. (Publishing the Service's not-ready addresses would let every

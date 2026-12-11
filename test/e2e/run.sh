@@ -330,8 +330,8 @@ sleep 75
 [[ "$(kubectl get backups -l kbo.kubebench.io/schedule=often --no-headers | wc -l)" -le 2 ]] || fail "retention keeps too many backups"
 wait_for 120 bash -c "[ \$(docker exec $prefix-nfs sh -c 'ls /nfsroot/export/as/backups | grep -c ^often-') -le 2 ]" || fail "pruned backups left data behind"
 kubectl patch backupschedule often --type merge -p '{"spec":{"suspend":true}}' >/dev/null
-kubectl get --raw /api/v1/namespaces/kbo-system/services/kbo-metrics:metrics/proxy/metrics |
-  grep -q '^kbo_schedule_interval_seconds{schedule="often"} 60$' || fail "no interval metric of schedule often"
+metrics="$(kubectl get --raw /api/v1/namespaces/kbo-system/services/kbo-metrics:metrics/proxy/metrics)"
+grep -q '^kbo_schedule_interval_seconds{schedule="often"} 60$' <<<"$metrics" || fail "no interval metric of schedule often"
 
 log "cluster b: embedded etcd, import and restore"
 cluster b --k3s-arg "--cluster-init@server:0"
@@ -381,8 +381,8 @@ kubectl get backup hooks >/dev/null || fail "the backup hooks of cluster a was n
 kubectl patch backupstorage s3 --type merge -p '{"spec":{"syncPeriod":"15s"}}' >/dev/null
 kubectl --kubeconfig "$work/a.kubeconfig" delete backup hooks --wait --timeout=120s >/dev/null
 wait_for 120 bash -c "! kubectl get backup hooks" || fail "the imported backup hooks stays after cluster a deleted it"
-kubectl get events -n default --field-selector involvedObject.name=s3,reason=ImportRemoved --no-headers | grep -q 'Backup hooks' ||
-  fail "no ImportRemoved Event for the backup hooks"
+removed="$(kubectl get events -n default --field-selector involvedObject.name=s3,reason=ImportRemoved --no-headers)"
+grep -q 'Backup hooks' <<<"$removed" || fail "no ImportRemoved Event for the backup hooks"
 kubectl get backup full etcd-b >/dev/null || fail "another backup went with the imported backup hooks"
 
 log "delete a backup with its data"

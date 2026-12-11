@@ -35,8 +35,12 @@ type storageFixture struct {
 	c        client.Client
 	store    store.Store
 	recorder *events.FakeRecorder
-	// readiness is what the gateway pod answers at its own address.
+	// readiness is what the gateway pod answers, at its own address and,
+	// while serviceUp, through its Service.
 	readiness gateway.Readiness
+	// serviceUp says that the Service leads to the gateway: its pod is
+	// ready, and the Service's endpoints know it.
+	serviceUp bool
 	// asked are the addresses the operator asked for the gateway's status.
 	asked []string
 	// now is the clock of the reconciler.
@@ -72,9 +76,8 @@ func newStorageFixture(t *testing.T, objects ...client.Object) *storageFixture {
 	f.r = &StorageReconciler{
 		Client: c, Reader: c, Scheme: c.Scheme(), Recorder: f.recorder,
 		Config: &Config{Namespace: "kbo-system", Image: "kbo:test", Now: func() time.Time { return f.now }},
-		// Through its Service a gateway that is not ready cannot be reached.
 		Open: func(context.Context, string) (gatewayClient, error) {
-			return serviceWithoutEndpoint{fakeGateway{f.store}}, nil
+			return throughService{fakeGateway{f.store}, f}, nil
 		},
 		StatusAt: func(_ context.Context, storage, address string) (gateway.Readiness, error) {
 			f.asked = append(f.asked, address)
@@ -84,12 +87,23 @@ func newStorageFixture(t *testing.T, objects ...client.Object) *storageFixture {
 	return f
 }
 
-// serviceWithoutEndpoint is a gateway reached through a Service that has
-// no ready endpoint: its status cannot be asked.
-type serviceWithoutEndpoint struct{ fakeGateway }
+// throughService is the gateway reached through its Service, which has
+// no endpoint unless the fixture's serviceUp.
+type throughService struct {
+	fakeGateway
+	f *storageFixture
+}
 
-func (serviceWithoutEndpoint) Status(context.Context) (gateway.Readiness, error) {
-	return gateway.Readiness{}, errors.New("dial tcp 10.43.0.10:8443: connect: connection refused")
+func (g throughService) Status(context.Context) (gateway.Readiness, error) {
+	if !g.f.serviceUp {
+		return gateway.Readiness{}, errors.New("dial tcp 10.43.0.10:8443: connect: connection refused")
+	}
+	return g.f.readiness, nil
+}
+
+// probed returns what a gateway answers after a probe.
+func probed(message string) gateway.Readiness {
+	return gateway.Readiness{Ready: message == "", Message: message, Checked: testNow}
 }
 
 func (f *storageFixture) reconcile() ctrl.Result {
@@ -128,7 +142,7 @@ func (f *storageFixture) events() []string {
 // storage says why it cannot be used.
 func TestStorageShowsTheProbeErrorOfAGatewayThatWasNeverReady(t *testing.T) {
 	f := newStorageFixture(t)
-	f.readiness = gateway.Readiness{Message: "write: storage access denied: The access key ID you provided does not exist (InvalidAccessKeyId)"}
+	f.readiness = probed("write: storage access denied: The access key ID you provided does not exist (InvalidAccessKeyId)")
 
 	f.reconcile()
 
@@ -181,16 +195,50 @@ func TestStorageWarnsOnceForAProblemOfItsOwn(t *testing.T) {
 	}
 }
 
-// When the gateway is ready, the operator still asks the pod: the result
-// is the same as through the Service.
+// The storage is ready when its gateway answers through the Service, as
+// agents reach it; its pod is asked only when the Service cannot be.
 func TestStorageIsReadyWhenTheGatewayIs(t *testing.T) {
 	f := newStorageFixture(t)
 	f.ready()
-	if s := f.storage(); s.Status.Phase != kbov1.BackupStorageReady || s.Status.Message != "" {
-		t.Fatalf("status = %s %q, want Ready", s.Status.Phase, s.Status.Message)
+	if s := f.storage(); s.Status.Phase != kbov1.BackupStorageReady || s.Status.Message != "" || s.Status.LastSyncTime == nil {
+		t.Fatalf("status = %s %q, want Ready and scanned", s.Status.Phase, s.Status.Message)
 	}
 	if got := f.events(); len(got) != 1 || !strings.HasPrefix(got[0], "Normal Ready ") {
 		t.Fatalf("events = %q, want one Ready Event", got)
+	}
+	if len(f.asked) != 0 {
+		t.Fatalf("the pod was asked at %v, want the Service only", f.asked)
+	}
+}
+
+// A gateway whose probe passes but whose Service does not lead to it yet,
+// and one whose first probe still runs, are starting: no Warning, and no
+// scan through a Service that would refuse it.
+func TestStorageWaitsForTheServiceAndTheFirstProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		readiness gateway.Readiness
+	}{
+		{"the Service lags behind the ready pod", probed("")},
+		{"the first probe runs", gateway.Readiness{Message: "the storage was not probed yet"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStorageFixture(t)
+			f.ready()
+			f.events()
+			f.serviceUp, f.readiness = false, tc.readiness
+			f.now = f.now.Add(kbov1.DefaultSyncPeriod)
+			f.reconcile()
+			s := f.storage()
+			if s.Status.Message != "The storage gateway is starting" || !s.Status.LastSyncTime.Time.Equal(testNow) {
+				t.Fatalf("status = %s %q, last scan %v; want starting, not scanned again", s.Status.Phase, s.Status.Message, s.Status.LastSyncTime)
+			}
+			for _, e := range f.events() {
+				if !strings.HasPrefix(e, "Warning GatewayNotReady ") {
+					t.Fatalf("event %q, want none but the one of a ready storage that stopped being ready", e)
+				}
+			}
+		})
 	}
 }
 
@@ -198,7 +246,7 @@ func TestStorageIsReadyWhenTheGatewayIs(t *testing.T) {
 // and reconciles: the storage is ready and scanned.
 func (f *storageFixture) ready() {
 	f.t.Helper()
-	f.readiness = gateway.Readiness{Ready: true}
+	f.readiness, f.serviceUp = probed(""), true
 	f.reconcile() // creates the Deployment
 	var deployment appsv1.Deployment
 	if err := f.c.Get(context.Background(), types.NamespacedName{Namespace: "kbo-system", Name: "kbo-gateway-s3"}, &deployment); err != nil {
@@ -273,6 +321,7 @@ func TestStorageWithEncryptedBackupsAndNoKey(t *testing.T) {
 	// The gateway restarts: the storage is not ready for a while, and the
 	// scan when it is again finds the same.
 	ready := f.r.StatusAt
+	f.serviceUp = false
 	f.r.StatusAt = func(context.Context, string, string) (gateway.Readiness, error) {
 		return gateway.Readiness{}, errors.New("connection refused")
 	}
@@ -281,7 +330,7 @@ func TestStorageWithEncryptedBackupsAndNoKey(t *testing.T) {
 	if s := f.storage(); s.Status.Message != "The storage gateway is starting" {
 		t.Fatalf("while the gateway restarts: %q", s.Status.Message)
 	}
-	f.r.StatusAt = ready
+	f.r.StatusAt, f.serviceUp = ready, true
 	f.now = f.now.Add(time.Minute)
 	f.reconcile()
 	check("after the gateway restarted")
