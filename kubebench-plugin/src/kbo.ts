@@ -67,6 +67,10 @@ export interface VolumeStatus {
   depth?: number
   /** File contents an incremental copy did not store again. */
   bytesSaved?: number
+  /** Restore: the claim in the backup, when it was restored into another claim. */
+  sourceClaim?: string
+  /** Restore of some paths: entries left as they were because they exist. */
+  skippedFiles?: number
 }
 
 /** The parts of a kbo object the plugin reads. */

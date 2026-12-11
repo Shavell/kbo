@@ -20,6 +20,21 @@ skipped or updated, and whether volume data is restored; it then asks
 for confirmation with a summary. Deletions and schedule changes ask for
 confirmation too.
 
+"Restore objects or files…" in a backup's details restores less than
+the whole backup: single objects, typed one per line as
+`Kind[.group] [namespace/]name` (for example `Deployment.apps shop/web`),
+with the policy for existing objects and optionally the volume data of
+named claims; or some paths of one of the backup's completed volumes,
+typed one per line relative to the volume's root, into the claim itself
+or into another claim of its namespace, optionally below a sub-directory,
+replacing files that exist or leaving them. Objects and paths are typed
+because the plugin cannot list what a backup holds: the manifests and the
+file indexes are in the storage, which only kbo's gateway reads, with
+tokens for one directory, and KubeBench's read-only API neither reads
+Secrets nor proxies to services. The form checks what is typed as the
+Restore's schema does; the MCP tool `list_backup_contents` or
+`kbo storage download` lists a backup's objects and files.
+
 The plugin reads through KubeBench's read-only Kubernetes API and changes
 objects through KubeBench's apply and delete routes, so every change is
 checked against the user's role on the cluster and recorded in KubeBench's
