@@ -238,3 +238,45 @@ func TestGatewaysOfTheNewDestinations(t *testing.T) {
 		})
 	}
 }
+
+// The gateway of every new destination takes the storage's own limit
+// (spec.gateway.bandwidth), and a changed limit changes its pod template,
+// so that the gateway restarts with it.
+func TestGatewaysOfTheNewDestinationsTakeTheGatewayLimit(t *testing.T) {
+	knownKey, _ := hostKey(t)
+	ref := kbov1.SecretReference{Name: "credentials"}
+	cases := map[string]struct {
+		spec   kbov1.BackupStorageSpec
+		secret map[string]string
+	}{
+		"azure": {kbov1.BackupStorageSpec{Azure: &kbov1.AzureStorageSpec{Account: "kbobackups", Container: "backups", CredentialsSecretRef: ref}},
+			map[string]string{SecretKeyAzureAccountKey: "a2V5"}},
+		"gcs": {kbov1.BackupStorageSpec{GCS: &kbov1.GCSStorageSpec{Bucket: "kbo-backups", CredentialsSecretRef: ref}},
+			map[string]string{SecretKeyGCSServiceAccountKey: `{"type": "service_account", "client_email": "a@b", "private_key": "PRIVATE KEY"}`}},
+		"sftp": {kbov1.BackupStorageSpec{SFTP: &kbov1.SFTPStorageSpec{Host: "files.example.com", Path: "backups", Username: "kbo",
+			CredentialsSecretRef: ref, KnownHosts: knownKey}},
+			map[string]string{SecretKeySFTPPassword: "secret"}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := destinationReconciler(t, credentialsSecret(tc.secret))
+			storage := &kbov1.BackupStorage{ObjectMeta: metav1.ObjectMeta{Name: "backups", UID: "uid"}, Spec: tc.spec}
+			for _, step := range []struct {
+				bandwidth string
+				want      string
+			}{{"", ""}, {"200Mi", "209715200"}, {"1Gi", "1073741824"}, {"", ""}} {
+				storage.Spec.Gateway.Bandwidth = nil
+				if step.bandwidth != "" {
+					storage.Spec.Gateway.Bandwidth = quantity(step.bandwidth)
+				}
+				if trouble, err := r.ensure(context.Background(), storage); err != nil || trouble != nil {
+					t.Fatalf("ensure = %+v, %v", trouble, err)
+				}
+				env := gatewayPodEnv(t, r)
+				if got := env[EnvBandwidth]; got != step.want || env[EnvStoreType] != name {
+					t.Errorf("bandwidth %q: %s=%q %s=%q, want %q and %q", step.bandwidth, EnvBandwidth, got, EnvStoreType, env[EnvStoreType], step.want, name)
+				}
+			}
+		})
+	}
+}
