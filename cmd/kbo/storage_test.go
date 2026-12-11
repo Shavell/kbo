@@ -28,7 +28,7 @@ func TestStorageEncryptedOnlyNeedsAnIdentity(t *testing.T) {
 // instead of a JSON error about the ciphertext.
 func TestStorageEncryptedBackupsWithoutAnIdentity(t *testing.T) {
 	dir := t.TempDir()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -287,7 +287,7 @@ func TestStorageWithEncryptedBackupsAndNoKey(t *testing.T) {
 // storage is ready, not a sync period later, and the key is not missing
 // any more from that moment on.
 func TestStorageScansAgainAfterItsSpecChanged(t *testing.T) {
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
