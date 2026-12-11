@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	sftpclient "github.com/pkg/sftp"
@@ -174,12 +175,16 @@ func ParsePrivateKey(data []byte) (ssh.Signer, error) {
 
 // conn is a connection to the server.
 type conn struct {
-	ssh  *ssh.Client
-	sftp *sftpclient.Client
-	done chan struct{} // closed when the connection ended
+	ssh     *ssh.Client
+	sftp    *sftpclient.Client
+	done    chan struct{} // closed when the connection ended
+	closing atomic.Bool   // set by close, before done is closed
 }
 
 func (c *conn) closed() bool {
+	if c.closing.Load() {
+		return true
+	}
 	select {
 	case <-c.done:
 		return true
@@ -196,11 +201,14 @@ func (c *conn) broken(err error) bool {
 	if c.closed() || errors.Is(err, sftpclient.ErrSSHFxConnectionLost) {
 		return true
 	}
-	var netErr net.Error
-	return errors.As(err, &netErr)
+	_, isNetErr := errors.AsType[net.Error](err)
+	return isNetErr
 }
 
-func (c *conn) close() { _ = c.ssh.Close() }
+func (c *conn) close() {
+	c.closing.Store(true)
+	_ = c.ssh.Close()
+}
 
 // keepAlive asks the server for an answer now and then and closes the
 // connection when none comes.
