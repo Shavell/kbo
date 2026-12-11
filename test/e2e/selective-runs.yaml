@@ -26,14 +26,15 @@ spec:
     incremental: {mode: Auto}
 ---
 # Two damaged files back into the claim, one of them also into another
-# claim to compare; from the chain, so one comes from each copy. At the
-# smallest bandwidth: each of the two volume agents gets half of it.
+# claim to compare; from the chain, so one comes from each copy. With a
+# bandwidth that each of the two volume agents gets half of: each reads
+# the 8 MiB of the full copy in about 32 s.
 apiVersion: kbo.kubebench.io/v1alpha1
 kind: Restore
 metadata: {name: sel-files, labels: {name: sel-files}}
 spec:
   backupRef: {name: sel-inc}
-  bandwidth: 64Ki
+  bandwidth: 512Ki
   manifests: {enabled: false}
   volumes:
     overwrite: true

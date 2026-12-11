@@ -11,8 +11,9 @@
 #   3. the two files are restored in place from the chain (one from each
 #      copy) and one of them also into another claim below a directory:
 #      the checksums equal the backup, every other file keeps its inode
-#      and modification time, the other claim holds just that file (this
-#      restore and the one of step 2 run at the smallest bandwidth);
+#      and modification time, the other claim holds just that file; the
+#      two volume agents share the restore's bandwidth equally (the object
+#      restore of step 2 runs at the smallest bandwidth);
 #   4. an object and a path the backup lacks (a file the chain deleted)
 #      are reported and nothing is written; a directory restored without
 #      overwrite into a claim that has part of it keeps what is there; the
@@ -180,7 +181,14 @@ echo "the ConfigMap is back, nothing else changed"
 
 log "restore of the two files in place and into another claim"
 scale app 0
-run restore sel-files
+k apply -f "$e2e/selective-runs.yaml" -l name=sel-files >/dev/null
+# The restore's 512Ki, split between its two volume agents.
+wait_for 120 bash -c "[[ \$(kubectl --kubeconfig '$kc' get jobs -n sel -l kbo.kubebench.io/restore=sel-files -o name | wc -l) == 2 ]]" ||
+  fail "the two volume agents of sel-files did not start"
+shares="$(k get jobs -n sel -l kbo.kubebench.io/restore=sel-files -o json | jq -r '[.items[].metadata.annotations["kbo.kubebench.io/bandwidth"]] | join(" ")')"
+[[ "$shares" == "256Ki 256Ki" ]] || fail "the volume agents of sel-files have the bandwidth shares \"$shares\", want 256Ki each"
+echo "two volume agents at 256Ki each"
+finished restore sel-files
 [[ "$(item sel-files data files)" == 2 ]] || fail "sel-files restored $(item sel-files data files) entries into data, want 2"
 [[ "$(item sel-files compare sourceClaim)" == data ]] || fail "the item of compare does not name its source claim"
 scale app 1

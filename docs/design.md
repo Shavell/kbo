@@ -1202,7 +1202,8 @@ cluster is gone.
   checksums, that every other file keeps its inode and time, that a
   missing object and a path deleted in the chain are reported, a
   restore without overwrite, and the full copy of a deleted file; the
-  object and the two files are restored at the smallest bandwidth.
+  object is restored at the smallest bandwidth, and the two files by two
+  volume agents that share `512Ki` equally.
   `make e2e-limits` (`test/e2e/limits.sh`) backs up 200 MiB at `10Mi`
   and restores it at `10Mi`, checking the rate at the gateway and that
   the agent pods carry their share, priority class and resources; three
