@@ -98,6 +98,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ImportRemoved` Event. It never deletes data, and never a Backup this
   cluster took itself.
 
+### Security
+
+- Built with Go 1.27.5 and `golang.org/x/net` v0.64.0, which fix
+  GO-2026-7037, -7038, -7039, -7049, -7051 and -7052 in the standard
+  library and in `x/net`.
+
 ## [0.6.1] - 2026-12-10
 
 ### Added
