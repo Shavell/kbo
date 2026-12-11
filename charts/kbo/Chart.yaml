@@ -1,6 +1,6 @@
 apiVersion: v2
 name: kbo
-description: Kubernetes backup suite - datastore snapshots, cleaned manifests and volume data backed up to S3-compatible object storage, NFS or a volume
+description: Kubernetes backup suite - datastore snapshots, cleaned manifests and volume data backed up to S3-compatible object storage, Azure Blob Storage, Google Cloud Storage, SFTP, NFS or a volume
 type: application
 # Chart and app share one version line; bump both for every release.
 version: 0.6.1
@@ -17,6 +17,9 @@ keywords:
   - etcd
   - s3
   - nfs
+  - azure
+  - gcs
+  - sftp
 maintainers:
   - name: Shavell
     url: https://github.com/Shavell

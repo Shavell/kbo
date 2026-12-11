@@ -16,9 +16,12 @@ import (
 	"github.com/Shavell/kbo/internal/controller"
 	"github.com/Shavell/kbo/internal/gateway"
 	"github.com/Shavell/kbo/internal/store"
+	"github.com/Shavell/kbo/internal/store/azure"
 	"github.com/Shavell/kbo/internal/store/crypt"
 	"github.com/Shavell/kbo/internal/store/fs"
+	"github.com/Shavell/kbo/internal/store/gcs"
 	"github.com/Shavell/kbo/internal/store/s3"
+	"github.com/Shavell/kbo/internal/store/sftp"
 	"github.com/Shavell/kbo/internal/version"
 )
 
@@ -137,6 +140,54 @@ func openStore(ctx context.Context, readOnly bool, log *slog.Logger) (store.Stor
 			}()
 		}
 		return bucket, nil
+	case "azure":
+		return azure.New(azure.Config{
+			Account:    os.Getenv(controller.EnvAzureAccount),
+			Container:  os.Getenv(controller.EnvAzureContainer),
+			Endpoint:   os.Getenv(controller.EnvAzureEndpoint),
+			Prefix:     prefix,
+			AccountKey: os.Getenv(controller.EnvAzureKey),
+			SASToken:   os.Getenv(controller.EnvAzureSASToken),
+		})
+	case "gcs":
+		credentials, err := requireEnv(controller.EnvGCSCredentials)
+		if err != nil {
+			return nil, err
+		}
+		return gcs.New(ctx, gcs.Config{
+			Bucket:          os.Getenv(controller.EnvGCSBucket),
+			Endpoint:        os.Getenv(controller.EnvGCSEndpoint),
+			Prefix:          prefix,
+			CredentialsJSON: []byte(credentials),
+		})
+	case "sftp":
+		port, err := strconv.Atoi(env(controller.EnvSFTPPort, "22"))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", controller.EnvSFTPPort, err)
+		}
+		server, err := sftp.New(sftp.Config{
+			Host:       os.Getenv(controller.EnvSFTPHost),
+			Port:       port,
+			Path:       os.Getenv(controller.EnvSFTPPath),
+			Prefix:     prefix,
+			User:       os.Getenv(controller.EnvSFTPUser),
+			Password:   os.Getenv(controller.EnvSFTPPassword),
+			PrivateKey: []byte(os.Getenv(controller.EnvSFTPPrivateKey)),
+			KnownHosts: os.Getenv(controller.EnvSFTPKnownHosts),
+		})
+		if err != nil {
+			return nil, err
+		}
+		if !readOnly {
+			go func() {
+				if n, err := server.SweepTemporary(ctx, staleTemporaryAge); err != nil {
+					log.Warn("removing files of interrupted uploads failed", "error", err.Error())
+				} else if n > 0 {
+					log.Info("removed files of interrupted uploads", "files", n)
+				}
+			}()
+		}
+		return server, nil
 	case "fs":
 		root, err := requireEnv(controller.EnvFSRoot)
 		if err != nil {
@@ -164,7 +215,7 @@ func openStore(ctx context.Context, readOnly bool, log *slog.Logger) (store.Stor
 		}
 		return files, nil
 	default:
-		return nil, fmt.Errorf("%s=%q: want s3 or fs", controller.EnvStoreType, kind)
+		return nil, fmt.Errorf("%s=%q: want s3, azure, gcs, sftp or fs", controller.EnvStoreType, kind)
 	}
 }
 
