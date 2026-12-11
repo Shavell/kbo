@@ -2,6 +2,7 @@ package restore
 
 import (
 	"sort"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/labels"
 
@@ -20,6 +21,19 @@ var neverRestored = map[filter.Resource]bool{
 	{Resource: "componentstatuses"}: true,
 }
 
+// ownObject reports whether an index record is one of kbo's own objects:
+// an object of a kind of kbo's API group (BackupStorage, BackupSchedule),
+// or the CustomResourceDefinition of such a kind. They belong to the
+// operator that runs the restore, as it is configured now; a storage or
+// a schedule brought back from a backup points at a destination as it was
+// then (a schedule restored onto a read-only storage fails every run).
+// The manifests agent exports them, but they are restored only when
+// includedResources names their resource type.
+func ownObject(e layout.ManifestEntry) bool {
+	return e.Group == kbov1.GroupName ||
+		(filter.Resource{Group: e.Group, Resource: e.Resource} == resDefinitions && strings.HasSuffix(e.Name, "."+kbov1.GroupName))
+}
+
 // selection is the compiled form of what the Restore selects.
 type selection struct {
 	stage Stage
@@ -30,8 +44,11 @@ type selection struct {
 	// excluded reports whether the resource filter excludes a type. What
 	// selected objects depend on is restored unless it is excluded.
 	excluded func(filter.Resource) bool
-	labels   labels.Selector
-	policy   kbov1.ClusterResourcesPolicy
+	// named reports whether includedResources names a resource type
+	// itself, not through a wildcard: kbo's own objects need that.
+	named  func(filter.Resource) bool
+	labels labels.Selector
+	policy kbov1.ClusterResourcesPolicy
 }
 
 func newSelection(opts Options, selector labels.Selector) selection {
@@ -55,9 +72,18 @@ func newSelection(opts Options, selector labels.Selector) selection {
 		},
 		resource: filter.Resources(spec.Manifests.ResourceFilter),
 		excluded: func(res filter.Resource) bool { return !notExcluded(res) },
+		named:    func(res filter.Resource) bool { return filter.NamesResource(spec.Manifests.ResourceFilter, res) },
 		labels:   selector,
 		policy:   spec.Manifests.ClusterResourcesOrDefault(),
 	}
+}
+
+// leavesOut reports whether the run leaves out the object of an index
+// record whatever else selects it: a type an API server serves read-only,
+// or one of kbo's own objects whose type includedResources does not name.
+func (s selection) leavesOut(e layout.ManifestEntry) bool {
+	res := filter.Resource{Group: e.Group, Resource: e.Resource}
+	return neverRestored[res] || (ownObject(e) && !s.named(res))
 }
 
 // includes reports whether the run applies the objects of bucket b.
@@ -106,7 +132,7 @@ func newPlan(index layout.ManifestIndex, sel selection) *plan {
 	archived := map[string]struct{}{}    // namespaces that have a Namespace object
 	for _, e := range index.Objects {
 		res := filter.Resource{Group: e.Group, Resource: e.Resource}
-		if neverRestored[res] {
+		if sel.leavesOut(e) {
 			continue
 		}
 		if e.Namespace == "" {
@@ -131,7 +157,7 @@ func newPlan(index layout.ManifestIndex, sel selection) *plan {
 
 	for _, e := range index.Objects {
 		res := filter.Resource{Group: e.Group, Resource: e.Resource}
-		if e.Namespace != "" || neverRestored[res] {
+		if e.Namespace != "" || sel.leavesOut(e) {
 			continue
 		}
 		_, needed := definitions[e.Name]

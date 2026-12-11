@@ -289,13 +289,21 @@ snapshot is never restored by the operator
 | `spec.manifests.enabled` | `true` | Restore objects |
 | `spec.manifests.includedResources`, `excludedResources` | all, none | Resource filter, as in a Backup |
 | `spec.manifests.labelSelector` | unset | Only objects with matching labels |
-| `spec.manifests.clusterResources` | `Auto` | `Auto`: Namespaces, the CRDs of restored custom resources and statically provisioned PersistentVolumes bound to restored claims; `All`: every cluster-scoped object that passes the resource filter; `None`: only Namespaces |
+| `spec.manifests.clusterResources` | `Auto` | `Auto`: Namespaces, the CRDs of restored custom resources and statically provisioned PersistentVolumes bound to restored claims; `All`: every cluster-scoped object that passes the resource filter, except kbo's own (below); `None`: only Namespaces |
 | `spec.manifests.existingResourcePolicy` | `Skip` | `Skip` leaves an existing object alone; `Update` applies the backed-up object over it with server-side apply (field manager `kbo`, forced) |
 | `spec.volumes.enabled` | `true` | Restore volume data into the claims (created from the manifests first, or existing) |
 | `spec.volumes.overwrite` | `false` | Restore into a volume that already holds files: files of the backup replace files with the same path, others stay. Without it such a volume is skipped |
 | `spec.volumes.parallelism` | `2` | Volumes restored at the same time, 1 to 32 |
 | `spec.volumes.runAs` | `Auto` | As for a Backup |
 | `spec.volumes.resources` | the chart's `agents.resources` | Resources of the volume agents |
+
+kbo's own objects in a backup, the BackupStorages and BackupSchedules
+and the CustomResourceDefinitions `*.kbo.kubebench.io`, are restored
+only when `includedResources` names their type itself
+(`backupschedules.kbo.kubebench.io` or `backupschedules`,
+`customresourcedefinitions`); a wildcard such as `*.kbo.kubebench.io`
+does not count. Being cluster-scoped, they also need
+`clusterResources: All`.
 
 Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 `Failed`), `message`, `startTime`, `completionTime`, `warnings`,

@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   certificate still checked against the Service's name, since the
   Service has no endpoint while the probe fails. A storage that was
   never ready now records a Warning Event for such a problem too.
+- A Restore no longer brings back kbo's own objects unless
+  `includedResources` names their type: with `clusterResources: All`
+  the old BackupStorages and BackupSchedules (and kbo's
+  CustomResourceDefinitions) came back too, and a restored schedule
+  then failed every run, for example against a read-only storage after
+  a disaster recovery. Backups still hold them; a Restore with
+  `includedResources: [backupschedules.kbo.kubebench.io]` brings the
+  schedules back.
 
 ## [0.6.1] - 2026-12-10
 

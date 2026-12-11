@@ -686,6 +686,18 @@ objects needs it); the binding exists only when the chart value
   provisioned PersistentVolumes bound to restored claims; `All` everything
   that passes the resource filter; `None` only Namespaces.
   Dynamically provisioned PersistentVolumes are never restored.
+- **kbo's own objects**, every kind of the group `kbo.kubebench.io`
+  (BackupStorages and BackupSchedules; Backups and Restores are never
+  exported) and the CustomResourceDefinitions `*.kbo.kubebench.io`, are
+  exported like any object but restored only when `includedResources`
+  names their resource type itself (`backupschedules.kbo.kubebench.io`,
+  `backupschedules`, `customresourcedefinitions`; a wildcard does not
+  count), with the cluster-resource policy that selects them. They
+  belong to the operator that runs the restore, as it is configured
+  now: a storage or a schedule from a backup describes the cluster as it
+  was (a schedule brought back onto a read-only storage fails every
+  run), and the definitions of an older kbo would replace the current
+  ones with `Update`.
 - Every object is cleaned again (§5.3) whatever the backup did, gets the
   label `kbo.kubebench.io/restore: <restore>`, and with a namespace
   mapping its `metadata.namespace`, the `namespace` of RoleBinding and

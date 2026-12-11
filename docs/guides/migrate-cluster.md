@@ -281,7 +281,9 @@ ClusterRoles, ClusterRoleBindings, PriorityClasses, StorageClasses and
 webhook configurations stay behind.
 
 `All` restores every cluster-scoped object of the backup that passes
-the resource filter and the label selector. A backup of namespaces
+the resource filter and the label selector, except kbo's own
+BackupStorages, BackupSchedules and CustomResourceDefinitions, which
+come back only when `includedResources` names them. A backup of namespaces
 holds all of the old cluster's cluster-scoped objects, so narrow it
 with a second Restore:
 

@@ -141,6 +141,72 @@ func TestTheClusterResourcesPolicySelectsTheClusterScopedObjects(t *testing.T) {
 	}
 }
 
+// kbo's own objects (its kinds, and their definitions) belong to the
+// operator that runs the restore: a full restore must not bring back old
+// storages and schedules, which then fail against what the cluster is
+// now. They come back only when includedResources names them.
+func TestKbosOwnObjectsAreRestoredOnlyWhenTheyAreNamed(t *testing.T) {
+	objs := func() []map[string]any {
+		return []map[string]any{
+			object("v1", "Namespace", "", "shop"),
+			definitionOf("kbo.kubebench.io", "backupstorages"),
+			definitionOf("kbo.kubebench.io", "backupschedules"),
+			definitionOf("example.com", "widgets"),
+			object("kbo.kubebench.io/v1alpha1", "BackupStorage", "", "s3"),
+			object("kbo.kubebench.io/v1alpha1", "BackupSchedule", "", "nightly"),
+			object("rbac.authorization.k8s.io/v1", "ClusterRole", "", "reader"),
+			object("v1", "ConfigMap", "shop", "settings"),
+		}
+	}
+	tests := []struct {
+		name     string
+		included []string
+		want     []string
+	}{
+		{"no inclusion", nil, []string{
+			"namespaces shop",
+			"customresourcedefinitions widgets.example.com",
+			"configmaps shop/settings",
+			"clusterroles reader",
+		}},
+		{"a wildcard of the group does not name them", []string{"*.kbo.kubebench.io", "configmaps"}, []string{
+			"namespaces shop",
+			"configmaps shop/settings",
+		}},
+		{"the schedules named", []string{"backupschedules.kbo.kubebench.io"}, []string{
+			"namespaces shop",
+			"backupschedules nightly",
+		}},
+		{"both named, one without its group", []string{"backupstorages", "backupschedules.kbo.kubebench.io"}, []string{
+			"namespaces shop",
+			"backupschedules nightly",
+			"backupstorages s3",
+		}},
+		{"the definitions named", []string{"customresourcedefinitions"}, []string{
+			"namespaces shop",
+			"customresourcedefinitions backupschedules.kbo.kubebench.io",
+			"customresourcedefinitions backupstorages.kbo.kubebench.io",
+			"customresourcedefinitions widgets.example.com",
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newCluster(t, nil, objs()...)
+			c.serve("kbo.kubebench.io/v1alpha1", "backupstorages", "backupschedules")
+			c.establishDefinitions()
+			s := spec("shop")
+			s.Manifests.ClusterResources = kbov1.ClusterResourcesAll
+			s.Manifests.IncludedResources = tt.included
+			if _, err := c.run(Options{Spec: s}); err != nil {
+				t.Fatal(err)
+			}
+			if got := c.created(); !slices.Equal(got, tt.want) {
+				t.Fatalf("the run created%s\nwant%s", joined(got), joined(tt.want))
+			}
+		})
+	}
+}
+
 func TestPersistentVolumesAreRestoredByProvisioningAndClaim(t *testing.T) {
 	objs := func() []map[string]any {
 		provisioned := volumeOf("provisioned", "shop", "cache")

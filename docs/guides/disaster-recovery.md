@@ -227,7 +227,7 @@ the Restore-based recoveries there.
    Backups have `deletionPolicy: Retain`: deleting one never deletes its
    data.
 
-6. Restore everything except kbo's own resources:
+6. Restore everything:
 
    ```yaml
    apiVersion: kbo.kubebench.io/v1alpha1
@@ -239,7 +239,6 @@ the Restore-based recoveries there.
        name: hourly-20261210080000
      manifests:
        clusterResources: All
-       excludedResources: ["*.kbo.kubebench.io"]
    ```
 
    ```bash
@@ -255,14 +254,18 @@ the Restore-based recoveries there.
      of namespaces.
    - `clusterResources: All` brings back CustomResourceDefinitions,
      ClusterRoles, StorageClasses and every other cluster-scoped
-     object; objects that exist are skipped. Without the exclusion it
-     would also bring back the old BackupStorages and BackupSchedules:
-     a schedule restored against the read-only storage fails every run
-     with `BackupStorage s3 is read-only`.
+     object; objects that exist are skipped. It leaves out kbo's own
+     objects: the old BackupStorages, BackupSchedules and kbo's
+     CustomResourceDefinitions are in the backup, but a Restore brings
+     them back only when `includedResources` names them (step 8). A
+     schedule restored now would run against the read-only storage and
+     fail every run with `BackupStorage s3 is read-only`.
    - Each claim is created empty, filled from the backup, and only then
      are the workloads created.
-   - The restore cannot write its reports to a read-only storage and
-     counts a warning for each.
+   - The restore cannot write its reports to a read-only storage. It
+     counts a warning for each and says so in
+     `status.manifests.message`:
+     `the report could not be written: the storage is read-only`.
 
 7. Check the applications ([Verify](#verify)).
 
@@ -275,8 +278,8 @@ the Restore-based recoveries there.
    kubectl patch backupstorage s3 --type merge -p '{"spec":{"readOnly":false}}'
    ```
 
-   Then restore the schedules from the same backup, or apply them from
-   your own copies:
+   Then restore the schedules from the same backup, naming their type,
+   or apply them from your own copies:
 
    ```yaml
    apiVersion: kbo.kubebench.io/v1alpha1
@@ -520,8 +523,10 @@ After any restore:
 - The operator namespace and the system namespaces are not restored
   unless `includedNamespaces` names them. Recreate the operator's
   Secrets by hand.
-- With `clusterResources: All`, exclude `*.kbo.kubebench.io`, or old
-  BackupStorages and BackupSchedules come back with the rest.
+- kbo's own BackupStorages, BackupSchedules and CustomResourceDefinitions
+  come back only when `includedResources` names their type
+  (`backupschedules.kbo.kubebench.io`); `*.kbo.kubebench.io` does not
+  name them. Before 0.6.2, `clusterResources: All` restored them too.
 - Only one cluster may write to a prefix. A run whose name exists in
   the storage fails with `a backup named <backup> already exists in
   the storage; nothing was written`.

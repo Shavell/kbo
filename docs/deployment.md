@@ -689,6 +689,10 @@ on restored data.
   the selected namespaces need; `All` restores every cluster-scoped
   object of the backup that passes the filter. Dynamically provisioned
   PersistentVolumes are never restored: the claim gets a new volume.
+- **kbo's own objects** (BackupStorages, BackupSchedules and the
+  CustomResourceDefinitions of kbo) are backed up, but restored only
+  when `includedResources` names their type, such as
+  `backupschedules.kbo.kubebench.io`; a full restore leaves them out.
 - **Reports**: each stage writes `restores/<restore>/report-<stage>.json`
   to the storage with the outcome of every object, failures first. On a
   `readOnly` storage the report cannot be written and the restore counts
@@ -767,9 +771,9 @@ For a cluster that was rebuilt or replaced:
 3. Wait until the backups are imported: `kubectl get backups`.
 4. Create a Restore of the backup you need, for every namespace or for
    selected ones. `clusterResources: All` brings back every
-   cluster-scoped object as well; leave kbo's own kinds out then, or the
-   old BackupStorages and BackupSchedules come back with the rest, and
-   a schedule restored against the read-only storage fails every run:
+   cluster-scoped object as well, except kbo's own: the old
+   BackupStorages and BackupSchedules stay out, so that no schedule runs
+   against the read-only storage:
 
    ```yaml
    apiVersion: kbo.kubebench.io/v1alpha1
@@ -781,7 +785,6 @@ For a cluster that was rebuilt or replaced:
        name: nightly-20261208020000
      manifests:
        clusterResources: All
-       excludedResources: ["*.kbo.kubebench.io"]
    ```
 
 5. Once the old cluster can no longer write to the prefix, set
@@ -789,7 +792,7 @@ For a cluster that was rebuilt or replaced:
    own copies, or restore them from the same backup with
    `manifests.clusterResources: All`,
    `manifests.includedResources: [backupschedules.kbo.kubebench.io]` and
-   `volumes.enabled: false`.
+   `volumes.enabled: false` (they are restored only when named so).
 
 The [disaster recovery guide](guides/disaster-recovery.md) walks
 through these steps, and through the recovery of a datastore, a
