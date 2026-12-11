@@ -193,7 +193,7 @@ func TestRestoreOfAPathTheBackupLacksWritesNothing(t *testing.T) {
 	backupCopy(t, s, src, "b1", "", "")
 
 	dst := t.TempDir()
-	res, err := restorePaths(s, dst, RestoreOptions{Paths: []string{"app.conf", "data/c.db", "dat"}}, "b1")
+	res, err := restorePaths(s, dst, RestoreOptions{Paths: []string{"app.conf", "data/c.db", "dat"}, TargetPath: "restored"}, "b1")
 	if err == nil || res.OK {
 		t.Fatalf("Restore = %+v, %v; want a failure", res, err)
 	}

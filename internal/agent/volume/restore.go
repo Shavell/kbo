@@ -70,23 +70,25 @@ func Restore(ctx context.Context, s store.Store, prefix string, opts RestoreOpti
 		return failed(fmt.Errorf("open the volume: %w", err))
 	}
 	defer root.Close()
-	target, base, err := targetDir(root, opts.TargetPath)
-	if err != nil {
-		return failed(err)
+	if opts.TargetPath != "" {
+		if _, err := layout.CleanSelectedPath(opts.TargetPath); err != nil {
+			return failed(fmt.Errorf("target directory: %w", err))
+		}
 	}
-	defer base.reset()
+	var sel *selection
+	if len(opts.Paths) > 0 {
+		if sel, err = newSelection(opts.Paths); err != nil {
+			return failed(err)
+		}
+	}
 
 	layers := slices.Concat(opts.Parents, []incremental.Layer{{Backup: opts.Backup, Store: s, Prefix: prefix}})
 	ch, err := incremental.ReadChain(ctx, layers)
 	if err != nil {
 		return failed(err)
 	}
-	var sel *selection
 	indexed := false
-	if len(opts.Paths) > 0 {
-		if sel, err = newSelection(opts.Paths); err != nil {
-			return failed(err)
-		}
+	if sel != nil {
 		if indexed, err = sel.prepare(ctx, ch); err != nil {
 			return failed(err)
 		}
@@ -94,6 +96,12 @@ func Restore(ctx context.Context, s store.Store, prefix string, opts RestoreOpti
 			return failed(fmt.Errorf("the backup holds nothing at %s: nothing was restored", missing))
 		}
 	}
+	// The target directory is made only now, when the restore will write.
+	target, base, err := targetDir(root, opts.TargetPath)
+	if err != nil {
+		return failed(err)
+	}
+	defer base.reset()
 	if sel == nil && !opts.Overwrite {
 		found, err := firstEntry(target)
 		if err != nil {

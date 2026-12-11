@@ -374,7 +374,10 @@ func (r *RestoreReconciler) stepManifests(ctx context.Context, restore *kbov1.Re
 	}
 	switch {
 	case !outcome.Done:
-		part.Message = outcome.Waiting
+		// The objects an earlier stage failed stay what the message says.
+		if part.Failed == 0 {
+			part.Message = outcome.Waiting
+		}
 		return nil
 	case outcome.Failure != "":
 		part.Phase, part.Message = kbov1.ComponentFailed, clip(outcome.Failure)
@@ -451,7 +454,10 @@ func (r *RestoreReconciler) startManifests(ctx context.Context, restore *kbov1.R
 	if err := createJob(ctx, r.Client, job); err != nil {
 		return err
 	}
-	part.Phase, part.Stage, part.Message = kbov1.ComponentInProgress, stage, ""
+	part.Phase, part.Stage = kbov1.ComponentInProgress, stage
+	if part.Failed == 0 {
+		part.Message = "" // else it says what the pre-volumes stage failed
+	}
 	return nil
 }
 

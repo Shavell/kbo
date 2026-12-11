@@ -327,7 +327,9 @@ restores it like naming that namespace in `includedNamespaces`.
 With volume restores on and no `volumes.items`, the volume data of the
 named PersistentVolumeClaims is restored too, and of no other claim.
 
-`spec.volumes.items` restores some claims, or some files of a claim:
+`spec.volumes.items` restores some claims, or some files of a claim. It
+does not narrow the objects: set `manifests.enabled: false`, or name
+objects, to restore volume data only.
 
 | Field | Meaning |
 |---|---|

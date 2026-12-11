@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
@@ -197,6 +198,75 @@ func TestVolumeJobOfASelectiveRestore(t *testing.T) {
 	}
 }
 
+// finishedJob returns a Job that completed and the pod of it that reported
+// result.
+func finishedJob(namespace, name, result string) (*batchv1.Job, *corev1.Pod) {
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, UID: types.UID("uid-" + name)},
+		Status:     batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name + "-pod", CreationTimestamp: metav1.NewTime(testNow),
+			Labels:          map[string]string{batchv1.JobNameLabel: name},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))}},
+		Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{{
+			Name: agentContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: result}},
+		}}},
+	}
+	return job, pod
+}
+
+// The pre-volumes stage reports the named objects the backup lacks; the
+// post-volumes stage, which fails none, must not wipe out what they were.
+func TestObjectsAStageFailedStayInTheMessage(t *testing.T) {
+	restore := &kbov1.Restore{
+		ObjectMeta: metav1.ObjectMeta{Name: "r", UID: "uid-r"},
+		Spec:       kbov1.RestoreSpec{BackupRef: kbov1.BackupReference{Name: "b"}},
+		Status: kbov1.RestoreStatus{
+			StartTime: &metav1.Time{Time: testNow},
+			Manifests: &kbov1.ManifestsRestoreStatus{Phase: kbov1.ComponentInProgress, Stage: StagePreVolumes},
+			Volumes:   &kbov1.VolumesRestoreStatus{Phase: kbov1.ComponentCompleted, Total: 1, Completed: 1},
+		},
+	}
+	pre, prePod := finishedJob("kbo-system", jobName(RoleManifestsRestore, "uid-r", StagePreVolumes),
+		`{"ok":true,"created":1,"failed":1,"message":"1 of 2 objects failed; the first: ConfigMap shop/nope: the backup holds no such object"}`)
+	post, postPod := finishedJob("kbo-system", jobName(RoleManifestsRestore, "uid-r", StagePostVolumes), `{"ok":true,"created":3}`)
+	c := fake.NewClientBuilder().WithScheme(hookScheme(t)).WithObjects(pre, prePod).Build()
+	r := &RestoreReconciler{Client: c, Reader: c, Scheme: c.Scheme(),
+		Config: &Config{Namespace: "kbo-system", Now: func() time.Time { return testNow.Add(time.Minute) }}}
+	access := &storageAccess{url: "https://gateway", ca: []byte("cert"), key: make([]byte, gateway.KeySize)}
+	backup := backupWithVolumes()
+	step := func() {
+		t.Helper()
+		if err := r.stepManifests(context.Background(), restore, backup, access, testNow.Add(time.Hour), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step() // reads pre-volumes
+	step() // starts post-volumes
+	if m := restore.Status.Manifests; m.Stage != StagePostVolumes || !strings.Contains(m.Message, "no such object") {
+		t.Fatalf("after starting post-volumes: %+v", m)
+	}
+	// The fake client made a Job of its own; the finished one replaces it.
+	if err := c.Delete(context.Background(), &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: post.Namespace, Name: post.Name}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, obj := range []client.Object{post, postPod} {
+		if err := c.Create(context.Background(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step() // reads post-volumes
+	m := restore.Status.Manifests
+	if m.Phase != kbov1.ComponentPartiallyFailed || m.Created != 4 || m.Failed != 1 || !strings.Contains(m.Message, "no such object") {
+		t.Fatalf("after post-volumes: %+v", m)
+	}
+	r.finish(restore)
+	if restore.Status.Phase != kbov1.RestorePartiallyFailed || !strings.Contains(restore.Status.Message, "ConfigMap shop/nope: the backup holds no such object") {
+		t.Errorf("restore %s %q", restore.Status.Phase, restore.Status.Message)
+	}
+}
+
 func TestVolumeRestoreRecordsSkippedFiles(t *testing.T) {
 	restore := &kbov1.Restore{
 		ObjectMeta: metav1.ObjectMeta{Name: "r", UID: "uid-r"},
@@ -204,19 +274,7 @@ func TestVolumeRestoreRecordsSkippedFiles(t *testing.T) {
 			{Namespace: "shop", Name: "data", Phase: kbov1.ComponentInProgress},
 		}}},
 	}
-	name := jobName(RoleVolumeRestore, "uid-r", "shop", "data")
-	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: name, UID: "uid-job"},
-		Status:     batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}},
-	}
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "p", CreationTimestamp: metav1.NewTime(testNow),
-			Labels:          map[string]string{batchv1.JobNameLabel: name},
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(job, batchv1.SchemeGroupVersion.WithKind("Job"))}},
-		Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{{
-			Name: agentContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: `{"ok":true,"files":2,"bytes":10,"skippedFiles":3}`}},
-		}}},
-	}
+	job, pod := finishedJob("shop", jobName(RoleVolumeRestore, "uid-r", "shop", "data"), `{"ok":true,"files":2,"bytes":10,"skippedFiles":3}`)
 	c := fake.NewClientBuilder().WithScheme(hookScheme(t)).WithObjects(job, pod).Build()
 	r := &RestoreReconciler{Client: c, Reader: c, Scheme: c.Scheme(),
 		Config: &Config{Namespace: "kbo-system", Now: func() time.Time { return testNow.Add(time.Minute) }}}
