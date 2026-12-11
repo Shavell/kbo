@@ -1056,3 +1056,9 @@ cluster is gone.
   data that does not verify, no restore claims data it did not restore,
   every run ends, nothing is left behind, owed post-backup hooks run and
   the next run works.
+  `make e2e-kubeadm` (`test/e2e/kubeadm.sh`) runs on a kind cluster,
+  which kubeadm sets up (a static-pod etcd with kubeadm's PKI): a
+  `local-path` claim backed up and restored with its namespace, a
+  datastore backup detected as kubeadm and read by `etcdutl`, and the
+  kubeadm datastore restore of `docs/deployment.md` run in the nodes,
+  after which the stored snapshot must be unchanged.

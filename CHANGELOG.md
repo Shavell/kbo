@@ -7,7 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- kubeadm is tested: `make e2e-kubeadm` (`test/e2e/kubeadm.sh`) runs on
+  a kind v0.33.0 cluster with Kubernetes v1.37.0 (etcd 3.7.0), backs up
+  and restores a namespace with a `local-path` claim, backs up the
+  datastore, reads the snapshot with `etcdutl`, and runs the kubeadm
+  datastore restore procedure in the nodes. CI runs it as the job
+  `e2e-kubeadm`.
+
 ### Fixed
+
+- The kubeadm datastore restore procedure in `docs/deployment.md`
+  restores the member under its own name and peer URL (it became
+  `default` at `http://localhost:2380`), bumps the revisions and marks
+  them compacted so that every client lists again, keeps etcd's data
+  directory at its path instead of editing the manifest (a later
+  `kubeadm upgrade` went back to the old data), and restarts the
+  kubelets.
 
 - A datastore restore no longer changes the snapshot it restored. Every
   snapshot holds the agent pod that takes it, running; after a restore

@@ -37,6 +37,13 @@ every namespace, including what the manifests leave out. It is restored
 by an administrator on the control-plane nodes, never by the operator
 ([deployment.md](deployment.md#restoring-the-datastore)).
 
+Tested: the SQLite copy and the embedded etcd snapshot of k3s v1.35.5 on
+k3d (`make e2e`, `make e2e-datastore`), and the etcd snapshot of kubeadm
+on a kind v0.33.0 cluster with Kubernetes v1.37.0 and etcd 3.7.0
+(`make e2e-kubeadm`), each read back by its restore procedure; for
+kubeadm `etcdutl snapshot status` of the cluster's etcd image reads it
+as well.
+
 ## Manifests
 
 The manifests agent discovers every resource type that supports `list`
