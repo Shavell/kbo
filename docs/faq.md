@@ -221,7 +221,8 @@ readers only once its index is written, and the index is written last.
 ### How do I get told when backups fail?
 
 The manager serves metrics, and the chart can add alerts for failed or
-missing backups and unavailable storages (`prometheusRule.enabled`).
+missing backups (each schedule measured by its own interval),
+unavailable storages and missing metrics (`prometheusRule.enabled`).
 See [the monitoring guide](guides/monitoring.md) and
 [configuration.md](configuration.md#metrics).
 
