@@ -729,6 +729,35 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
   of the chain is read to its end and verified, and a file's contents are
   checked against the index. A parent that is missing, replaced or
   damaged fails the volume with a message that names its backup.
+- **Restore of some paths** (`KBO_PATHS`, a JSON list of
+  `spec.volumes.items[].paths`; `KBO_TARGET_PATH`): a path is relative
+  to the root of the volume, a leading or trailing `/` is ignored, and
+  one with an empty, `.` or `..` element (or a NUL byte) is refused,
+  never cleaned (`layout.CleanSelectedPath`). It selects the entry at
+  that path and everything below it. Before anything is written the
+  agent reads the file index of the tree the copy (or chain) stands for:
+  a selected path it does not hold fails the volume (`the backup holds
+  nothing at "<path>": nothing was restored`), and the first name of a
+  selected hard link is selected with it (the archive holds the
+  contents under the first name). The chain then writes only the
+  selected entries and the directories on the way to them
+  (`incremental.Chain.WriteTarSelected`), still reading every archive
+  and the index to their end, so every checksum is verified as for a
+  whole volume; each path comes in its newest version, and a path the
+  newest index lacks (deleted in the chain) is not there. A copy without
+  a file index (written before kbo knew them) is filtered as it is read:
+  a missing path then fails the volume after the others were restored,
+  and a selected hard link whose first name is not selected is left out
+  with a warning. Directories on the way that the target lacks are made
+  with the attributes of the backup; those it has are left as they are.
+  With `overwrite` a selected entry replaces the one that exists (as for
+  a whole volume); without it the entry that exists stays and is
+  counted (`skippedFiles` in the Result and the status item), and the
+  target need not be empty. `KBO_TARGET_PATH` is a directory below the
+  mount, made when missing, through which the extraction is confined
+  like through the mount itself; a whole-volume restore into it needs
+  it empty unless `overwrite`. No path element, of the target directory
+  or below it, is reached through a symbolic link.
 
 ### 5.5 `manifests-restore`
 
@@ -757,6 +786,21 @@ objects needs it); the binding exists only when the chart value
   provisioned PersistentVolumes bound to restored claims; `All` everything
   that passes the resource filter; `None` only Namespaces.
   Dynamically provisioned PersistentVolumes are never restored.
+- **Named objects** (`manifests.includedObjects`: `group`, where `core`
+  is the core group and empty any group; `kind`, in any case;
+  `namespace`, before the mapping; `name`): an object is restored when
+  it is named and passes the namespace filter, the resource filter and
+  the label selector; with what it needs (its Namespace, the definition
+  of a custom resource, the statically provisioned volume of a claim)
+  as above. Only the Namespaces of named objects, or named Namespaces,
+  are restored. A named cluster-scoped object is restored with
+  `clusterResources` `Auto` or `All`, not `None`. Naming an object of a
+  system namespace or the operator namespace counts as naming the
+  namespace. A named object the filters leave out is reported as
+  `skipped` with the reason, in the stage of its group; a reference
+  that matches nothing in the archive's index as `failed` (`the backup
+  holds no such object`, the report's `resource` is the kind as named),
+  once, in the first stage of the run.
 - Every object is cleaned again (§5.3) whatever the backup did, gets the
   label `kbo.kubebench.io/restore: <restore>`, and with a namespace
   mapping its `metadata.namespace`, the `namespace` of RoleBinding and
@@ -1034,11 +1078,25 @@ chain although the objects of its parents were never imported or expired;
 a chain that is broken fails the volume with the backup it misses), and
 gives the agent a read token per copy of the chain (§5.4). Volumes are the
 completed volume entries of the Backup's status whose namespace is
-selected. The target claim must exist (after `pre-volumes`), must not be
+selected (a system namespace or the operator's only when named in
+`includedNamespaces`, `volumes.items` or, without items, by a claim in
+`manifests.includedObjects`); with `manifests.includedObjects` only
+those of the claims it names. With `volumes.items` they are exactly the
+items, each planned under its target, `<mapped namespace>/<targetClaim
+or claim>` (`sourceNamespace`, `sourceClaim` in the status when they
+differ): an item whose namespace the filter leaves out is `Skipped`,
+one whose claim the backup did not copy completely is `Failed` (`the
+backup holds no completed copy of claim …`), and a plan in which two
+items restore into one claim (two namespaces mapped onto one) fails
+the run before it starts. The Job runs in the target's namespace,
+mounts the target claim and gets `KBO_PATHS` and `KBO_TARGET_PATH` of
+its item, and read tokens for the copy of the source claim and its
+chain only. The target claim must exist (after `pre-volumes`), must not be
 being deleted, must not be a block volume and must not be in use by a
-pod; otherwise the volume is `Failed` with the reason. A claim that
-holds files while `volumes.overwrite` is not set is the one case of
-`Skipped` (the agent reports it, §5.4).
+pod; otherwise the volume is `Failed` with the reason. A claim (or
+target directory) that holds files while `volumes.overwrite` is not
+set is the one case of `Skipped` for a whole-volume restore (the agent
+reports it, §5.4).
 `Completed`, `PartiallyFailed` or `Failed` like a Backup.
 Jobs get resources, priority class and bandwidth as in §6.2: the
 object restore from `spec.manifests.resources` and the whole
@@ -1131,6 +1189,13 @@ cluster is gone.
   equal the live volume, `kbo storage verify` and `download` of the chain,
   retention deleting an old chain while keeping the parent of the newest
   backup, and a parent's deletion waiting for its dependent.
+  `make e2e-selective-restore` (`test/e2e/selective-restore.sh`) backs
+  up an application in full and incrementally, damages two files and
+  deletes a ConfigMap, restores the ConfigMap alone and the two files
+  from the chain in place and into another claim, and checks the
+  checksums, that every other file keeps its inode and time, that a
+  missing object and a path deleted in the chain are reported, a
+  restore without overwrite, and the full copy of a deleted file.
   `make e2e-snapshots` (`test/e2e/snapshots.sh`) installs the
   snapshot API, its controller and the CSI hostpath driver and backs up a
   CSI claim from a snapshot next to a `local-path` claim read live, then

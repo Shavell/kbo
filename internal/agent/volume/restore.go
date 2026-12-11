@@ -8,12 +8,13 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"golang.org/x/sys/unix"
 
-	"github.com/Shavell/kbo/internal/incremental"
-
 	"github.com/Shavell/kbo/internal/agent"
+	"github.com/Shavell/kbo/internal/incremental"
+	"github.com/Shavell/kbo/internal/layout"
 	"github.com/Shavell/kbo/internal/store"
 )
 
@@ -29,6 +30,14 @@ type RestoreOptions struct {
 	Parents []incremental.Layer
 	// Backup is the name of the backup restored from, for messages.
 	Backup string
+	// Paths restores only these paths of the volume, each with what is
+	// below it (layout.CleanSelectedPath); empty restores the whole
+	// volume. Entries of the target that exist are replaced only with
+	// Overwrite, and otherwise left as they are and counted.
+	Paths []string
+	// TargetPath is the directory below Target the volume is restored
+	// into, made when it is missing; empty restores into Target itself.
+	TargetPath string
 	// Log receives progress and every warning; nil discards them.
 	Log *slog.Logger
 }
@@ -47,35 +56,74 @@ type RestoreOptions struct {
 //
 // An error after the first entry leaves what was extracted until then in
 // the volume, and says so.
+//
+// With Paths, only the selected entries are restored (each selected hard
+// link with its first name), and the directories on the way to them that
+// the target lacks; directories the target has are left as they are. A
+// selected path the tree does not hold fails the restore: before anything
+// is written when the copy has a file index, else after the other paths
+// were restored. Nothing is ever written outside TargetPath.
 func Restore(ctx context.Context, s store.Store, prefix string, opts RestoreOptions) (agent.Result, error) {
 	log := logger(opts.Log)
-	target, err := openDir(opts.Target)
+	root, err := openDir(opts.Target)
 	if err != nil {
 		return failed(fmt.Errorf("open the volume: %w", err))
 	}
-	defer target.Close()
+	defer root.Close()
+	if opts.TargetPath != "" {
+		if _, err := layout.CleanSelectedPath(opts.TargetPath); err != nil {
+			return failed(fmt.Errorf("target directory: %w", err))
+		}
+	}
+	var sel *selection
+	if len(opts.Paths) > 0 {
+		if sel, err = newSelection(opts.Paths); err != nil {
+			return failed(err)
+		}
+	}
 
 	layers := slices.Concat(opts.Parents, []incremental.Layer{{Backup: opts.Backup, Store: s, Prefix: prefix}})
 	ch, err := incremental.ReadChain(ctx, layers)
 	if err != nil {
 		return failed(err)
 	}
-	if !opts.Overwrite {
+	indexed := false
+	if sel != nil {
+		if indexed, err = sel.prepare(ctx, ch); err != nil {
+			return failed(err)
+		}
+		if missing := sel.missing(); indexed && missing != "" {
+			return failed(fmt.Errorf("the backup holds nothing at %s: nothing was restored", missing))
+		}
+	}
+	// The target directory is made only now, when the restore will write.
+	target, base, err := targetDir(root, opts.TargetPath)
+	if err != nil {
+		return failed(err)
+	}
+	defer base.reset()
+	if sel == nil && !opts.Overwrite {
 		found, err := firstEntry(target)
 		if err != nil {
 			return failed(fmt.Errorf("list the volume: %w", err))
 		}
 		if found != "" {
-			return agent.Skip(fmt.Sprintf("the volume is not empty (it holds %q) and overwrite is not set", found)), nil
+			where := "the volume"
+			if opts.TargetPath != "" {
+				where = fmt.Sprintf("the directory %q of the volume", opts.TargetPath)
+			}
+			return agent.Skip(fmt.Sprintf("%s is not empty (it holds %q) and overwrite is not set", where, found)), nil
 		}
 	}
 
-	log.Info("restoring the volume", "target", opts.Target, "prefix", prefix, "overwrite", opts.Overwrite)
+	log.Info("restoring the volume", "target", opts.Target, "targetPath", opts.TargetPath, "prefix", prefix,
+		"overwrite", opts.Overwrite, "paths", len(opts.Paths))
 	r := &restorer{
 		ctx:       ctx,
 		warn:      &warnings{log: log},
 		top:       target,
 		overwrite: opts.Overwrite,
+		sel:       sel,
 		xattrs:    target.procUsable(),
 		dest:      chain{top: target},
 		sources:   chain{top: target},
@@ -85,6 +133,11 @@ func Restore(ctx context.Context, s store.Store, prefix string, opts RestoreOpti
 	defer r.close()
 
 	err = r.extractAll(ctx, ch)
+	if err == nil && sel != nil && !indexed {
+		if missing := sel.missing(); missing != "" {
+			err = fmt.Errorf("the backup holds nothing at %s", missing)
+		}
+	}
 	// Directories get their final mode and time also after a failure, so
 	// that what was extracted is as the archive says. A cancelled restore
 	// has no time left for it.
@@ -98,13 +151,35 @@ func Restore(ctx context.Context, s store.Store, prefix string, opts RestoreOpti
 		}
 	}
 	if err != nil {
-		if r.entries > 0 || r.dest.created {
+		if r.entries > 0 || r.dest.created || base.created {
 			err = fmt.Errorf("the volume holds a partial restore of %d entries: %w", r.entries, err)
 		}
 		return failed(err)
 	}
-	log.Info("restored the volume", "entries", r.entries, "bytes", r.bytes, "warnings", r.warn.count)
-	return agent.Result{OK: true, Files: r.entries, Bytes: r.bytes, Warnings: r.warn.total()}, nil
+	log.Info("restored the volume", "entries", r.entries, "bytes", r.bytes, "skipped", r.skipped, "warnings", r.warn.count)
+	return agent.Result{OK: true, Files: r.entries, Bytes: r.bytes, SkippedFiles: r.skipped, Warnings: r.warn.total()}, nil
+}
+
+// targetDir returns the directory a restore writes into: the volume, or
+// the directory path below it, made when it is missing. Every element is
+// entered through its parent and never through a symbolic link. The
+// returned chain holds the directories on the way open; the caller resets
+// it when done.
+func targetDir(root *dir, path string) (*dir, *chain, error) {
+	base := &chain{top: root}
+	if path == "" {
+		return root, base, nil
+	}
+	clean, err := layout.CleanSelectedPath(path)
+	if err != nil {
+		return nil, base, fmt.Errorf("target directory: %w", err)
+	}
+	d, err := base.enter(strings.Split(clean, "/"), true)
+	if err != nil {
+		base.reset()
+		return nil, base, fmt.Errorf("target directory %q: %w", clean, err)
+	}
+	return d, base, nil
 }
 
 // firstEntry returns the name of something the volume holds, or "" for an
@@ -133,8 +208,12 @@ func firstEntry(d *dir) (string, error) {
 func (r *restorer) extractAll(ctx context.Context, ch *incremental.Chain) error {
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
+	var keep func(string, bool) bool
+	if r.sel != nil {
+		keep = r.sel.wanted
+	}
 	go func() {
-		err := ch.WriteTar(ctx, pw)
+		err := ch.WriteTarSelected(ctx, pw, keep)
 		pw.CloseWithError(err)
 		done <- err
 	}()

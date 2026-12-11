@@ -48,6 +48,49 @@ func TestValidPath(t *testing.T) {
 	}
 }
 
+func TestCleanSelectedPath(t *testing.T) {
+	for in, want := range map[string]string{
+		"a": "a", "/a": "a", "a/": "a", "/a/b/": "a/b", "a b/c d": "a b/c d", "..a/b..": "..a/b..", ".hidden": ".hidden", "*": "*",
+		"\xff": "\xff",
+	} {
+		if got, err := CleanSelectedPath(in); err != nil || got != want {
+			t.Errorf("CleanSelectedPath(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "/", "//", ".", "./", "/.", "..", "../a", "a/..", "a/../b", "a//b", "//a", "a//", "./a", "a/./b", "a\x00b", "/" + strings.Repeat("a", MaxSelectedPath)} {
+		if got, err := CleanSelectedPath(in); !errors.Is(err, ErrInvalidSelectedPath) {
+			t.Errorf("CleanSelectedPath(%q) = %q, %v; want it refused", in, got, err)
+		}
+	}
+}
+
+func TestWithinAndAbove(t *testing.T) {
+	cases := []struct {
+		p, sel        string
+		within, above bool
+	}{
+		{".", "a", false, true},
+		{"a", "a", true, false},
+		{"a/b", "a", true, false},
+		{"a/b/c", "a", true, false},
+		{"ab", "a", false, false},
+		{"a.b", "a", false, false},
+		{"a", "a/b", false, true},
+		{"a", "ab/c", false, false},
+		{"a/b", "a/b/c/d", false, true},
+		{"a/c", "a/b/c", false, false},
+		{"b", "a", false, false},
+	}
+	for _, c := range cases {
+		if got := Within(c.p, c.sel); got != c.within {
+			t.Errorf("Within(%q, %q) = %v", c.p, c.sel, got)
+		}
+		if got := Above(c.p, c.sel); got != c.above {
+			t.Errorf("Above(%q, %q) = %v", c.p, c.sel, got)
+		}
+	}
+}
+
 func TestFileIndexRoundTrip(t *testing.T) {
 	entries := []FileEntry{
 		{Path: ".", Type: FileTypeDir, Mode: 0o755, MTime: 1, CTime: 2, Inode: 2, Links: 3},

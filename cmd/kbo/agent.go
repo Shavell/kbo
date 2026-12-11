@@ -276,6 +276,12 @@ func agentVolumeRestore(ctx context.Context, log *slog.Logger) (agent.Result, er
 	}
 	defer gw.Close()
 	overwrite, _ := strconv.ParseBool(os.Getenv(controller.EnvOverwrite))
+	var paths []string
+	if raw := os.Getenv(controller.EnvPaths); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &paths); err != nil {
+			return agent.Result{}, fmt.Errorf("%s: %w", controller.EnvPaths, err)
+		}
+	}
 	parents, closeParents, err := chainLayers()
 	if err != nil {
 		return agent.Result{}, err
@@ -284,6 +290,7 @@ func agentVolumeRestore(ctx context.Context, log *slog.Logger) (agent.Result, er
 	result, err := volume.Restore(ctx, gw, prefix, volume.RestoreOptions{
 		Target: controller.VolumeMountPath, Overwrite: overwrite, Log: log,
 		Parents: parents, Backup: os.Getenv(controller.EnvBackup),
+		Paths: paths, TargetPath: os.Getenv(controller.EnvTargetPath),
 	})
 	result.Node = os.Getenv(controller.EnvNodeName)
 	return result, err

@@ -8,6 +8,7 @@
 import type { TabDescriptor, TableColumn } from '@kubebench/sdk'
 import { type ReactNode, useState } from 'react'
 import { NewRestoreDialog } from './Dialogs'
+import { SelectiveRestoreDialog } from './SelectiveRestoreDialog'
 import { formatBytes, formatTime } from './format'
 import { Muted } from './form'
 import {
@@ -54,6 +55,7 @@ export function BackupTab({ tab }: { tab: TabDescriptor }) {
   const canWrite = perms.canWrite && !perms.readOnly
   const query = data.usePluginQuery(() => getObject('Backup', name), [name], { topics: [topic('Backup')] })
   const [restoring, setRestoring] = useState(false)
+  const [selecting, setSelecting] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
   if (query.errorCode === 'not_found') {
@@ -147,6 +149,11 @@ export function BackupTab({ tab }: { tab: TabDescriptor }) {
           {t('details.yaml')}
         </button>
         {write(t('actions.restore'), () => setRestoring(true), restorable(status.phase) ? undefined : t('actions.notRestorable'))}
+        {write(
+          t('actions.restoreSelected'),
+          () => setSelecting(true),
+          restorable(status.phase) ? undefined : t('actions.notRestorable'),
+        )}
         {write(t('actions.delete'), () => setDeleting(true), undefined, true)}
       </ui.Toolbar>
       <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -195,6 +202,7 @@ export function BackupTab({ tab }: { tab: TabDescriptor }) {
         </Section>
       </div>
       {restoring && <NewRestoreDialog backup={name} onClose={() => setRestoring(false)} />}
+      {selecting && <SelectiveRestoreDialog backup={b} onClose={() => setSelecting(false)} />}
       <ui.ConfirmDialog
         open={deleting}
         title={t('confirm.deleteTitle')}

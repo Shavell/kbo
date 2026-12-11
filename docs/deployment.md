@@ -947,6 +947,50 @@ on restored data.
   a warning.
 - Restored objects carry `kbo.kubebench.io/restore=<restore>`.
 
+### Single objects and files
+
+A Restore can name what it restores
+([configuration.md](configuration.md#selective-restores)):
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Restore
+metadata:
+  name: shop-repair
+spec:
+  backupRef:
+    name: nightly-20261208020000
+  manifests:
+    includedObjects:
+      - {kind: ConfigMap, namespace: shop, name: settings}
+  volumes:
+    overwrite: true
+    items:
+      - {namespace: shop, claim: data, paths: [orders/2026-12.db]}
+      - {namespace: shop, claim: data, targetClaim: scratch, targetPath: from-backup, paths: [orders]}
+```
+
+- **Objects**: only the named ones, with their Namespace, the
+  CustomResourceDefinition of a custom resource and the statically
+  provisioned PersistentVolume of a claim. The namespace and resource
+  filters and the label selector still apply; what they leave out of
+  the named objects is counted as `skipped`, and a named object the
+  backup lacks as `failed`, each with its reason in the report.
+- **Files**: each item restores one claim of the backup, whole or only
+  some `paths` (a file, a link or a directory with everything below
+  it), into the claim itself or into `targetClaim` of the same
+  (mapped) namespace, at its root or below `targetPath`. The target
+  claim must exist and no pod may use it: stop the workload for an
+  in-place restore, or restore into another claim to compare first.
+  With `overwrite` the restored files replace those that exist;
+  without it they are left and counted in the item's `skippedFiles`.
+  Files that are not selected keep their contents, inode and time.
+- From an incremental copy each path comes in its newest version, and a
+  path deleted in the chain is not there: `the backup holds nothing at
+  "<path>"` fails the item before anything is written.
+- The volume Job gets a read token for the copy of the source claim
+  (and its chain) only, like a whole-volume restore.
+
 ### Into another namespace
 
 ```yaml

@@ -315,7 +315,7 @@ func FuzzObject(f *testing.F) {
 			if checkRecord(e, obj) != nil {
 				continue
 			}
-			if !r.wanted(r.plan.items[e.Path], obj) {
+			if ok, _ := r.wanted(r.plan.items[e.Path], obj); !ok {
 				continue
 			}
 			prepared, err := r.prepare(e, obj)

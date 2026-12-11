@@ -73,6 +73,10 @@ const (
 	// EnvCompression holds the run's spec.compression for the agents that
 	// store data.
 	EnvCompression = "KBO_COMPRESSION"
+	// The restore of some paths of a volume: the paths as a JSON list, and
+	// the directory of the target claim they go into.
+	EnvPaths      = "KBO_PATHS"
+	EnvTargetPath = "KBO_TARGET_PATH"
 
 	EnvDatastore     = "KBO_DATASTORE"
 	EnvEtcdEndpoints = "KBO_ETCD_ENDPOINTS"

@@ -2,6 +2,7 @@ package restore
 
 import (
 	"sort"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/labels"
 
@@ -32,6 +33,9 @@ type selection struct {
 	excluded func(filter.Resource) bool
 	labels   labels.Selector
 	policy   kbov1.ClusterResourcesPolicy
+	// objects are the objects includedObjects names; nil restores every
+	// selected object.
+	objects *namedObjects
 }
 
 func newSelection(opts Options, selector labels.Selector) selection {
@@ -48,7 +52,7 @@ func newSelection(opts Options, selector labels.Selector) selection {
 	return selection{
 		stage: opts.Stage,
 		namespace: func(ns string) bool {
-			if _, ok := system[ns]; ok && !filter.NamesNamespace(spec.NamespaceFilter, ns) {
+			if _, ok := system[ns]; ok && !spec.NamesObjectsOf(ns) {
 				return false
 			}
 			return selected(ns)
@@ -57,7 +61,49 @@ func newSelection(opts Options, selector labels.Selector) selection {
 		excluded: func(res filter.Resource) bool { return !notExcluded(res) },
 		labels:   selector,
 		policy:   spec.Manifests.ClusterResourcesOrDefault(),
+		objects:  newNamedObjects(spec.Manifests.IncludedObjects),
 	}
+}
+
+// namedObjects are the objects includedObjects names.
+type namedObjects struct {
+	refs []kbov1.ObjectReference
+	// byName holds the indexes into refs by kind (in lower case),
+	// namespace and name.
+	byName map[objectKey][]int
+}
+
+type objectKey struct{ kind, namespace, name string }
+
+func newNamedObjects(refs []kbov1.ObjectReference) *namedObjects {
+	if len(refs) == 0 {
+		return nil
+	}
+	n := &namedObjects{refs: refs, byName: map[objectKey][]int{}}
+	for i, ref := range refs {
+		key := objectKey{strings.ToLower(ref.Kind), ref.Namespace, ref.Name}
+		n.byName[key] = append(n.byName[key], i)
+	}
+	return n
+}
+
+// match returns the indexes of the references that name the object of an
+// index record.
+func (n *namedObjects) match(e layout.ManifestEntry) []int {
+	var out []int
+	for _, i := range n.byName[objectKey{strings.ToLower(e.Kind), e.Namespace, e.Name}] {
+		group := n.refs[i].Group
+		if group == "" || group == e.Group || (group == kbov1.CoreGroup && e.Group == "") {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// names reports whether the object of an index record is named. Without
+// names every object counts as named.
+func (s selection) names(e layout.ManifestEntry) bool {
+	return s.objects == nil || len(s.objects.match(e)) > 0
 }
 
 // includes reports whether the run applies the objects of bucket b.
@@ -94,10 +140,41 @@ type plan struct {
 	// bareNamespaces are the selected namespaces that have objects but no
 	// Namespace object in the archive, sorted. They are created empty.
 	bareNamespaces []string
+	// missing are the references of includedObjects that name no object
+	// of the archive; leftOut the named objects of this stage that the
+	// filters leave out, with the reason.
+	missing []kbov1.ObjectReference
+	leftOut []leftOutObject
+}
+
+// leftOutObject is a named object the filters of the Restore leave out.
+type leftOutObject struct {
+	entry  layout.ManifestEntry
+	reason string
 }
 
 func newPlan(index layout.ManifestIndex, sel selection) *plan {
 	p := &plan{items: map[string]*item{}, claims: map[claimKey]struct{}{}}
+	if sel.objects != nil {
+		found := make([]bool, len(sel.objects.refs))
+		for _, e := range index.Objects {
+			for _, i := range sel.objects.match(e) {
+				found[i] = true
+			}
+		}
+		for i, ok := range found {
+			if !ok {
+				p.missing = append(p.missing, sel.objects.refs[i])
+			}
+		}
+	}
+	// leaveOut notes a named object the filters leave out, in the stage
+	// that would apply it.
+	leaveOut := func(e layout.ManifestEntry, reason string) {
+		if sel.objects != nil && sel.names(e) && sel.includes(bucketOf(filter.Resource{Group: e.Group, Resource: e.Resource})) {
+			p.leftOut = append(p.leftOut, leftOutObject{entry: e, reason: reason})
+		}
+	}
 
 	// First the namespaced objects: what they select decides which
 	// cluster-scoped objects are needed.
@@ -107,6 +184,7 @@ func newPlan(index layout.ManifestIndex, sel selection) *plan {
 	for _, e := range index.Objects {
 		res := filter.Resource{Group: e.Group, Resource: e.Resource}
 		if neverRestored[res] {
+			leaveOut(e, "the API server serves it read-only")
 			continue
 		}
 		if e.Namespace == "" {
@@ -115,7 +193,15 @@ func newPlan(index layout.ManifestIndex, sel selection) *plan {
 			}
 			continue
 		}
-		if !sel.namespace(e.Namespace) || !sel.resource(res) {
+		if !sel.names(e) {
+			continue
+		}
+		if !sel.namespace(e.Namespace) {
+			leaveOut(e, "left out by the namespace filter")
+			continue
+		}
+		if !sel.resource(res) {
+			leaveOut(e, "left out by the resource filter")
 			continue
 		}
 		populated[e.Namespace] = struct{}{}
@@ -135,13 +221,24 @@ func newPlan(index layout.ManifestIndex, sel selection) *plan {
 			continue
 		}
 		_, needed := definitions[e.Name]
+		_, populatedNamespace := populated[e.Name]
+		named := sel.objects != nil && sel.names(e)
 		switch {
 		case res == resNamespaces:
-			if sel.namespace(e.Name) && !sel.excluded(res) {
+			// With named objects, only the namespaces they need or name.
+			switch {
+			case !sel.namespace(e.Name):
+				leaveOut(e, "left out by the namespace filter")
+			case sel.excluded(res):
+				leaveOut(e, "left out by the resource filter")
+			case sel.objects == nil || populatedNamespace:
 				p.add(e, true, sel)
+			case named:
+				p.add(e, false, sel)
 			}
 		case sel.policy == kbov1.ClusterResourcesNone:
 			// Nothing but the Namespace objects.
+			leaveOut(e, "left out by clusterResources: None")
 		case res == resDefinitions && needed && !sel.excluded(res):
 			p.add(e, true, sel)
 		case res == resVolumes:
@@ -149,8 +246,15 @@ func newPlan(index layout.ManifestIndex, sel selection) *plan {
 			// and its claim, which only the object tells.
 			if !sel.excluded(res) {
 				p.add(e, false, sel)
+			} else {
+				leaveOut(e, "left out by the resource filter")
 			}
-		case sel.policy == kbov1.ClusterResourcesAll && sel.resource(res):
+		case named && sel.resource(res):
+			// A named cluster-scoped object is restored with Auto too.
+			p.add(e, false, sel)
+		case named:
+			leaveOut(e, "left out by the resource filter")
+		case sel.objects == nil && sel.policy == kbov1.ClusterResourcesAll && sel.resource(res):
 			p.add(e, false, sel)
 		}
 	}

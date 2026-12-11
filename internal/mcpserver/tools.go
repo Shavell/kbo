@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
+	"github.com/Shavell/kbo/internal/layout"
 )
 
 // tools implements the tool handlers.
@@ -334,7 +335,54 @@ type CreateRestoreInput struct {
 	Namespaces             []string          `json:"namespaces,omitempty" jsonschema:"only these namespaces of the backup; empty means all except the system namespaces"`
 	NamespaceMapping       map[string]string `json:"namespaceMapping,omitempty" jsonschema:"restore a namespace under another name: backup name to cluster name"`
 	ExistingResourcePolicy string            `json:"existingResourcePolicy,omitempty" jsonschema:"Skip (default) leaves existing objects alone, Update applies the backed-up ones over them"`
+	Manifests              *bool             `json:"manifests,omitempty" jsonschema:"restore objects (default true); false restores volume data only"`
 	Volumes                *bool             `json:"volumes,omitempty" jsonschema:"restore volume data (default true)"`
+	// Objects and VolumeItems make the restore selective.
+	Objects     []ObjectInput     `json:"objects,omitempty" jsonschema:"restore only these objects of the backup (list_backup_contents with manifests lists them), with their namespace and what they need; namespaces still narrow them; with volumes on, the data of the named claims is restored too"`
+	VolumeItems []VolumeItemInput `json:"volumeItems,omitempty" jsonschema:"restore only these claims of the backup, each whole or only some paths, into its own claim or another one"`
+	Overwrite   bool              `json:"overwrite,omitempty" jsonschema:"let restored files replace files that exist; without it a whole volume is restored only into an empty claim, and paths only where nothing exists"`
+}
+
+// ObjectInput names one object of a backup.
+type ObjectInput struct {
+	Group     string `json:"group,omitempty" jsonschema:"API group, e.g. apps; core for the core group; empty matches the kind in any group"`
+	Kind      string `json:"kind" jsonschema:"kind, e.g. Deployment or ConfigMap"`
+	Namespace string `json:"namespace,omitempty" jsonschema:"namespace in the backup; empty for a cluster-scoped object"`
+	Name      string `json:"name" jsonschema:"name of the object"`
+}
+
+// VolumeItemInput selects one claim of a backup to restore.
+type VolumeItemInput struct {
+	Namespace   string   `json:"namespace" jsonschema:"namespace of the claim in the backup"`
+	Claim       string   `json:"claim" jsonschema:"name of the claim in the backup"`
+	Paths       []string `json:"paths,omitempty" jsonschema:"only these paths of the volume, relative to its root (list_backup_contents with volume lists them); a directory with everything below it; no patterns; empty restores the whole volume"`
+	TargetClaim string   `json:"targetClaim,omitempty" jsonschema:"an existing claim to restore into instead of the claim of the same name, e.g. to compare before overwriting"`
+	TargetPath  string   `json:"targetPath,omitempty" jsonschema:"a directory of the target claim to restore into instead of its root; made when missing"`
+}
+
+// volumeItems returns the API form of the volume items, with paths that
+// name an entry below the root of a volume.
+func volumeItems(in []VolumeItemInput) ([]kbov1.VolumeRestoreItem, error) {
+	var out []kbov1.VolumeRestoreItem
+	for _, v := range in {
+		if v.Namespace == "" || v.Claim == "" {
+			return nil, errors.New("a volume item needs a namespace and a claim")
+		}
+		item := kbov1.VolumeRestoreItem{Namespace: v.Namespace, Claim: v.Claim, TargetClaim: v.TargetClaim, TargetPath: kbov1.VolumePath(v.TargetPath)}
+		if v.TargetPath != "" {
+			if _, err := layout.CleanSelectedPath(v.TargetPath); err != nil {
+				return nil, fmt.Errorf("volume item %s/%s: targetPath: %w", v.Namespace, v.Claim, err)
+			}
+		}
+		for _, p := range v.Paths {
+			if _, err := layout.CleanSelectedPath(p); err != nil {
+				return nil, fmt.Errorf("volume item %s/%s: %w", v.Namespace, v.Claim, err)
+			}
+			item.Paths = append(item.Paths, kbov1.VolumePath(p))
+		}
+		out = append(out, item)
+	}
+	return out, nil
 }
 
 func (t *tools) createRestore(ctx context.Context, _ *mcp.CallToolRequest, in CreateRestoreInput) (*mcp.CallToolResult, Created, error) {
@@ -349,15 +397,28 @@ func (t *tools) createRestore(ctx context.Context, _ *mcp.CallToolRequest, in Cr
 	if policy != kbov1.ExistingResourceSkip && policy != kbov1.ExistingResourceUpdate {
 		return nil, Created{}, fmt.Errorf("existingResourcePolicy %q: want Skip or Update", in.ExistingResourcePolicy)
 	}
+	items, err := volumeItems(in.VolumeItems)
+	if err != nil {
+		return nil, Created{}, err
+	}
+	if len(items) > 0 && in.Volumes != nil && !*in.Volumes {
+		return nil, Created{}, errors.New("volumeItems need volumes on")
+	}
 	r := &kbov1.Restore{
 		ObjectMeta: metav1.ObjectMeta{Name: cmp.Or(in.Name, t.generatedName(in.Backup))},
 		Spec: kbov1.RestoreSpec{
 			BackupRef:        kbov1.BackupReference{Name: in.Backup},
 			NamespaceFilter:  kbov1.NamespaceFilter{IncludedNamespaces: in.Namespaces},
 			NamespaceMapping: in.NamespaceMapping,
-			Manifests:        kbov1.ManifestsRestoreSpec{ExistingResourcePolicy: policy},
-			Volumes:          kbov1.VolumesRestoreSpec{Enabled: in.Volumes},
+			Manifests:        kbov1.ManifestsRestoreSpec{Enabled: in.Manifests, ExistingResourcePolicy: policy},
+			Volumes:          kbov1.VolumesRestoreSpec{Enabled: in.Volumes, Overwrite: in.Overwrite, Items: items},
 		},
+	}
+	for _, o := range in.Objects {
+		if o.Kind == "" || o.Name == "" {
+			return nil, Created{}, errors.New("an object needs a kind and a name")
+		}
+		r.Spec.Manifests.IncludedObjects = append(r.Spec.Manifests.IncludedObjects, kbov1.ObjectReference(o))
 	}
 	if err := t.c.Create(ctx, r); err != nil {
 		return nil, Created{}, err

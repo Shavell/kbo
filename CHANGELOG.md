@@ -71,6 +71,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `make e2e-limits` (`test/e2e/limits.sh`): a backup and a restore of
   200 MiB at `10Mi` take about 20 s each, and agent pods carry the
   resources, priority class and share they were given.
+- Selective restores. `spec.manifests.includedObjects` of a Restore names
+  single objects (`group`, `kind`, `namespace`, `name`); only they are
+  restored, with their Namespace, the definition of a custom resource and
+  the statically provisioned volume of a claim. The namespace and
+  resource filters and the label selector still narrow them; a named
+  object they leave out is reported as skipped, one the backup does not
+  hold as failed. `spec.volumes.items` restores some claims, each whole
+  or only some `paths` (a file, a link or a directory with what is below
+  it), into the claim itself or another one (`targetClaim`), at its root
+  or below a directory (`targetPath`). From an incremental chain each
+  path comes in its newest version and deleted paths stay deleted; a
+  path the backup does not hold fails the volume before anything is
+  written. Without `overwrite` files that exist are left as they are and
+  counted in `skippedFiles`; every file not selected keeps its inode and
+  time; nothing is written outside the target or through a link.
+- The KubeBench plugin's "Restore objects or files…" in a backup's
+  details restores typed objects, or typed paths of one of its volumes
+  into the claim or another claim, in English, Turkish and German.
+- The MCP tool `create_restore` takes `objects`, `volumeItems`,
+  `overwrite` and `manifests`.
+- `make e2e-selective-restore` (`test/e2e/selective-restore.sh`), also in
+  CI.
 
 ### Changed
 
@@ -79,6 +101,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The storage gateway writes a download in pieces of 32 KiB, each with
   its idle deadline moved forward: a client that reads slowly needs to
   take in 32 KiB per idle timeout, instead of 256 KiB.
+- The disaster-recovery guide restores damaged files with
+  `volumes.items` instead of `kbo storage download` and `kubectl cp`,
+  and has a recovery for deleted objects.
 
 ### Security
 

@@ -1,0 +1,86 @@
+# The backups and restores of test/e2e/selective-restore.sh, applied one at
+# a time with "kubectl apply -l name=<name>".
+#
+# sel-full is a full copy of sel/data, sel-inc an incremental copy on it
+# (the newest Backup of no schedule).
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Backup
+metadata: {name: sel-full, labels: {name: sel-full}}
+spec:
+  storageRef: {name: s3}
+  etcd: {enabled: false}
+  manifests: {includedNamespaces: [sel]}
+  volumes:
+    includedNamespaces: [sel]
+    incremental: {mode: Auto}
+---
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Backup
+metadata: {name: sel-inc, labels: {name: sel-inc}}
+spec:
+  storageRef: {name: s3}
+  etcd: {enabled: false}
+  manifests: {includedNamespaces: [sel]}
+  volumes:
+    includedNamespaces: [sel]
+    incremental: {mode: Auto}
+---
+# Two damaged files back into the claim, one of them also into another
+# claim to compare; from the chain, so one comes from each copy.
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Restore
+metadata: {name: sel-files, labels: {name: sel-files}}
+spec:
+  backupRef: {name: sel-inc}
+  manifests: {enabled: false}
+  volumes:
+    overwrite: true
+    items:
+      - {namespace: sel, claim: data, paths: [a.txt, /dir/deep/d.txt]}
+      - {namespace: sel, claim: data, targetClaim: compare, targetPath: restored, paths: [dir/deep/d.txt]}
+---
+# One deleted object.
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Restore
+metadata: {name: sel-object, labels: {name: sel-object}}
+spec:
+  backupRef: {name: sel-inc}
+  manifests:
+    includedObjects: [{kind: configmap, namespace: sel, name: settings}]
+  volumes: {enabled: false}
+---
+# An object and a path the backup does not hold: b.txt was deleted before
+# the incremental copy.
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Restore
+metadata: {name: sel-missing, labels: {name: sel-missing}}
+spec:
+  backupRef: {name: sel-inc}
+  manifests:
+    includedObjects: [{kind: ConfigMap, namespace: sel, name: nope}]
+  volumes:
+    items:
+      - {namespace: sel, claim: data, targetClaim: compare, targetPath: missing, paths: [b.txt]}
+---
+# A directory into the claim that already holds part of it, without
+# overwrite: what exists stays, what is missing is restored.
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Restore
+metadata: {name: sel-keep, labels: {name: sel-keep}}
+spec:
+  backupRef: {name: sel-inc}
+  manifests: {enabled: false}
+  volumes:
+    items:
+      - {namespace: sel, claim: data, targetClaim: compare, targetPath: restored, paths: [dir]}
+---
+# The full copy still holds the file the chain deleted.
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Restore
+metadata: {name: sel-full-file, labels: {name: sel-full-file}}
+spec:
+  backupRef: {name: sel-full}
+  manifests: {enabled: false}
+  volumes:
+    items:
+      - {namespace: sel, claim: data, targetClaim: compare, targetPath: from-full, paths: [b.txt]}

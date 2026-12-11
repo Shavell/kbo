@@ -188,6 +188,17 @@ Its defaults never overwrite anything:
   what the selected namespaces need; `All` restores every one that
   passes the filters.
 
+A Restore can also be **selective**: `manifests.includedObjects` names
+single objects, which are restored with what they cannot exist without
+(their Namespace, the definition of a custom resource, the volume of a
+claim) while the filters still narrow them; `volumes.items` names
+claims, each whole or only some `paths`, restored into the claim itself
+or another one (`targetClaim`), below a directory (`targetPath`).
+Without `overwrite`, files that exist stay as they are; files that were
+not selected are never touched. From an incremental chain every path
+comes in its newest version, and a deleted path stays deleted. A named
+object or path the backup does not hold is reported, never ignored.
+
 `namespaceMapping` restores a namespace under another name. The objects
 are applied by the manifests-restore agent, whose ServiceAccount is bound
 to `cluster-admin` (chart value `rbac.restore`). Every restored object

@@ -72,6 +72,32 @@ func (r *runner) fail(e layout.ManifestEntry, message string) {
 	r.record(e, actionFailed, message)
 }
 
+// recordNamed notes what becomes of the objects includedObjects names that
+// the plan already knows: one the backup does not hold fails (in the first
+// stage of the run only, so that it counts once), one the filters leave
+// out is skipped with the reason (in the stage of its bucket).
+func (r *runner) recordNamed() {
+	if r.opts.Stage != StagePostVolumes {
+		for _, ref := range r.plan.missing {
+			namespace := ref.Namespace
+			if namespace != "" {
+				namespace = r.mapping.target(namespace)
+			}
+			kind := ref.Kind
+			if ref.Group != "" {
+				kind += "." + ref.Group
+			}
+			obj := layout.ReportObject{Resource: kind, Namespace: namespace, Name: ref.Name, Action: actionFailed,
+				Message: "the backup holds no such object"}
+			r.outcomes.add(obj)
+			r.log.Error("object "+actionFailed, "resource", obj.Resource, "namespace", obj.Namespace, "name", obj.Name, "message", obj.Message)
+		}
+	}
+	for _, o := range r.plan.leftOut {
+		r.record(o.entry, actionSkipped, o.reason)
+	}
+}
+
 // result summarises the run for the operator.
 func (r *runner) result() agent.Result {
 	counts := r.outcomes.counts

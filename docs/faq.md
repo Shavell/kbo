@@ -152,11 +152,16 @@ wait for the import, then create a Restore. See
 
 ### Can I restore one object or one file?
 
-Not as such. A Restore selects namespaces, resource types and a label
-selector, so a narrow selection is possible. For one file,
-`kbo storage download <backup> volume/<namespace>/<claim> -o data.tar`
-and extract it; for one object, download `manifests` and apply its YAML
-file.
+Yes. `spec.manifests.includedObjects` names objects (`{kind: ConfigMap,
+namespace: shop, name: settings}`), and `spec.volumes.items` names a
+claim with the `paths` to restore, into the claim itself or another
+claim (`targetClaim`) below a directory (`targetPath`), to compare
+before overwriting. From an incremental chain each file comes in its
+newest version. See
+[configuration.md](configuration.md#selective-restores) and
+[Disaster recovery](guides/disaster-recovery.md#volume-data-damaged).
+The KubeBench plugin's "Restore objects or files…" creates such a
+Restore from typed objects or paths.
 
 ### Does a restore overwrite what exists?
 
@@ -164,7 +169,9 @@ Not by default. Existing objects are skipped
 (`existingResourcePolicy: Skip`; `Update` applies the backed-up object
 over them), and a volume is filled only when its claim exists, no pod
 uses it and it is empty (`volumes.overwrite: true` allows a volume
-that holds files).
+that holds files). A restore of some `paths` writes what is missing and
+leaves every file that exists as it is, unless `overwrite` is set; files
+it was not asked for are never touched.
 
 ### Does kbo restore the etcd snapshot?
 
@@ -290,7 +297,8 @@ one by one: with `deletionPolicy: Delete` that deletes their data. See
 
 Yes, a plugin for KubeBench 0.8 or later: it lists storages, backups,
 schedules and restores, and, for administrators with write access,
-takes a backup, starts a restore, deletes and suspends. Every release
+takes a backup, starts a restore (also of single objects or files),
+deletes and suspends. Every release
 attaches it as `kbo-kubebench-plugin-<version>.tar.gz`
 ([kubebench-plugin/README.md](../kubebench-plugin/README.md)).
 

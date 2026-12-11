@@ -102,7 +102,17 @@ func ReadChain(ctx context.Context, layers []Layer) (*Chain, error) {
 // every copy are read to their end, so that every checksum is verified.
 // What w received before an error may be incomplete.
 func (c *Chain) WriteTar(ctx context.Context, w io.Writer) error {
-	if len(c.Layers) == 1 {
+	return c.WriteTarSelected(ctx, w, nil)
+}
+
+// WriteTarSelected is WriteTar for the entries keep accepts, called with
+// the path of each entry of the newest file index and whether it is a
+// directory; nil keeps every entry. The contents of the entries left out
+// are not written, but still read and verified with their archives. A
+// full copy without a file index (written before kbo knew them) cannot be
+// selected from: it is written whole, and the reader picks its entries.
+func (c *Chain) WriteTarSelected(ctx context.Context, w io.Writer, keep func(path string, dir bool) bool) error {
+	if len(c.Layers) == 1 && (keep == nil || c.Descriptors[0].Volume.Files == nil) {
 		l := c.Layers[0]
 		rc, err := artifact.OpenStream(ctx, l.Store, l.Prefix, streamOf(c.Descriptors[0]))
 		if err != nil {
@@ -112,7 +122,7 @@ func (c *Chain) WriteTar(ctx context.Context, w io.Writer) error {
 		_, err = io.Copy(w, rc)
 		return err
 	}
-	m := &merger{ctx: ctx, chain: c, readers: make([]*layerReader, len(c.Layers))}
+	m := &merger{ctx: ctx, chain: c, keep: keep, readers: make([]*layerReader, len(c.Layers))}
 	defer m.close()
 	return m.run(w)
 }
@@ -124,8 +134,10 @@ func streamOf(desc layout.Artifact) layout.Stream {
 
 // merger writes the tree of a chain.
 type merger struct {
-	ctx     context.Context
-	chain   *Chain
+	ctx   context.Context
+	chain *Chain
+	// keep selects the entries written; nil keeps all of them.
+	keep    func(path string, dir bool) bool
 	readers []*layerReader
 }
 
@@ -182,6 +194,9 @@ func (m *merger) run(w io.Writer) error {
 		}
 		if err != nil {
 			return fmt.Errorf("read the file index of backup %s: %w", l.Backup, err)
+		}
+		if m.keep != nil && !m.keep(e.Path, e.Type == layout.FileTypeDir) {
+			continue // its archive skips it below, and is verified to its end
 		}
 		r, err := m.reader(e.Layer)
 		if err != nil {

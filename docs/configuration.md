@@ -321,18 +321,93 @@ snapshot is never restored by the operator
 | `spec.manifests.clusterResources` | `Auto` | `Auto`: Namespaces, the CRDs of restored custom resources and statically provisioned PersistentVolumes bound to restored claims; `All`: every cluster-scoped object that passes the resource filter; `None`: only Namespaces |
 | `spec.manifests.existingResourcePolicy` | `Skip` | `Skip` leaves an existing object alone; `Update` applies the backed-up object over it with server-side apply (field manager `kbo`, forced) |
 | `spec.manifests.resources` | the chart's `agents.resources` | Resources of the object restore pods |
+| `spec.manifests.includedObjects` | all | Only these objects, at most 1024: `{group, kind, namespace, name}` (below) |
 | `spec.volumes.enabled` | `true` | Restore volume data into the claims (created from the manifests first, or existing) |
-| `spec.volumes.overwrite` | `false` | Restore into a volume that already holds files: files of the backup replace files with the same path, others stay. Without it such a volume is skipped |
+| `spec.volumes.overwrite` | `false` | Restore into a volume that already holds files: files of the backup replace files with the same path, others stay. Without it such a volume is skipped; a restore of `paths` leaves every entry that exists as it is |
+| `spec.volumes.items` | every volume | Only these claims, at most 16, each whole or some paths, into its own claim or another (below) |
 | `spec.volumes.parallelism` | `2` | Volumes restored at the same time, 1 to 32 |
 | `spec.volumes.runAs` | `Auto` | As for a Backup |
 | `spec.volumes.resources` | the chart's `agents.resources` | Resources of the volume agents |
 
+#### Selective restores
+
+`spec.manifests.includedObjects` names single objects of the backup:
+
+| Field | Meaning |
+|---|---|
+| `group` | The API group (`apps`, `rbac.authorization.k8s.io`); `core` for the core group; empty matches the kind in any group |
+| `kind` | The kind (`Deployment`, `ConfigMap`); the case does not matter |
+| `namespace` | The namespace in the backup, before `namespaceMapping`; empty for a cluster-scoped object |
+| `name` | The name |
+
+Only the named objects are restored, with what they cannot exist
+without: their Namespace (created, or left alone when it exists), the
+CustomResourceDefinition of a custom resource and the statically
+provisioned PersistentVolume of a claim. The filters still narrow the
+selection: an object is restored when it is named **and** passes the
+namespace filter, the resource filter and the label selector; a named
+object they leave out is counted as `skipped` with the reason in the
+report. A named object the backup does not hold is counted as `failed`
+(`the backup holds no such object`), so the Restore ends
+`PartiallyFailed`. A named cluster-scoped object is restored with
+`clusterResources: Auto` too (not with `None`). Naming an object of
+`kube-system`, `kube-public`, `kube-node-lease` or the operator namespace
+restores it like naming that namespace in `includedNamespaces`.
+`namespaceMapping` and `existingResourcePolicy` apply as to any object.
+With volume restores on and no `volumes.items`, the volume data of the
+named PersistentVolumeClaims is restored too, and of no other claim.
+
+`spec.volumes.items` restores some claims, or some files of a claim. It
+does not narrow the objects: set `manifests.enabled: false`, or name
+objects, to restore volume data only.
+
+| Field | Meaning |
+|---|---|
+| `namespace`, `claim` | The claim in the backup; the namespace filter and `namespaceMapping` apply |
+| `paths` | Up to 32 paths relative to the root of the volume (`data/db`, `/etc/app.conf`; a leading or trailing `/` is ignored): a file, a link, or a directory with everything below it. No `*` patterns, no empty, `.` or `..` elements. Empty: the whole volume |
+| `targetClaim` | Restore into this existing claim of the (mapped) namespace instead of the claim of the same name, to compare before overwriting |
+| `targetPath` | Restore below this directory of the target claim (created when missing) instead of its root |
+
+The volume is restored from its copy in the backup; for an incremental
+copy the newest version of each path in the chain, and a path deleted in
+a later copy is not in the tree. Directories on the way to a path that
+the target lacks are made as the backup has them; those it has keep
+their owner, mode and time. With `overwrite` a restored entry replaces
+the one that exists; without it the entry that exists stays and is
+counted in the item's `skippedFiles`. A hard link brings the file's
+first name with it. A path the backup does not hold fails the volume
+before anything is written (`the backup holds nothing at "<path>"`). A
+restore of the whole volume (no `paths`) needs its target, the claim or
+`targetPath`, empty unless `overwrite`. Every target claim must exist
+and must not be in use by a pod. Two items may not restore into the
+same claim. Nothing is written outside the target: paths are never
+cleaned into others, and no entry is reached through a symbolic link.
+Checksums are verified as for a whole volume: every chunk and archive
+of the chain, and each file against the file index.
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Restore
+metadata: {name: repair-db-files}
+spec:
+  backupRef: {name: nightly-20261210020000}
+  manifests:
+    includedObjects:
+      - {kind: ConfigMap, namespace: shop, name: settings}
+  volumes:
+    overwrite: true
+    items:
+      - {namespace: shop, claim: data, paths: [db/table-1, conf/app.conf]}
+      - {namespace: shop, claim: data, targetClaim: compare, targetPath: restored, paths: [db]}
+```
+
 Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 `Failed`), `message`, `startTime`, `completionTime`, `warnings`,
 `manifests` (`stage`: `pre-volumes`, `volumes`, `post-volumes` or `all`;
-`created`, `updated`, `skipped`, `failed`), `volumes` (per claim, with
-`sourceNamespace` when mapped) and the conditions `Complete` and
-`Failed`.
+`created`, `updated`, `skipped`, `failed`), `volumes` (per target claim,
+with `sourceNamespace` when mapped, `sourceClaim` for a `targetClaim`,
+`files`, `bytes`, `skippedFiles`, `warnings`) and the conditions
+`Complete` and `Failed`.
 
 See also: [Migrate applications to another cluster](guides/migrate-cluster.md)
 and [Disaster recovery](guides/disaster-recovery.md).

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,10 +13,12 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
+	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/model"
 	"k8s.io/apimachinery/pkg/api/resource"
 	utiljson "k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
+	"k8s.io/apiserver/pkg/cel/environment"
 	"sigs.k8s.io/yaml"
 
 	"github.com/Shavell/kbo/api/v1alpha1"
@@ -216,4 +219,151 @@ func TestBackupStorageHasExactlyOneDestination(t *testing.T) {
 			t.Errorf("%v: got %v, want the exactly-one error", fields, errs)
 		}
 	}
+}
+
+func TestRestoreRules(t *testing.T) {
+	v := celValidator(t, "kbo.kubebench.io_restores.yaml")
+	cases := []struct {
+		name, spec, want string
+	}{
+		{"whole volumes", `volumes: {items: [{namespace: shop, claim: data}]}`, ""},
+		{"paths", `volumes: {items: [{namespace: shop, claim: data, paths: [a.txt, /dir/b, dir/c/, "..x", "x..", ".hidden", "a b", "*"]}]}`, ""},
+		{"target claim and path", `volumes: {items: [{namespace: shop, claim: data, targetClaim: compare, targetPath: restored/today}]}`, ""},
+		{"one claim into two targets", `volumes: {items: [{namespace: shop, claim: data, paths: [a]}, {namespace: shop, claim: data, targetClaim: copy}]}`, ""},
+		{"two claims into one target", `volumes: {items: [{namespace: shop, claim: data}, {namespace: shop, claim: logs, targetClaim: data}]}`, "two items restore into the same claim"},
+		{"the same claim twice", `volumes: {items: [{namespace: shop, claim: data, paths: [a]}, {namespace: shop, claim: data, paths: [b]}]}`, "two items restore into the same claim"},
+		{"the same claim in two namespaces", `volumes: {items: [{namespace: shop, claim: data}, {namespace: db, claim: data}]}`, ""},
+		{"items without volumes", `volumes: {enabled: false, items: [{namespace: shop, claim: data}]}`, "items need volume restores enabled"},
+		{"volumes off without items", `volumes: {enabled: false}`, ""},
+		{"parent directory", `volumes: {items: [{namespace: shop, claim: data, paths: [../etc/passwd]}]}`, "no empty"},
+		{"parent directory inside", `volumes: {items: [{namespace: shop, claim: data, paths: [a/../../b]}]}`, "no empty"},
+		{"parent directory at the end", `volumes: {items: [{namespace: shop, claim: data, paths: [a/..]}]}`, "no empty"},
+		{"dot", `volumes: {items: [{namespace: shop, claim: data, paths: [./a]}]}`, "no empty"},
+		{"empty element", `volumes: {items: [{namespace: shop, claim: data, paths: [a//b]}]}`, "no empty"},
+		{"the root", `volumes: {items: [{namespace: shop, claim: data, paths: [/]}]}`, "no empty"},
+		{"target path outside", `volumes: {items: [{namespace: shop, claim: data, targetPath: ../x}]}`, "no empty"},
+		{"objects", `manifests: {includedObjects: [{kind: Deployment, namespace: shop, name: web}, {group: core, kind: Namespace, name: shop}, {group: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:x"}]}`, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			obj := "apiVersion: kbo.kubebench.io/v1alpha1\nkind: Restore\nmetadata: {name: r}\nspec:\n  backupRef: {name: b}\n  " + c.spec
+			errs := validate(t, v, obj)
+			switch {
+			case c.want == "" && len(errs) > 0:
+				t.Fatalf("refused: %v", errs)
+			case c.want != "" && (len(errs) == 0 || !strings.Contains(strings.Join(errs, "\n"), c.want)):
+				t.Fatalf("got %v, want an error with %q", errs, c.want)
+			}
+		})
+	}
+}
+
+// Bounds of the estimated cost of CEL rules the API server enforces when a
+// CustomResourceDefinition is created (apiextensions validation): per rule,
+// times the number of times it can run, and for all rules of a CRD.
+const (
+	ruleCostLimit = 10_000_000
+	crdCostLimit  = 100_000_000
+)
+
+// TestRuleCosts checks every generated CRD against the API server's bounds
+// of the estimated cost of its CEL rules: a CRD over them is refused when
+// it is installed.
+func TestRuleCosts(t *testing.T) {
+	files, err := filepath.Glob("../../config/crd/*.yaml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no CRDs: %v", err)
+	}
+	for _, file := range files {
+		t.Run(filepath.Base(file), func(t *testing.T) {
+			s := structuralOf(t, file)
+			var total uint64
+			walkRules(t, s, 1, true, "", func(path string, cost uint64) {
+				if cost > ruleCostLimit {
+					t.Errorf("the rule at %s costs %d, more than %d", path, cost, ruleCostLimit)
+				}
+				total += cost
+			})
+			if total > crdCostLimit {
+				t.Errorf("the rules cost %d together, more than %d", total, crdCostLimit)
+			}
+		})
+	}
+}
+
+func structuralOf(t *testing.T, file string) *schema.Structural {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd apiextensionsv1.CustomResourceDefinition
+	if err := yaml.Unmarshal(data, &crd); err != nil {
+		t.Fatal(err)
+	}
+	var props apiextensions.JSONSchemaProps
+	if err := apiextensionsv1.Convert_v1_JSONSchemaProps_To_apiextensions_JSONSchemaProps(crd.Spec.Versions[0].Schema.OpenAPIV3Schema, &props, nil); err != nil {
+		t.Fatal(err)
+	}
+	s, err := schema.NewStructural(&props)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// walkRules reports the estimated cost of each rule below s, times the
+// number of times it can run: the product of the maxItems and
+// maxProperties of the lists and maps around it.
+func walkRules(t *testing.T, s *schema.Structural, cardinality uint64, root bool, path string, report func(string, uint64)) {
+	t.Helper()
+	if len(s.XValidations) > 0 {
+		env := environment.MustBaseEnvSet(environment.DefaultCompatibilityVersion())
+		results, err := cel.Compile(s, model.SchemaDeclType(s, root), celconfig.PerCallLimit, env, cel.NewExpressionsEnvLoader())
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		for _, r := range results {
+			if r.Error != nil {
+				t.Fatalf("%s: %v", path, r.Error)
+			}
+			report(path, r.MaxCost*cardinality)
+		}
+	}
+	for name, p := range s.Properties {
+		walkRules(t, &p, cardinality, false, path+"."+name, report)
+	}
+	limit := func(n *int64) uint64 {
+		if s.ValueValidation == nil || n == nil {
+			t.Fatalf("%s: a list or map without a bound has rules below it", path)
+		}
+		return cardinality * uint64(*n)
+	}
+	if s.Items != nil && hasRules(s.Items) {
+		var n *int64
+		if s.ValueValidation != nil {
+			n = s.ValueValidation.MaxItems
+		}
+		walkRules(t, s.Items, limit(n), false, path+"[]", report)
+	}
+	if s.AdditionalProperties != nil && s.AdditionalProperties.Structural != nil && hasRules(s.AdditionalProperties.Structural) {
+		var n *int64
+		if s.ValueValidation != nil {
+			n = s.ValueValidation.MaxProperties
+		}
+		walkRules(t, s.AdditionalProperties.Structural, limit(n), false, path+"{}", report)
+	}
+}
+
+func hasRules(s *schema.Structural) bool {
+	if len(s.XValidations) > 0 {
+		return true
+	}
+	for _, p := range s.Properties {
+		if hasRules(&p) {
+			return true
+		}
+	}
+	return (s.Items != nil && hasRules(s.Items)) ||
+		(s.AdditionalProperties != nil && s.AdditionalProperties.Structural != nil && hasRules(s.AdditionalProperties.Structural))
 }

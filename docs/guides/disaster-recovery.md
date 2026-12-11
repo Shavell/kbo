@@ -157,6 +157,7 @@ a drill.
 | The cluster is gone or cannot be repaired | Nodes or control plane lost for good | [Whole cluster lost](#whole-cluster-lost) |
 | The datastore is lost or damaged, the nodes are fine (k3s, RKE2, kubeadm) | The API server does not start; etcd or SQLite is corrupt; or the whole cluster must go back in time | [Datastore lost](#datastore-lost) |
 | A namespace was deleted | `kubectl get namespace shop` says `NotFound` | [Namespace deleted](#namespace-deleted) |
+| Some objects were deleted or changed, their namespace is fine | `kubectl -n shop get configmap settings` says `NotFound` | [Objects deleted](#objects-deleted) |
 | A volume's files are damaged or deleted, its objects are fine | The application reports bad or missing data | [Volume data damaged](#volume-data-damaged) |
 
 Choose the smallest recovery that fixes the loss. A Restore changes
@@ -398,15 +399,50 @@ CustomResourceDefinitions of restored custom resources. A dynamically
 provisioned volume is never restored: the claim gets a new one, which
 the restore fills.
 
+## Objects deleted
+
+Name the objects in `manifests.includedObjects`; nothing else is
+restored, and with `volumes.enabled: false` no volume either. To list
+the stored objects, use the MCP tool `list_backup_contents`
+(`manifests: true`) or the `kbo storage download` command of
+[Namespace deleted](#namespace-deleted).
+
+```yaml
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Restore
+metadata:
+  name: shop-settings-20261210
+spec:
+  backupRef:
+    name: hourly-20261210080000
+  manifests:
+    includedObjects:
+      - {kind: ConfigMap, namespace: shop, name: settings}
+      - {group: apps, kind: Deployment, namespace: shop, name: web}
+  volumes:
+    enabled: false
+```
+
+```bash
+kubectl wait restore/shop-settings-20261210 --for=condition=Complete --timeout=10m
+kubectl get restore shop-settings-20261210 -o jsonpath='{.status.manifests}{"\n"}'
+```
+
+An object that still exists is skipped; `existingResourcePolicy:
+Update` sets it back to the backed-up version. A named object the
+backup does not hold counts as failed (`the backup holds no such
+object`) and the Restore ends `PartiallyFailed`. `namespaceMapping`
+restores the objects into another namespace, for example to compare
+them first.
+
 ## Volume data damaged
 
-A Restore fills a claim only when no pod uses it, and, without
-`volumes.overwrite`, only when it is empty. It has no claim filter:
-it tries every claim of the selected namespaces that the backup
-copied. Another claim that is in use fails with `the claim is in use by
-pod …: stop the workload before restoring into its volume` and is not
-touched; the Restore then ends `PartiallyFailed`, for example with
-`volumes: 1 of 2 failed`.
+A Restore writes into a claim only when no pod uses it; one that is in
+use fails with `the claim is in use by pod …: stop the workload before
+restoring into its volume` and is not touched. `spec.volumes.items`
+names the claims to restore, each whole or only some of its paths, so
+nothing else of the namespace is touched
+([configuration.md](../configuration.md#selective-restores)).
 
 1. Find the newest backup from before the damage whose copy of the
    claim is `Completed`:
@@ -416,25 +452,81 @@ touched; the Restore then ends `PartiallyFailed`, for example with
      -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{" "}{range .status.volumes.items[?(@.namespace=="shop")]}{.name}={.phase} {end}{"\n"}{end}'
    ```
 
-   To look at the files first, download the copy, merged with its
-   chain (`$flags` as in [Datastore lost](#datastore-lost)). For a few
-   damaged files that is enough: extract them and copy them into the
-   running pod; paths in the archive are relative to the volume's root.
+   To see which files the copy holds, list them with the MCP tool
+   `list_backup_contents` (`volume: shop/data`, `pathPrefix`), or
+   download the copy, merged with its chain (`$flags` as in
+   [Datastore lost](#datastore-lost)) and list the archive; paths are
+   relative to the volume's root:
 
    ```bash
    kbo storage download hourly-20261210080000 volume/shop/data -o data.tar $flags
-   tar -xf data.tar orders/2026-12.db
-   kubectl -n shop cp orders/2026-12.db app-6f9c8d7b5-x2l4q:/data/orders/2026-12.db
+   tar -tvf data.tar orders/
    ```
 
-2. Stop the workload and wait for its pods to end:
+2. **A few files: compare first.** Restore them into another claim of
+   the namespace (it must exist and no pod may use it), below a
+   directory, and look at them before you touch the live volume:
+
+   ```yaml
+   apiVersion: kbo.kubebench.io/v1alpha1
+   kind: Restore
+   metadata:
+     name: shop-orders-compare
+   spec:
+     backupRef:
+       name: hourly-20261210080000
+     manifests:
+       enabled: false
+     volumes:
+       items:
+         - namespace: shop
+           claim: data
+           paths: [orders/2026-12.db, conf/app.conf]
+           targetClaim: scratch
+           targetPath: from-backup
+   ```
+
+   ```bash
+   kubectl wait restore/shop-orders-compare --for=condition=Complete --timeout=30m
+   kubectl get restore shop-orders-compare -o jsonpath='{.status.volumes.items[0]}'
+   ```
+
+   A path the backup does not hold (also one deleted before an
+   incremental copy of the chain) fails the item before anything is
+   written: `the backup holds nothing at "<path>"`.
+
+3. Stop the workload and wait for its pods to end:
 
    ```bash
    kubectl -n shop scale deployment app --replicas=0
    kubectl -n shop wait --for=delete pod -l app=app --timeout=5m
    ```
 
-3. Restore the volume, in one of two ways.
+4. **A few files: in place.** Restore just those paths into the claim.
+   With `overwrite` they replace the damaged ones; every other file of
+   the volume stays as it is, with its inode and time. Without
+   `overwrite` only missing files come back and existing ones are
+   counted in `skippedFiles`.
+
+   ```yaml
+   apiVersion: kbo.kubebench.io/v1alpha1
+   kind: Restore
+   metadata:
+     name: shop-orders-20261210
+   spec:
+     backupRef:
+       name: hourly-20261210080000
+     manifests:
+       enabled: false
+     volumes:
+       overwrite: true
+       items:
+         - namespace: shop
+           claim: data
+           paths: [orders/2026-12.db, conf/app.conf]
+   ```
+
+   **The whole volume**, in one of two ways.
 
    **Exactly as in the backup.** Delete the claim and let the restore
    create it again and fill it. With the reclaim policy `Delete` the
@@ -459,7 +551,9 @@ touched; the Restore then ends `PartiallyFailed`, for example with
    ```
 
    Other claims of the namespace exist and are left alone: skipped
-   when they hold files, failed when a pod uses them.
+   when they hold files, failed when a pod uses them. Name the claim
+   in `volumes.items` (`- {namespace: shop, claim: data}`) to try no
+   other.
 
    **Over the current files.** Keep the claim and write the backup's
    files over it. Files with the same path are replaced; files created
@@ -473,19 +567,15 @@ touched; the Restore then ends `PartiallyFailed`, for example with
    spec:
      backupRef:
        name: hourly-20261210080000
-     includedNamespaces: [shop]
      manifests:
        enabled: false
      volumes:
        overwrite: true
+       items:
+         - {namespace: shop, claim: data}
    ```
 
-   With `overwrite`, **every** claim of the namespace that no pod uses
-   is overwritten from the backup. Keep the workloads of the other
-   claims running, or restore into another namespace with
-   `namespaceMapping` and copy what you need.
-
-4. Start the workload again:
+5. Start the workload again:
 
    ```bash
    kubectl -n shop scale deployment app --replicas=1

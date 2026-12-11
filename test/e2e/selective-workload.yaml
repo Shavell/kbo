@@ -1,0 +1,108 @@
+# The storage and the workload of test/e2e/selective-restore.sh. The keys
+# are throwaway test values for the S3 server in a container on the
+# cluster's network, reached as "s3".
+apiVersion: v1
+kind: Secret
+metadata: {name: s3-credentials, namespace: kbo-system}
+stringData: {accessKeyId: kboselaccesskey00001, secretAccessKey: kboselsecretkey0000000000000000000000001}
+---
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata: {name: s3}
+spec:
+  prefix: sel
+  s3: {endpoint: "http://s3:7070", bucket: kbo, credentialsSecretRef: {name: s3-credentials}}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: sel}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings, namespace: sel}
+data: {colour: blue, size: large}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: other, namespace: sel}
+data: {left: alone}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: credentials, namespace: sel}
+stringData: {token: sel-token}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: data, namespace: sel}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+# The claim files are restored into to compare them. It is not backed up.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: compare
+  namespace: sel
+  annotations: {kbo.kubebench.io/exclude: "true"}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: app, namespace: sel}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: app}}
+  template:
+    metadata: {labels: {app: app}}
+    spec:
+      containers:
+        - name: app
+          image: busybox:1.37
+          command:
+            - sh
+            - -c
+            - |
+              if [ ! -e /data/.initialized ]; then
+                mkdir -p /data/dir/deep /data/logs
+                echo "alpha v1" > /data/a.txt
+                echo bravo > /data/b.txt
+                echo charlie > /data/dir/c.txt
+                echo delta > /data/dir/deep/d.txt && chmod 640 /data/dir/deep/d.txt
+                echo echo > /data/e.txt
+                dd if=/dev/urandom of=/data/big.bin bs=1M count=8 2>/dev/null
+                for i in 1 2 3; do echo "line $i" > /data/logs/day-$i.log; done
+                ln -s a.txt /data/link
+                touch /data/.initialized
+              fi
+              exec sleep infinity
+          envFrom: [{configMapRef: {name: settings}}]
+          volumeMounts: [{name: data, mountPath: /data}]
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: data}
+---
+# Looks into the claim "compare"; scaled up only while nothing restores
+# into it.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: inspect, namespace: sel}
+spec:
+  replicas: 0
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: inspect}}
+  template:
+    metadata: {labels: {app: inspect}}
+    spec:
+      containers:
+        - name: inspect
+          image: busybox:1.37
+          command: [sleep, infinity]
+          volumeMounts: [{name: compare, mountPath: /compare}]
+      volumes:
+        - name: compare
+          persistentVolumeClaim: {claimName: compare}

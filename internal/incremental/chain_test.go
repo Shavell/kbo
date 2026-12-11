@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/Shavell/kbo/internal/agent/volume"
@@ -150,6 +151,136 @@ func TestWriteTarRefusesAnIndexThatDisagreesWithTheArchives(t *testing.T) {
 				t.Errorf("WriteTar = %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+// entriesOf returns the paths and contents of an archive, by path as a
+// file index writes it.
+func entriesOf(t *testing.T, data []byte) ([]string, map[string]string) {
+	t.Helper()
+	var names []string
+	contents := map[string]string{}
+	tr := tar.NewReader(bytes.NewReader(data))
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return names, contents
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := filepath.Clean(hdr.Name)
+		names = append(names, name)
+		body, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		contents[name] = string(body)
+	}
+}
+
+func TestWriteTarSelectedWritesTheChosenEntriesOfTheNewestTree(t *testing.T) {
+	s, err := fsstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(src, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, name), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backup := func(name, parent string) {
+		t.Helper()
+		opts := volume.BackupOptions{Source: src, Details: layout.VolumeDetails{Namespace: "app", Claim: "data"}}
+		if parent != "" {
+			opts.Parent = &volume.Parent{Backup: parent, Store: s, Prefix: prefixOf(parent)}
+		}
+		if _, err := volume.Backup(context.Background(), s, prefixOf(name), opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("a", "one")
+	write("d/b", "two")
+	write("d/e/f", "three")
+	write("z", "last")
+	backup("b0", "")
+	write("a", "one, changed")
+	write("d/c", "added")
+	if err := os.Remove(filepath.Join(src, "d/b")); err != nil {
+		t.Fatal(err)
+	}
+	backup("b1", "b0")
+
+	underD := func(p string, dir bool) bool { return layout.Within(p, "d") || (dir && layout.Above(p, "d")) }
+	for _, tc := range []struct {
+		name     string
+		layers   []incremental.Layer
+		keep     func(string, bool) bool
+		want     []string
+		contents map[string]string
+	}{
+		{"a full copy", chainOf(s)[:1], underD, []string{".", "d", "d/b", "d/e", "d/e/f"}, map[string]string{"d/b": "two", "d/e/f": "three"}},
+		{"a chain: newest versions, no deleted entries", chainOf(s), underD, []string{".", "d", "d/c", "d/e", "d/e/f"}, map[string]string{"d/c": "added", "d/e/f": "three"}},
+		{"a changed file of the chain", chainOf(s), func(p string, dir bool) bool { return p == "a" || p == "." }, []string{".", "a"}, map[string]string{"a": "one, changed"}},
+		{"everything", chainOf(s), nil, []string{".", "a", "d", "d/c", "d/e", "d/e/f", "z"}, map[string]string{"a": "one, changed", "z": "last"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := incremental.ReadChain(context.Background(), tc.layers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if err := c.WriteTarSelected(context.Background(), &out, tc.keep); err != nil {
+				t.Fatal(err)
+			}
+			names, contents := entriesOf(t, out.Bytes())
+			if !slices.Equal(names, tc.want) {
+				t.Errorf("entries %q, want %q", names, tc.want)
+			}
+			for name, want := range tc.contents {
+				if contents[name] != want {
+					t.Errorf("%s holds %q, want %q", name, contents[name], want)
+				}
+			}
+		})
+	}
+}
+
+func TestWriteTarSelectedVerifiesWhatItLeavesOut(t *testing.T) {
+	s := fullCopy(t)
+	ctx := context.Background()
+	desc, err := artifact.ReadDescriptor(ctx, s, prefixOf("b0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A damaged chunk of the archive fails the selection too, even though
+	// the entry it damages is not selected.
+	key := store.Join(prefixOf("b0"), desc.Chunks[0].Name)
+	rc, _, err := s.Get(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)/2] ^= 0xff
+	if _, err := s.Put(ctx, key, bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := incremental.ReadChain(ctx, chainOf(s)[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := func(p string, dir bool) bool { return p == "." }
+	if err := c.WriteTarSelected(ctx, io.Discard, keep); err == nil {
+		t.Fatal("WriteTarSelected of a damaged copy succeeded")
 	}
 }
 

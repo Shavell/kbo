@@ -80,7 +80,12 @@ func (r *runner) restore(ctx context.Context, it *item, data []byte) error {
 		r.fail(it.entry, err.Error())
 		return nil
 	}
-	if !r.wanted(it, obj) {
+	if ok, reason := r.wanted(it, obj); !ok {
+		// A named object that is not restored is reported; any other
+		// object the filters leave out is simply not part of the run.
+		if r.sel.objects != nil && r.sel.names(it.entry) {
+			r.record(it.entry, actionSkipped, reason)
+		}
 		return nil
 	}
 	obj, err = r.prepare(it.entry, obj)

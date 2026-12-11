@@ -43,7 +43,7 @@ The candidates come from the "out of scope" list of the v0.1 contract
 | Item | Value | Size |
 |---|---|---|
 | Block volumes | Back up claims with `volumeMode: Block`, which are reported as failed today | M |
-| Restore of a single object or file | Pick one object from the manifests or one path from a volume archive instead of a namespace | M |
+| Browse a backup in the KubeBench plugin | Pick objects and files of a backup from lists in the plugin instead of typing them, through a read-only listing that hands no token to the browser | M |
 
 ### Destinations
 

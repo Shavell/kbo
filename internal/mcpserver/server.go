@@ -92,6 +92,8 @@ func New(opts Options) *mcp.Server {
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(false)},
 		Description: "Creates a Restore of a completed Backup into this cluster: namespaces, claims, volume data, then " +
 			"everything else. Existing objects are skipped unless existingResourcePolicy is Update. " +
+			"objects restores only the named objects; volumeItems only some claims, or some paths of a claim, " +
+			"into the claim or another one (targetClaim, targetPath); files that exist are replaced only with overwrite. " +
 			"Only call it when the user asked for a restore."}, t.createRestore)
 	mcp.AddTool(s, &mcp.Tool{Name: "set_schedule_suspended", Title: "Suspend or resume a schedule",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true, OpenWorldHint: new(false)},

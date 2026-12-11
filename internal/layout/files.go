@@ -179,6 +179,41 @@ func ValidPath(p string) bool {
 	return true
 }
 
+// ErrInvalidSelectedPath reports a path of a selective restore that does
+// not name an entry below the root of a volume.
+var ErrInvalidSelectedPath = errors.New("not a path below the root of the volume")
+
+// MaxSelectedPath bounds a path of a selective restore (PATH_MAX of Linux).
+const MaxSelectedPath = 4096
+
+// CleanSelectedPath returns a path of a selective restore (or the target
+// directory of one) as a file index writes it: "data/db" for "data/db",
+// "/data/db" or "data/db/". The root itself, empty elements, "." and ".."
+// are refused, and so is a NUL byte: the path is never cleaned into
+// another one.
+func CleanSelectedPath(p string) (string, error) {
+	if len(p) > MaxSelectedPath {
+		return "", fmt.Errorf("%w: longer than %d bytes", ErrInvalidSelectedPath, MaxSelectedPath)
+	}
+	clean := strings.TrimSuffix(strings.TrimPrefix(p, "/"), "/")
+	if clean == "" || clean == RootPath || !ValidPath(clean) {
+		return "", fmt.Errorf("%w: %q", ErrInvalidSelectedPath, p)
+	}
+	return clean, nil
+}
+
+// Within reports whether the path p of a file index is the path sel or
+// below it. sel is a clean path that is not the root.
+func Within(p, sel string) bool {
+	return p == sel || (len(p) > len(sel) && p[len(sel)] == '/' && p[:len(sel)] == sel)
+}
+
+// Above reports whether the path p of a file index is a directory on the
+// way to the path sel: the root, or a proper prefix of sel.
+func Above(p, sel string) bool {
+	return p == RootPath || (len(sel) > len(p) && sel[len(p)] == '/' && sel[:len(p)] == p)
+}
+
 // ComparePaths orders two paths of a file index the way an archive holds
 // them: a directory before what it holds, the names of one directory in
 // byte order. That is not the byte order of the whole paths: "a/b" comes
