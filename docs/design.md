@@ -846,7 +846,8 @@ cached.
    ready, and when the reason changes to one other than a starting
    gateway (`GatewayNotReady`), also for a storage that was never ready.
 4. **Import**: every `syncPeriod` (default 10m, `0s` off), and at once
-   when the storage is ready after its spec changed, list `backups/`; for
+   when the storage is ready after its spec changed or after another
+   problem, list `backups/`; for
    every directory with an index and without a Backup
    object, create the Backup from the index (its `storageRef` set to this
    storage, label `kbo.kubebench.io/imported: "true"`) and set its status

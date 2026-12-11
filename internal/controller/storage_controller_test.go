@@ -270,6 +270,23 @@ func TestStorageWithEncryptedBackupsAndNoKey(t *testing.T) {
 		t.Fatalf("events = %q, want none between scans", got)
 	}
 
+	// The gateway restarts: the storage is not ready for a while, and the
+	// scan when it is again finds the same.
+	ready := f.r.StatusAt
+	f.r.StatusAt = func(context.Context, string, string) (gateway.Readiness, error) {
+		return gateway.Readiness{}, errors.New("connection refused")
+	}
+	f.now = f.now.Add(time.Minute)
+	f.reconcile()
+	if s := f.storage(); s.Status.Message != "The storage gateway is starting" {
+		t.Fatalf("while the gateway restarts: %q", s.Status.Message)
+	}
+	f.r.StatusAt = ready
+	f.now = f.now.Add(time.Minute)
+	f.reconcile()
+	check("after the gateway restarted")
+	f.events()
+
 	// The encrypted backups are gone: the next scan finds the storage fine.
 	for _, name := range []string{"nightly-1", "nightly-2"} {
 		if _, err := f.store.DeletePrefix(context.Background(), layout.BackupPrefix(name)); err != nil {

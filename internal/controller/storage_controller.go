@@ -161,7 +161,11 @@ func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 // imported or restored.
 func (r *StorageReconciler) sync(ctx context.Context, storage *kbov1.BackupStorage, previous *metav1.Condition, now metav1.Time) *problem {
 	status := &storage.Status
-	if every := storage.Spec.SyncEvery(); every > 0 && (status.LastSyncTime == nil || now.Sub(status.LastSyncTime.Time) >= every) {
+	due := status.LastSyncTime == nil ||
+		// Back from another problem (a gateway that restarted, a storage
+		// that was down): the finding of the last scan was not kept.
+		(previous != nil && previous.Reason != ReasonReady && previous.Reason != ReasonEncryptionKeyMissing)
+	if every := storage.Spec.SyncEvery(); every > 0 && (due || now.Sub(status.LastSyncTime.Time) >= every) {
 		encrypted, err := r.importBackups(ctx, storage)
 		if err == nil {
 			status.LastSyncTime = &now
