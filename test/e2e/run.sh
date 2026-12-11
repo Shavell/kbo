@@ -2,14 +2,18 @@
 # End-to-end test of kbo on throwaway k3d clusters, with an S3-compatible
 # server and an NFS server in containers on the same Docker network.
 #
-#   1. cluster "a" (SQLite datastore): install the chart, back up a workload
+#   1. cluster "a" (SQLite datastore): install the chart; a storage with
+#      wrong credentials shows the probe's error; back up a workload
 #      with a local-path volume to S3 and to NFS, delete its namespace and
 #      restore it; check the volume content and the restored objects;
-#      backup hooks of workload pods (test/e2e/hooks.yaml);
+#      backup hooks of workload pods (test/e2e/hooks.yaml), one HookFailed
+#      Event per failed hook;
 #   2. a schedule with retention prunes its old backups, data included;
 #   3. cluster "b" (embedded etcd): the same storage imports the backups of
-#      "a"; restore into a mapped namespace; back up the etcd datastore and
-#      check the snapshot with "kbo storage verify".
+#      "a"; the encrypted prefix without its key is not ready and says
+#      why; restore into a mapped namespace; an imported backup goes when
+#      "a" deletes it; back up the etcd datastore and check the snapshot
+#      with "kbo storage verify".
 #
 # Usage: test/e2e/run.sh [--keep]     (--keep leaves clusters and servers running)
 # Needs: docker, k3d, kubectl, helm, go, jq. The NFS server loads the host's
@@ -231,21 +235,6 @@ curl -sf -o "$work/stored-index" --aws-sigv4 "aws:amz:us-east-1:s3" --user "$acc
 ! grep -q '"formatVersion"' "$work/stored-index" || fail "the stored index holds plaintext"
 "$work/kbo" storage list "${enc_flags[@]}" | grep -q 'encrypted: pass --age-identity' ||
   fail "kbo storage list without the key does not say that the backup is encrypted"
-# The same prefix without the key: not ready, and the message says why.
-kubectl apply -f - >/dev/null <<'EOF'
-apiVersion: kbo.kubebench.io/v1alpha1
-kind: BackupStorage
-metadata: {name: s3-without-key}
-spec:
-  prefix: encrypted
-  readOnly: true
-  s3: {endpoint: "http://s3:7070", bucket: kbo, credentialsSecretRef: {name: s3-credentials}}
-EOF
-wait_for 180 bash -c "[[ \$(kubectl get backupstorage s3-without-key -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].reason}') == EncryptionKeyMissing ]]" ||
-  fail "a storage without the key of its backups: $(kubectl get backupstorage s3-without-key -o jsonpath='{.status.phase} {.status.message}')"
-kubectl get backupstorage s3-without-key -o jsonpath='{.status.message}' | grep -q '^The storage holds encrypted backups (1 found)' ||
-  fail "the message of a storage without the key: $(kubectl get backupstorage s3-without-key -o jsonpath='{.status.message}')"
-kubectl delete backupstorage s3-without-key --wait --timeout=120s >/dev/null
 
 log "backup hooks"
 kubectl apply -f "$root/test/e2e/hooks.yaml" >/dev/null
@@ -347,6 +336,24 @@ kubectl get --raw /api/v1/namespaces/kbo-system/services/kbo-metrics:metrics/pro
 log "cluster b: embedded etcd, import and restore"
 cluster b --k3s-arg "--cluster-init@server:0"
 wait_for 180 kubectl get backup full || fail "the backups of cluster a were not imported"
+
+# The encrypted prefix of cluster a, without the key: not ready, and the
+# message says why.
+kubectl apply -f - >/dev/null <<'EOF'
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata: {name: s3-without-key}
+spec:
+  prefix: encrypted
+  readOnly: true
+  s3: {endpoint: "http://s3:7070", bucket: kbo, credentialsSecretRef: {name: s3-credentials}}
+EOF
+wait_for 180 bash -c "[[ \$(kubectl get backupstorage s3-without-key -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].reason}') == EncryptionKeyMissing ]]" ||
+  fail "a storage without the key of its backups: $(kubectl get backupstorage s3-without-key -o jsonpath='{.status.phase} {.status.message}')"
+kubectl get backupstorage s3-without-key -o jsonpath='{.status.message}' | grep -q '^The storage holds encrypted backups (1 found)' ||
+  fail "the message of a storage without the key: $(kubectl get backupstorage s3-without-key -o jsonpath='{.status.message}')"
+kubectl delete backupstorage s3-without-key --wait --timeout=120s >/dev/null
+
 kubectl apply -f - >/dev/null <<'EOF'
 apiVersion: kbo.kubebench.io/v1alpha1
 kind: Restore
