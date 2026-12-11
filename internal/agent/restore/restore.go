@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -213,6 +214,13 @@ func (r *runner) run(ctx context.Context) (agent.Result, error) {
 	if err := r.writeReport(ctx); err != nil {
 		r.warn("the report could not be written", "error", err)
 		result.Warnings = int32(r.warnings)
+		// The warning's reason goes to the Restore's status with the
+		// result; the log of the agent's pod is gone with its Job.
+		note := "the report could not be written: " + err.Error()
+		if errors.Is(err, store.ErrReadOnly) {
+			note = "the report could not be written: the storage is read-only"
+		}
+		result.Message = strings.TrimPrefix(result.Message+"; "+note, "; ")
 	}
 	if runErr != nil {
 		result.OK = false

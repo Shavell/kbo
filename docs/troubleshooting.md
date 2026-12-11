@@ -809,6 +809,23 @@ rights when `rbac.restore` is `false`. Existing objects are skipped
 failures first: `restores/<restore>/report-<stage>.json` in the storage.
 Fix the cause and restore again with `existingResourcePolicy: Skip`.
 
+### A completed restore has warnings
+
+**Symptom.** The Restore is `Completed` with `warnings` above 0 and the
+message
+`manifests: the report could not be written: the storage is read-only`
+(in `status.manifests.message` too), or another reason after
+`the report could not be written: `.
+
+**Cause.** Each stage writes its report to
+`restores/<restore>/report-<stage>.json` in the storage. A `readOnly`
+storage, as in a disaster recovery, takes no report: each stage counts
+a warning. The objects and volumes are restored all the same.
+
+**Fix.** None needed on a read-only storage; the outcome of each object
+is then only in the counts of `status.manifests`. Restore from a storage
+that is not read-only to keep the reports.
+
 ### componentstatuses fail to restore
 
 **Symptom.** A Restore with `clusterResources: All` is `PartiallyFailed`

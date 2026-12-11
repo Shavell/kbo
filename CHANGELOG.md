@@ -55,6 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Invalid hook annotations, which fail the pod's hooks when the run is
   planned, emit a `HookFailed` Event for each hook too, as the design
   says of every failed hook.
+- A Restore from a read-only storage said nowhere but in the agent's
+  log why it counted a warning per stage. The status says it now:
+  `status.manifests.message`, and the Restore's message when nothing
+  failed, is
+  `manifests: the report could not be written: the storage is read-only`.
 
 ## [0.6.1] - 2026-12-10
 

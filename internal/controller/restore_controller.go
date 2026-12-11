@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
+	"github.com/Shavell/kbo/internal/agent"
 	"github.com/Shavell/kbo/internal/artifact"
 	"github.com/Shavell/kbo/internal/filter"
 	"github.com/Shavell/kbo/internal/gateway"
@@ -313,24 +314,33 @@ func (r *RestoreReconciler) stepManifests(ctx context.Context, restore *kbov1.Re
 		part.Phase, part.Message = kbov1.ComponentFailed, clip(outcome.Failure)
 		return nil
 	}
-	res := outcome.Result
+	addStageResult(restore, outcome.Result)
+	return nil
+}
+
+// addStageResult adds the result of a stage of the object restore that
+// ran to its end. The part's message is that of the newest stage that has
+// one: the objects that failed, and warnings such as a report that could
+// not be written (on a read-only storage); a failure of an earlier stage
+// is kept over warnings.
+func addStageResult(restore *kbov1.Restore, res agent.Result) {
+	part := restore.Status.Manifests
 	part.Created += res.Created
 	part.Updated += res.Updated
 	part.Skipped += res.SkippedObjects
 	part.Failed += res.Failed
 	restore.Status.Warnings += res.Warnings
-	if res.Failed > 0 {
+	if res.Failed > 0 || part.Failed == 0 {
 		part.Message = clip(res.Message)
 	}
 	if part.Stage == StagePreVolumes {
 		part.Stage = StageVolumes
-		return nil
+		return
 	}
 	part.Phase = kbov1.ComponentCompleted
 	if part.Failed > 0 {
 		part.Phase = kbov1.ComponentPartiallyFailed
 	}
-	return nil
 }
 
 // startManifests creates the Job of one stage of the object restore.
@@ -596,11 +606,14 @@ func (r *RestoreReconciler) finish(restore *kbov1.Restore) {
 	status := &restore.Status
 	now := metav1.NewTime(r.Config.now())
 	var parts []kbov1.ComponentPhase
-	var messages []string
+	var messages, warnings []string
 	if m := status.Manifests; m != nil {
 		parts = append(parts, m.Phase)
-		if m.Failed > 0 || m.Phase == kbov1.ComponentFailed {
+		switch {
+		case m.Failed > 0 || m.Phase == kbov1.ComponentFailed:
 			messages = append(messages, "manifests: "+firstNonEmpty(m.Message, fmt.Sprintf("%d objects failed", m.Failed)))
+		case m.Message != "":
+			warnings = append(warnings, "manifests: "+m.Message)
 		}
 	}
 	if v := status.Volumes; v != nil {
@@ -614,8 +627,12 @@ func (r *RestoreReconciler) finish(restore *kbov1.Restore) {
 	}
 	completed, partiallyFailed, failed := summarize(parts...)
 	status.Message = ""
-	if len(messages) > 0 {
+	switch {
+	case len(messages) > 0:
 		status.Message = clip(joinMessages(messages))
+	case len(warnings) > 0:
+		// Nothing failed: the message says what the warnings were.
+		status.Message = clip(joinMessages(warnings))
 	}
 	switch {
 	case completed:

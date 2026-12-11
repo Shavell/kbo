@@ -172,7 +172,8 @@ type ManifestsRestoreStatus struct {
 	// +optional
 	Phase ComponentPhase `json:"phase,omitempty"`
 
-	// Message explains a failed or skipped part.
+	// Message explains a failed or skipped part, or the warnings of one
+	// that failed nothing (a report that could not be written).
 	// +optional
 	Message string `json:"message,omitempty"`
 
@@ -281,7 +282,8 @@ type RestoreStatus struct {
 	// +optional
 	Phase RestorePhase `json:"phase,omitempty"`
 
-	// Message explains a failure or the reason the restore waits.
+	// Message explains a failure or the reason the restore waits; for a
+	// restore that failed nothing, its warnings.
 	// +optional
 	Message string `json:"message,omitempty"`
 

@@ -394,7 +394,9 @@ spec:
                     format: int32
                     type: integer
                   message:
-                    description: Message explains a failed or skipped part.
+                    description: |-
+                      Message explains a failed or skipped part, or the warnings of one
+                      that failed nothing (a report that could not be written).
                     type: string
                   phase:
                     description: Phase of the object restore.
@@ -423,8 +425,9 @@ spec:
                     type: integer
                 type: object
               message:
-                description: Message explains a failure or the reason the restore
-                  waits.
+                description: |-
+                  Message explains a failure or the reason the restore waits; for a
+                  restore that failed nothing, its warnings.
                 type: string
               observedGeneration:
                 description: ObservedGeneration is the generation the status was computed

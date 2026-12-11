@@ -695,8 +695,9 @@ on restored data.
   `backupschedules.kbo.kubebench.io`; a full restore leaves them out.
 - **Reports**: each stage writes `restores/<restore>/report-<stage>.json`
   to the storage with the outcome of every object, failures first. On a
-  `readOnly` storage the report cannot be written and the restore counts
-  a warning.
+  `readOnly` storage the report cannot be written: the restore counts
+  a warning per stage, and its message says
+  `manifests: the report could not be written: the storage is read-only`.
 - Restored objects carry `kbo.kubebench.io/restore=<restore>`.
 
 ### Into another namespace

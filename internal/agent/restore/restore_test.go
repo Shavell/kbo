@@ -369,6 +369,30 @@ func TestAReportThatCannotBeWrittenIsAWarning(t *testing.T) {
 	if !result.OK || result.Created != 1 || result.Warnings != 1 {
 		t.Fatalf("result = %+v, want the stage done with 1 object created and 1 warning", result)
 	}
+	// The warning says why, for the status of the Restore.
+	if want := "the report could not be written: the storage is read-only"; result.Message != want {
+		t.Fatalf("message = %q, want %q", result.Message, want)
+	}
+}
+
+// A stage with failed objects and a report that cannot be written says
+// both.
+func TestAReportThatCannotBeWrittenAfterFailures(t *testing.T) {
+	broken := object("v1", "ConfigMap", "shop", "broken")
+	c := newCluster(t, nil, object("v1", "Namespace", "", "shop"), broken)
+	c.dyn.PrependReactor("create", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("admission webhook denied the request")
+	})
+
+	result, err := Run(context.Background(), c.disco, c.dyn, c.store, srcPrefix, store.ReadOnly(c.store),
+		Options{Restore: restoreName, Backup: backupName, Spec: spec("shop"), Stage: StageAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Failed != 1 || !strings.HasPrefix(result.Message, "1 of 2 objects failed; the first: configmaps shop/broken") ||
+		!strings.HasSuffix(result.Message, "; the report could not be written: the storage is read-only") {
+		t.Fatalf("result = %+v, want the failure and the report in its message", result)
+	}
 }
 
 func TestACancelledRunReturnsAnErrorAndReportsWhatItDid(t *testing.T) {

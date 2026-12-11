@@ -713,7 +713,11 @@ objects needs it); the binding exists only when the chart value
   object with server-side apply (field manager `kbo`, forced).
 - A refused object is counted as failed with the API server's message and
   does not stop the run. The report (`layout.Report`) lists the outcome
-  per object, failures first, at most 20 000 entries.
+  per object, failures first, at most 20 000 entries. A report that
+  cannot be written (a read-only storage) is a warning, and the agent's
+  result says why (`the report could not be written: the storage is
+  read-only`); the manager keeps it in `status.manifests.message`, and
+  in `status.message` of a Restore that failed nothing.
 
 ### 5.6 Applications
 

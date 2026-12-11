@@ -144,7 +144,8 @@ move-1   old-cluster   Completed   20.8 MiB   64s                 3s
 - With `readOnly: true` the new cluster never writes to or deletes from
   the old cluster's prefix: a Backup that names this storage fails with
   `BackupStorage old-cluster is read-only`, and each stage of a Restore
-  counts a warning because its report cannot be written.
+  counts a warning because its report cannot be written (its message
+  says `the report could not be written: the storage is read-only`).
 
 ### 4. Prepare StorageClasses and claims
 

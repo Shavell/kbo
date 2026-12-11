@@ -267,9 +267,8 @@ the Restore-based recoveries there.
    - Each claim is created empty, filled from the backup, and only then
      are the workloads created.
    - The restore cannot write its reports to a read-only storage. It
-     counts a warning for each and says so in
-     `status.manifests.message`:
-     `the report could not be written: the storage is read-only`.
+     counts a warning for each and says so in its message:
+     `manifests: the report could not be written: the storage is read-only`.
 
 7. Check the applications ([Verify](#verify)).
 
