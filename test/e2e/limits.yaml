@@ -1,0 +1,158 @@
+# The objects of test/e2e/limits.sh. The label e2e-step says when the
+# script applies each of them (kubectl apply -l e2e-step=<step>).
+#
+# setup: priority classes, the storage (a claim of the operator namespace)
+# and a workload with a claim of 200 MiB of random data and a small one.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: kbo-agents, labels: {e2e-step: setup}}
+value: 100
+description: The default of kbo's agents in the limits test (agents.priorityClassName).
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: kbo-backup, labels: {e2e-step: setup}}
+value: 10
+description: The class a Backup of the limits test names.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: storage, namespace: kbo-system, labels: {e2e-step: setup}}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 2Gi}}
+---
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata: {name: pvc, labels: {e2e-step: setup}}
+spec:
+  pvc: {claimName: storage}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: data, labels: {e2e-step: setup}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: big, namespace: data, labels: {e2e-step: setup, size: big}}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 512Mi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: small, namespace: data, labels: {e2e-step: setup}}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: filler, namespace: data, labels: {e2e-step: setup}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: filler}}
+  template:
+    metadata: {labels: {app: filler}}
+    spec:
+      containers:
+        - name: filler
+          image: busybox:1.37
+          command:
+            - sh
+            - -c
+            - |
+              if [ ! -e /big/random.sha256 ]; then
+                head -c 209715200 /dev/urandom > /big/random.bin
+                head -c 4194304 /dev/urandom > /small/random.bin
+                sync
+                sha256sum /big/random.bin | cut -c1-64 > /big/random.sha256
+              fi
+              exec sleep infinity
+          volumeMounts:
+            - {name: big, mountPath: /big}
+            - {name: small, mountPath: /small}
+      volumes:
+        - {name: big, persistentVolumeClaim: {claimName: big}}
+        - {name: small, persistentVolumeClaim: {claimName: small}}
+---
+# backup: the big claim alone, at 10 MiB/s. Its only agent gets the whole
+# limit, the resources of spec.volumes and the run's priority class.
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Backup
+metadata: {name: limited, labels: {e2e-step: backup}}
+spec:
+  storageRef: {name: pvc}
+  etcd: {enabled: false}
+  manifests: {enabled: false}
+  bandwidth: 10Mi
+  priorityClassName: kbo-backup
+  compression: Fastest
+  volumes:
+    includedNamespaces: [data]
+    labelSelector: {matchLabels: {size: big}}
+    resources:
+      requests: {cpu: 100m, memory: 96Mi}
+      limits: {cpu: "1", memory: 512Mi}
+---
+# restore: the big claim into another namespace, at 10 MiB/s, with the
+# operator's default priority class.
+apiVersion: v1
+kind: Namespace
+metadata: {name: restored, labels: {e2e-step: restore}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: big, namespace: restored, labels: {e2e-step: restore}}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 512Mi}}
+---
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Restore
+metadata: {name: limited-restore, labels: {e2e-step: restore}}
+spec:
+  backupRef: {name: limited}
+  manifests: {enabled: false}
+  namespaceMapping: {data: restored}
+  bandwidth: 10Mi
+  volumes:
+    resources:
+      requests: {cpu: 150m, memory: 80Mi}
+      limits: {memory: 640Mi}
+---
+# verify: reads the restored data.
+apiVersion: v1
+kind: Pod
+metadata: {name: checker, namespace: restored, labels: {e2e-step: verify}}
+spec:
+  restartPolicy: Never
+  containers:
+    - name: checker
+      image: busybox:1.37
+      command: [sh, -c, "sha256sum /big/random.bin | cut -c1-64"]
+      volumeMounts: [{name: big, mountPath: /big}]
+  volumes:
+    - {name: big, persistentVolumeClaim: {claimName: big}}
+---
+# split: the manifests and both claims at 30 MiB/s: three agents start
+# together and get 10 MiB/s each, with the operator's defaults.
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Backup
+metadata: {name: split, labels: {e2e-step: split}}
+spec:
+  storageRef: {name: pvc}
+  etcd: {enabled: false}
+  bandwidth: 30Mi
+  manifests:
+    includedNamespaces: [data]
+  volumes:
+    includedNamespaces: [data]
+---
+# refused: below the smallest bandwidth.
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Backup
+metadata: {name: refused, labels: {e2e-step: refused}}
+spec:
+  storageRef: {name: pvc}
+  bandwidth: 1Ki
