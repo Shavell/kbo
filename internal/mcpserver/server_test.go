@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -323,9 +324,7 @@ func TestCreateWithLimits(t *testing.T) {
 	s, c := connect(t, true, storage, backup("done", "s3", kbov1.BackupCompleted, t0, nil))
 	limits := map[string]any{"bandwidth": "50Mi", "priorityClassName": "kbo-low"}
 	with := func(args map[string]any) map[string]any {
-		for k, v := range limits {
-			args[k] = v
-		}
+		maps.Copy(args, limits)
 		return args
 	}
 	check := func(what string, bandwidth *resource.Quantity, priorityClass string) {
