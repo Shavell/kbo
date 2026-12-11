@@ -134,7 +134,9 @@ func startServer(t *testing.T) *server {
 		Name:  "sftp",
 		Image: storetest.SFTPImage,
 		Port:  22,
-		Args:  []string{"kbo:secret:1001:100:upload"},
+		// The server's own start, after giving /home back to root.
+		Entrypoint: "sh",
+		Args:       []string{"-c", storetest.SFTPStart, "sh", "kbo:secret:1001:100:upload"},
 		Files: map[string][]byte{
 			"/etc/ssh/ssh_host_ed25519_key":   hostPrivate,
 			"/home/kbo/.ssh/keys/kbo-key.pub": ssh.MarshalAuthorizedKey(userKey),

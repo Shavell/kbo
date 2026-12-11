@@ -25,6 +25,14 @@ const (
 	SFTPImage    = "atmoz/sftp:alpine@sha256:20b882ac9063f3e27f7598cabb5e06d1451ca6b9ca89de0a33e845d4686c2023"
 )
 
+// SFTPStart starts the SFTP server image after giving /home back to root
+// with mode 0755. Copying files below /home/<user> into the container
+// keeps their owner on /home (docker cp keeps the source's owner, not
+// root when the tests run unprivileged), and the server refuses to
+// chroot below a directory that is not root's alone. Run it with sh -c,
+// the image's arguments following "sh".
+const SFTPStart = `chown root:root /home && chmod 755 /home && exec /entrypoint "$@"`
+
 // Container describes a container a test started.
 type Container struct {
 	// Name of the container.
@@ -44,6 +52,8 @@ type ContainerSpec struct {
 	Image string
 	// Port of the container to publish on 127.0.0.1.
 	Port int
+	// Entrypoint, when set, replaces the image's entrypoint.
+	Entrypoint string
 	// Args follow the image on the command line; "{port}" in them is
 	// replaced with the host port.
 	Args []string
@@ -130,7 +140,11 @@ func StartContainer(t testing.TB, spec ContainerSpec) *Container {
 		_, _ = rand.Read(nonce[:])
 		c := &Container{Name: prefix + "-" + spec.Name + "-" + hex.EncodeToString(nonce[:]), Port: port}
 		args := []string{"create", "--name", c.Name, "--label", "kbo-test=true",
-			"-p", fmt.Sprintf("127.0.0.1:%d:%d", port, spec.Port), spec.Image}
+			"-p", fmt.Sprintf("127.0.0.1:%d:%d", port, spec.Port)}
+		if spec.Entrypoint != "" {
+			args = append(args, "--entrypoint", spec.Entrypoint)
+		}
+		args = append(args, spec.Image)
 		for _, a := range spec.Args {
 			args = append(args, strings.ReplaceAll(a, "{port}", fmt.Sprint(port)))
 		}

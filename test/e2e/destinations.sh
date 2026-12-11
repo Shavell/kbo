@@ -158,7 +158,12 @@ ssh-keygen -q -t ed25519 -N '' -C '' -f "$work/sftp-user"
 mkdir -p "$work/sftp-root/etc/ssh" "$work/sftp-root/home/kbo/.ssh/keys"
 cp "$work/sftp-host" "$work/sftp-root/etc/ssh/ssh_host_ed25519_key"
 cp "$work/sftp-user.pub" "$work/sftp-root/home/kbo/.ssh/keys/kbo.pub"
-docker create --name "$prefix-sftp" --network "$network" --network-alias sftp "$sftp_image" "kbo:$sftp_password:1001:100:upload" >/dev/null
+# Copying the keys below /home gives /home the copier's ownership (not
+# root's when the script runs unprivileged, as in CI), and the server
+# refuses to chroot below it: give it back to root before the server starts.
+# shellcheck disable=SC2016 # expanded by the container's shell
+docker create --name "$prefix-sftp" --network "$network" --network-alias sftp --entrypoint sh "$sftp_image" \
+  -c 'chown root:root /home && chmod 755 /home && exec /entrypoint "$@"' sh "kbo:$sftp_password:1001:100:upload" >/dev/null
 docker cp "$work/sftp-root/." "$prefix-sftp:/"
 docker start "$prefix-sftp" >/dev/null
 sftp_ip="$(ip_of "$prefix-sftp")"
