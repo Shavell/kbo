@@ -8,11 +8,13 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Shavell/kbo/internal/limit"
+	"github.com/Shavell/kbo/internal/store/fs"
 )
 
 // smallSendBuffers gives the gateway's connections a small send buffer,
@@ -61,20 +63,15 @@ func randomBytes(t *testing.T, n int) []byte {
 // idle timeout, and the gateway never finds it idle: the client sends or
 // reads a piece several times a second (internal/limit), and the gateway
 // moves its deadline whenever a piece arrives or before it writes the
-// next writePiece bytes. The gateway here has an idle timeout of half a
-// second, and a throttled transfer takes about four times that. The
-// rate is so low that a client would need longer than the idle timeout
-// to take in copyBufferSize bytes, the most the gateway reads from its
-// storage at once.
+// next writePiece bytes. The gateway here has an idle timeout of a
+// second, and a throttled transfer takes about three times that, with
+// the gateway's writes held up by the slow reader for most of it.
 func TestThrottledTransfersOutlastTheIdleTimeout(t *testing.T) {
 	const (
-		rate        = 384 << 10 // pieces of 48 KiB, one every 125 ms
-		size        = 768 << 10 // about 1.9 s at the rate
-		idleTimeout = 500 * time.Millisecond
+		rate        = 1 << 20 // pieces of 128 KiB, one every 125 ms
+		size        = 3 << 20 // about 2.9 s at the rate
+		idleTimeout = time.Second
 	)
-	if copyBufferSize*time.Second/rate <= idleTimeout {
-		t.Fatal("the rate is too high to show that the gateway writes in pieces")
-	}
 	gw := startGatewayOn(t, func(s *Server) {
 		s.IdleTimeout = idleTimeout
 		s.idleEvery = 20 * time.Millisecond
@@ -115,10 +112,65 @@ func TestThrottledTransfersOutlastTheIdleTimeout(t *testing.T) {
 		if err != nil || !bytes.Equal(got, data) {
 			t.Fatalf("read %d bytes, err %v; want the %d stored", len(got), err, len(data))
 		}
-		if took := gw.served(t, http.MethodGet, "/v1/objects/throttled/down"); took < 2*idleTimeout {
+		// The gateway is done once the rest fits in the kernel's buffers.
+		if took := gw.served(t, http.MethodGet, "/v1/objects/throttled/down"); took < 3*idleTimeout/2 {
 			t.Fatalf("the gateway wrote the download in %v: not long enough to test the idle timeout of %v", took, idleTimeout)
 		}
 	})
+}
+
+// recordingWriter is a response whose writes and deadlines are recorded.
+type recordingWriter struct {
+	header    http.Header
+	writes    []int
+	deadlines int
+}
+
+func (w *recordingWriter) Header() http.Header { return w.header }
+func (w *recordingWriter) WriteHeader(int)     {}
+func (w *recordingWriter) Write(p []byte) (int, error) {
+	w.writes = append(w.writes, len(p))
+	return len(p), nil
+}
+
+func (w *recordingWriter) SetWriteDeadline(time.Time) error {
+	w.deadlines++
+	return nil
+}
+
+// The gateway writes an object in pieces of at most writePiece bytes, so
+// that a client that reads slowly holds up one write for no longer than
+// it takes to read writePiece bytes, not copyBufferSize: at the smallest
+// share of an agent, 1.9 KiB/s, that is 17 s instead of more than two
+// minutes, against an idle timeout of five.
+func TestDownloadsAreWrittenInPieces(t *testing.T) {
+	back, err := fs.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { back.Close() })
+	data := randomBytes(t, copyBufferSize+100<<10)
+	if _, err := back.Put(t.Context(), "x", bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Store: back, Key: testKey, idleEvery: time.Nanosecond}
+	s.init()
+	w := &recordingWriter{header: http.Header{}}
+	s.get(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/objects/x", nil), "x")
+
+	total := 0
+	for _, n := range w.writes {
+		if n > writePiece {
+			t.Fatalf("a write of %d bytes, more than %d", n, writePiece)
+		}
+		total += n
+	}
+	if total != len(data) || len(w.writes) < len(data)/writePiece {
+		t.Fatalf("%d writes of %d bytes in all, want %d bytes in pieces of %d", len(w.writes), total, len(data), writePiece)
+	}
+	if w.deadlines == 0 {
+		t.Fatal("the write deadline never moved")
+	}
 }
 
 // limitClock is a limiter's clock that never sleeps: a sleep moves it to
