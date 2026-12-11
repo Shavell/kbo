@@ -78,19 +78,19 @@ var _ store.Store = (*Store)(nil)
 // use store.Probe to find out whether the container can be used.
 func New(cfg Config) (*Store, error) {
 	if cfg.Account == "" {
-		return nil, errors.New("Azure storage account is not set")
+		return nil, errors.New("the Azure storage account is not set")
 	}
 	if cfg.Container == "" {
-		return nil, errors.New("Azure container is not set")
+		return nil, errors.New("the Azure container is not set")
 	}
 	if err := store.ValidatePrefix(cfg.Prefix); err != nil {
-		return nil, fmt.Errorf("Azure prefix: %w", err)
+		return nil, fmt.Errorf("the Azure prefix: %w", err)
 	}
 	if cfg.BlockSize == 0 {
 		cfg.BlockSize = DefaultBlockSize
 	}
 	if cfg.BlockSize < minBlockSize {
-		return nil, fmt.Errorf("Azure block size %d is below the minimum of %d bytes", cfg.BlockSize, minBlockSize)
+		return nil, fmt.Errorf("the Azure block size %d is below the minimum of %d bytes", cfg.BlockSize, minBlockSize)
 	}
 	containerURL, err := ContainerURL(cfg.Endpoint, cfg.Account, cfg.Container)
 	if err != nil {
@@ -109,17 +109,17 @@ func New(cfg Config) (*Store, error) {
 	var client *container.Client
 	switch {
 	case cfg.AccountKey != "" && cfg.SASToken != "":
-		return nil, errors.New("Azure credentials: give either a shared key or a SAS token, not both")
+		return nil, errors.New("give either a shared key or a SAS token for Azure, not both")
 	case cfg.AccountKey != "":
 		if _, err := base64.StdEncoding.DecodeString(cfg.AccountKey); err != nil {
-			return nil, errors.New("Azure shared key: not base64") // never the key itself
+			return nil, errors.New("the Azure shared key is not base64") // never the key itself
 		}
 		cred, err := container.NewSharedKeyCredential(cfg.Account, cfg.AccountKey)
 		if err != nil {
-			return nil, errors.New("Azure shared key: not usable")
+			return nil, errors.New("the Azure shared key is not usable")
 		}
 		if client, err = container.NewClientWithSharedKeyCredential(containerURL, cred, opts); err != nil {
-			return nil, fmt.Errorf("Azure client: %w", err)
+			return nil, fmt.Errorf("the Azure client: %w", err)
 		}
 	case cfg.SASToken != "":
 		sas, err := ParseSASToken(cfg.SASToken)
@@ -127,10 +127,10 @@ func New(cfg Config) (*Store, error) {
 			return nil, err
 		}
 		if client, err = container.NewClientWithNoCredential(containerURL+"?"+sas, opts); err != nil {
-			return nil, fmt.Errorf("Azure client: %w", redact(err))
+			return nil, fmt.Errorf("the Azure client: %w", redact(err))
 		}
 	default:
-		return nil, errors.New("Azure credentials are not set: a shared key or a SAS token")
+		return nil, errors.New("no Azure credentials: give a shared key or a SAS token")
 	}
 	return &Store{client: client, container: cfg.Container, prefix: cfg.Prefix, blockSize: cfg.BlockSize}, nil
 }
@@ -143,10 +143,10 @@ func ContainerURL(endpoint, account, containerName string) (string, error) {
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil {
-		return "", fmt.Errorf("Azure endpoint: %w", err)
+		return "", fmt.Errorf("the Azure endpoint: %w", err)
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-		return "", fmt.Errorf("Azure endpoint %q: want http(s)://host[:port][/path]", endpoint)
+		return "", fmt.Errorf("the Azure endpoint %q: want http(s)://host[:port][/path]", endpoint)
 	}
 	return strings.TrimSuffix(u.String(), "/") + "/" + url.PathEscape(containerName), nil
 }
@@ -157,7 +157,7 @@ func ParseSASToken(token string) (string, error) {
 	token = strings.TrimPrefix(strings.TrimSpace(token), "?")
 	values, err := url.ParseQuery(token)
 	if err != nil || values.Get("sig") == "" || values.Get("sv") == "" {
-		return "", errors.New(`Azure SAS token: want a query string with "sv" and "sig", as the portal or the CLI print it`)
+		return "", errors.New(`the Azure SAS token: want a query string with "sv" and "sig", as the portal or the CLI print it`)
 	}
 	return token, nil
 }
@@ -448,7 +448,7 @@ func wrap(err error, containerName string) error {
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 			return fmt.Errorf("%w: %s", store.ErrUnavailable, message)
 		}
-		return fmt.Errorf("Azure Blob Storage: %s", message)
+		return fmt.Errorf("the Azure Blob service answered %s", message)
 	}
 	var netErr net.Error
 	var urlErr *url.Error

@@ -230,12 +230,8 @@ func (r *StorageReconciler) ensure(ctx context.Context, storage *kbov1.BackupSto
 		hashParts = append(hashParts, credentials.ResourceVersion)
 	case storage.Spec.SFTP != nil:
 		spec := storage.Spec.SFTP
-		known, err := sftp.ParseKnownHosts(spec.KnownHosts)
-		if err == nil {
-			_, err = known.HostKeyAlgorithms(sftp.Address(spec.Host, int(spec.PortOrDefault())))
-		}
-		if err != nil {
-			return &problem{ReasonKnownHostsInvalid, "spec.sftp.knownHosts: " + err.Error()}, nil
+		if trouble := knownHostsProblem(spec); trouble != nil {
+			return trouble, nil
 		}
 		credentials, trouble, err := r.credentials(ctx, spec.CredentialsSecretRef.Name, "SFTP credentials")
 		if trouble != nil || err != nil {
@@ -292,6 +288,19 @@ func (r *StorageReconciler) ensure(ctx context.Context, storage *kbov1.BackupSto
 		return nil, err
 	}
 	return nil, nil
+}
+
+// knownHostsProblem checks that spec.sftp.knownHosts can be read and holds
+// a key for the server.
+func knownHostsProblem(spec *kbov1.SFTPStorageSpec) *problem {
+	known, err := sftp.ParseKnownHosts(spec.KnownHosts)
+	if err == nil {
+		_, err = known.HostKeyAlgorithms(sftp.Address(spec.Host, int(spec.PortOrDefault())))
+	}
+	if err != nil {
+		return &problem{ReasonKnownHostsInvalid, "spec.sftp.knownHosts: " + err.Error()}
+	}
+	return nil
 }
 
 // credentials reads the credentials Secret of a storage; what names it in

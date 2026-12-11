@@ -729,7 +729,7 @@ func randomSuffix() (string, error) {
 // copyWithContext copies r to w and stops when ctx ends. It returns the
 // bytes written, the error of the source or the context, and the error of
 // the destination.
-func copyWithContext(ctx context.Context, w io.Writer, r io.Reader) (int64, error, error) { //nolint:revive // two errors of two sides
+func copyWithContext(ctx context.Context, w io.Writer, r io.Reader) (int64, error, error) {
 	buf := make([]byte, copyBufferSize)
 	var written int64
 	for {
@@ -751,9 +751,9 @@ func copyWithContext(ctx context.Context, w io.Writer, r io.Reader) (int64, erro
 				return written, nil, werr
 			}
 		}
-		switch {
-		case rerr == nil:
-		case rerr == io.EOF: //nolint:errorlint // io.EOF is returned unwrapped by contract
+		switch rerr {
+		case nil:
+		case io.EOF: // returned unwrapped by contract
 			if err := ctx.Err(); err != nil {
 				return written, err, nil
 			}
@@ -781,8 +781,7 @@ func wrap(err error) error {
 	case errors.Is(err, sftpclient.ErrSSHFxConnectionLost):
 		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
 	}
-	var netErr net.Error
-	if errors.As(err, &netErr) {
+	if _, ok := errors.AsType[net.Error](err); ok {
 		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
 	}
 	return err

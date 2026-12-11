@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -238,7 +239,7 @@ func (k *KnownHosts) HostKeyAlgorithms(address string) ([]string, error) {
 	var certs, plain []string
 	add := func(list *[]string, algos ...string) {
 		for _, a := range algos {
-			if !containsString(*list, a) {
+			if !slices.Contains(*list, a) {
 				*list = append(*list, a)
 			}
 		}
@@ -265,15 +266,6 @@ func (k *KnownHosts) HostKeyAlgorithms(address string) ([]string, error) {
 		return nil, fmt.Errorf("knownHosts holds no usable key for %s", host)
 	}
 	return append(certs, plain...), nil
-}
-
-func containsString(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 // HostKeyCallback returns the check of a server's host key: a key of a

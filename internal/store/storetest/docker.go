@@ -89,8 +89,8 @@ func StartContainer(t testing.TB, spec ContainerSpec) *Container {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	if err := exec.CommandContext(ctx, "docker", "image", "inspect", spec.Image).Run(); err != nil {
-		if out, err := exec.CommandContext(ctx, "docker", "pull", "-q", spec.Image).CombinedOutput(); err != nil {
+	if err := exec.CommandContext(ctx, "docker", "image", "inspect", spec.Image).Run(); err != nil { //nolint:gosec // a test runs docker with its own arguments
+		if out, err := exec.CommandContext(ctx, "docker", "pull", "-q", spec.Image).CombinedOutput(); err != nil { //nolint:gosec // as above
 			t.Skipf("cannot pull %s: %v: %s", spec.Image, err, strings.TrimSpace(string(out)))
 		}
 	}
@@ -113,10 +113,10 @@ func StartContainer(t testing.TB, spec ContainerSpec) *Container {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		if t.Failed() {
-			out, _ := exec.CommandContext(ctx, "docker", "logs", "--tail", "40", c.Name).CombinedOutput()
+			out, _ := exec.CommandContext(ctx, "docker", "logs", "--tail", "40", c.Name).CombinedOutput() //nolint:gosec // as above
 			t.Logf("logs of %s:\n%s", c.Name, out)
 		}
-		_ = exec.CommandContext(ctx, "docker", "rm", "-f", "-v", c.Name).Run()
+		_ = exec.CommandContext(ctx, "docker", "rm", "-f", "-v", c.Name).Run() //nolint:gosec // as above
 	})
 	if len(spec.Files) > 0 {
 		// One tree with every file, copied over the container's root:
