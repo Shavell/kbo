@@ -7,7 +7,10 @@
 #      encrypted) and takes full backups (storage format 1) of a workload
 #      with two volumes; a schedule runs;
 #   2. "helm upgrade" to the current code while a slow backup runs and the
-#      schedule keeps going: no Backup may fail or get stuck;
+#      schedule keeps going: no Backup may fail or get stuck; the slow
+#      backup's agent of the old release finishes on the old gateway,
+#      whose update waits for it (the storage's GatewayUpToDate condition
+#      and message), and every gateway runs the new image afterwards;
 #   3. after the upgrade the old backups verify, download and restore; the
 #      schedule continues and, once configured, copies incrementally
 #      (format 2); the old binary refuses the format-2 backup with a clear
@@ -106,6 +109,17 @@ next_run() {
 }
 
 item() { k get backup "$1" -o json | jq -r ".status.volumes.items[] | select(.name == \"$2\") | .$3"; }
+item_is() { [[ "$(item "$1" "$2" "$3")" == "$4" ]]; }
+
+# The gateway of a storage: the image of its pod template, a new template
+# waiting for runs, and the new image rolled out.
+gateway_image() { k -n kbo-system get deploy "kbo-gateway-$1" -o jsonpath='{.spec.template.spec.containers[0].image}'; }
+up_to_date() { k get backupstorage "$1" -o jsonpath='{.status.conditions[?(@.type=="GatewayUpToDate")].reason}'; }
+update_waits() { [[ "$(up_to_date "$1")" == WaitingForRuns ]]; }
+gateway_updated() {
+  [[ "$(gateway_image "$1")" == "$new_image" && "$(up_to_date "$1")" == UpToDate ]] &&
+    k -n kbo-system rollout status deploy "kbo-gateway-$1" --timeout=5s
+}
 
 # tree <namespace>: every entry of the volume "data" of the Deployment "app".
 tree() {
@@ -315,9 +329,11 @@ spec:
   manifests: {includedNamespaces: [app]}
   volumes:
     includedNamespaces: [app]
-    resources: {requests: {cpu: 10m, memory: 64Mi}, limits: {cpu: 20m, memory: 256Mi}}
+    resources: {requests: {cpu: 10m, memory: 64Mi}, limits: {cpu: 10m, memory: 256Mi}}
 EOF
-wait_for 120 bash -c "kubectl --kubeconfig '$kc' get jobs -n app -o name | grep -q ." || fail "the slow backup started no volume Job"
+# Its own copy of "bulk", not one of the schedule's, slowed down by its
+# CPU limit (10m, the smallest CPU quota) to about two minutes.
+wait_for 120 item_is inflight bulk phase InProgress || fail "the slow backup does not copy bulk"
 # Every phase any Backup shows during and after the upgrade.
 (while :; do
   kubectl --kubeconfig "$kc" get backups -o jsonpath='{range .items[*]}{.metadata.name} {.status.phase}{"\n"}{end}' 2>/dev/null
@@ -329,30 +345,40 @@ upgrade_start=$SECONDS
 # the old chart's defaults: values the new chart added are unset.
 helm upgrade kbo "$root/charts/kbo" -n kbo-system --kubeconfig "$kc" --reuse-values \
   --set image.repository="${new_image%:*}" --set image.tag="${new_image##*:}" --wait --timeout 420s >/dev/null
-echo "helm upgrade took $((SECONDS - upgrade_start))s; the slow backup is $(phase backup inflight)"
+echo "helm upgrade took $((SECONDS - upgrade_start))s; the slow backup is $(phase backup inflight), its copy of bulk $(item inflight bulk phase)"
 k get clusterrole kbo -o json | jq -e '.rules[] | select(.resources | index("pods/exec"))' >/dev/null ||
   fail "the operator may not run hooks after helm upgrade --reuse-values"
 k -n kbo-system logs deploy/kbo | grep -m1 'starting manager' || true
+# The new manager keeps the gateway of nfs, with the image of $from, while
+# the agent of $from copies bulk through it: a new gateway would break the
+# upload, and an agent of $from does not wait for a restarting gateway.
+wait_for 120 update_waits nfs ||
+  fail "storage nfs shows no gateway update waiting for the slow backup, which is $(phase backup inflight): $(k get backupstorage nfs -o jsonpath='{.status.message}')"
+waiting="$(k get backupstorage nfs -o jsonpath='{.status.message}')"
+echo "nfs: $waiting"
+[[ "$waiting" == "A gateway update waits for "*"Backup inflight"* ]] || fail "the message of nfs does not name the slow backup: $waiting"
+phase_is backupstorage nfs Ready || fail "storage nfs is $(phase backupstorage nfs) while its update waits"
+[[ "$(gateway_image nfs)" == "$old_image" ]] || fail "the gateway of nfs runs $(gateway_image nfs) while the slow backup runs"
+# Otherwise the slow backup did not run across the upgrade, and this test
+# proved nothing.
+item_is inflight bulk phase InProgress || fail "the slow backup copied bulk before the new manager took over: $(item inflight bulk phase)"
 wait_for 900 bash -c "kubectl --kubeconfig '$kc' get backup inflight -o jsonpath='{.status.phase}' | grep -qE 'Completed|Failed'" ||
   fail "the slow backup is stuck at $(phase backup inflight)"
-# Its agents run the old image: one that started while the gateway
-# restarted with the new image failed on its first request (agents of
-# the current code wait for the gateway). Anything else is an error.
-inflight_message="$(k get backup inflight -o jsonpath='{.status.message}')"
-case "$(phase backup inflight)" in
-  Completed) ;;
-  PartiallyFailed)
-    grep -q 'storage unavailable' <<<"$inflight_message" || fail "the slow backup failed: $inflight_message"
-    echo "the slow backup is PartiallyFailed: an agent of $from started while its gateway restarted" ;;
-  *) fail "the slow backup is $(phase backup inflight): $inflight_message" ;;
-esac
+phase_is backup inflight Completed || fail "the slow backup is $(phase backup inflight): $(k get backup inflight -o jsonpath='{.status.message}')"
+echo "the slow backup of $from completed $((SECONDS - upgrade_start))s after the upgrade began"
 k -n app annotate pvc bulk kbo.kubebench.io/exclude=true >/dev/null
-for s in s3 s3-enc nfs nfs-enc; do wait_for 180 phase_is backupstorage "$s" Ready || fail "storage $s is not ready after the upgrade"; done
+# Then every gateway runs the new image: nfs once the slow backup ended, s3
+# between two runs of the schedule.
+for s in s3 s3-enc nfs nfs-enc; do
+  wait_for 300 gateway_updated "$s" ||
+    fail "the gateway of $s runs $(gateway_image "$s"): $(k get backupstorage "$s" -o jsonpath='{.status.message}')"
+  wait_for 180 phase_is backupstorage "$s" Ready || fail "storage $s is not ready after the upgrade"
+done
 new_run="$(next_run up)"
 echo "scheduled after the upgrade: $new_run"
 kill "$watcher"
 watcher=""
-if grep -vE '^inflight ' "$work/phases.txt" | grep -E ' (Failed|PartiallyFailed)$' | sort -u | grep .; then fail "a Backup failed during the upgrade"; fi
+if grep -E ' (Failed|PartiallyFailed)$' "$work/phases.txt" | sort -u | grep .; then fail "a Backup failed during the upgrade"; fi
 
 log "agents of the current code wait for a restarting gateway"
 k -n kbo-system rollout restart deploy/kbo-gateway-nfs >/dev/null
