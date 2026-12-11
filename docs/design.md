@@ -286,7 +286,11 @@ Package `internal/gateway`; the package comment lists the protocol.
   at the end; a stream that ends within the first block is one request.
   An upload that fails before the commit leaves no blob and an existing
   blob unchanged; its uncommitted blocks expire in the service after a
-  week. `DeletePrefix` lists the blobs below the prefix and deletes them,
+  week. Each request, the reading of a download's body included, runs
+  within a try timeout of five minutes; a download that takes longer, as
+  one slowed down by a bandwidth limit (§4, §6.2), is resumed where it
+  broke off with a ranged request for the same blob version.
+  `DeletePrefix` lists the blobs below the prefix and deletes them,
   eight at a time. Errors carry no SAS signature. Service error codes map
   to the store's errors (`BlobNotFound` → not found, `ContainerNotFound`
   → unavailable, authentication and authorization failures →
@@ -1102,7 +1106,8 @@ Jobs get resources, priority class and bandwidth as in §6.2: the
 object restore from `spec.manifests.resources` and the whole
 `spec.bandwidth`, since it never runs beside a volume agent; a volume
 agent from `spec.volumes.resources` and the limit divided by the smaller
-of `parallelism` and the volumes not final.
+of `parallelism` and the volumes not final; an item of `volumes.items`
+planned `Skipped` or `Failed` is final from the start and takes no share.
 
 ## 7. Command line tool
 
