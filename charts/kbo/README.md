@@ -46,7 +46,8 @@ when its `deletionPolicy` is `Delete` and the operator still runs.
 | `config.logFormat` | `json` | `json` or `console` |
 | `config.chunkSize` | `0` | Size in bytes of the chunks backups are stored in; `0` means 1 GiB |
 | `gateway.resources` | requests 20m/64Mi, limit 1Gi | Resources of storage gateway pods; a BackupStorage can override them |
-| `agents.resources` | requests 50m/64Mi, limit 1Gi | Resources of agent pods; a Backup or Restore can override them for volumes |
+| `agents.resources` | requests 50m/64Mi, limit 1Gi | Resources of agent pods; a Backup or Restore can override them for each part (`spec.etcd`, `spec.manifests`, `spec.volumes`) |
+| `agents.priorityClassName` | `""` | PriorityClass of agent pods whose Backup or Restore sets no `spec.priorityClassName`; empty for none |
 | `extraEnv` | `[]` | More environment of the operator container |
 | `serviceAccount.create` | `true` | Create the operator's ServiceAccount |
 | `serviceAccount.name` | the release fullname | Its name |
