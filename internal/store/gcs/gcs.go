@@ -205,7 +205,7 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader) (store.Object,
 	if err != nil {
 		return store.Object{}, wrap(err, s.bucket, true)
 	}
-	if int64(obj.Size) != counted.n { //nolint:gosec // an object size fits in int64
+	if int64(obj.Size) != counted.n {
 		return store.Object{}, fmt.Errorf("stored %d bytes of %q, wrote %d", obj.Size, key, counted.n)
 	}
 	return store.Object{Key: key, Size: counted.n, Modified: modified(obj.Updated)}, nil
@@ -241,14 +241,14 @@ func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, store.Objec
 		if meta, err = s.service.Objects.Get(s.bucket, s.name(key)).Fields("size", "updated", "generation").Context(ctx).Do(); err != nil {
 			return err
 		}
-		resp, err = s.service.Objects.Get(s.bucket, s.name(key)).Generation(meta.Generation).Context(ctx).Download()
+		resp, err = s.service.Objects.Get(s.bucket, s.name(key)).Generation(meta.Generation).Context(ctx).Download() //nolint:bodyclose // the reader returned to the caller closes it
 		return err
 	})
 	if err != nil {
 		return nil, store.Object{}, wrap(err, s.bucket, false)
 	}
 	return &reader{body: resp.Body, bucket: s.bucket},
-		store.Object{Key: key, Size: int64(meta.Size), Modified: modified(meta.Updated)}, nil //nolint:gosec // as above
+		store.Object{Key: key, Size: int64(meta.Size), Modified: modified(meta.Updated)}, nil
 }
 
 // reader maps the errors of a download.
@@ -281,7 +281,7 @@ func (s *Store) Stat(ctx context.Context, key string) (store.Object, error) {
 	if err != nil {
 		return store.Object{}, wrap(err, s.bucket, false)
 	}
-	return store.Object{Key: key, Size: int64(meta.Size), Modified: modified(meta.Updated)}, nil //nolint:gosec // as above
+	return store.Object{Key: key, Size: int64(meta.Size), Modified: modified(meta.Updated)}, nil
 }
 
 // Delete removes the object.
@@ -416,7 +416,7 @@ func (s *Store) List(ctx context.Context, prefix string) (store.Listing, error) 
 			if store.ValidateKey(key) != nil {
 				continue // not an object of kbo
 			}
-			out.Objects = append(out.Objects, store.Object{Key: key, Size: int64(item.Size), Modified: modified(item.Updated)}) //nolint:gosec // as above
+			out.Objects = append(out.Objects, store.Object{Key: key, Size: int64(item.Size), Modified: modified(item.Updated)})
 		}
 		return nil
 	}, "items(name,size,updated)", "prefixes", "nextPageToken")
