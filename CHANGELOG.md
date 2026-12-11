@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the new snapshot replaced the stored one of the finished backup
   (`kbo storage verify` still passed). Agents now refuse to write into a
   directory that holds a finished artifact.
+- A finished Backup or Restore deletes its Jobs that still run, not only
+  the succeeded ones. After a datastore restore, the run that took the
+  snapshot takes its status from the storage and its agent Job, running
+  in the snapshot, goes instead of starting its pod again.
 
 ## [0.6.1] - 2026-12-10
 

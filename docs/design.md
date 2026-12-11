@@ -854,7 +854,9 @@ cached.
    deadline exceeded, a rejected pod with the admission message).
 4. Finish when every part is final: write the index through the gateway,
    set the phase, `completionTime`, `expiresAt` (start + `ttl`), sizes and
-   conditions, emit an Event, delete the succeeded Jobs. The index (and
+   conditions, emit an Event, delete the succeeded Jobs and any that
+   still run (a finished run reads no Job; failed ones stay for
+   inspection). The index (and
    `status.formatVersion`) has format 2 when an incremental volume copy
    completed, else 1. Before the index,
    the VolumeSnapshots and temporary claims of the run that still exist
@@ -871,7 +873,10 @@ cached.
    post-backup hooks they owe still run. At the timeout the run is
    `Failed`. The manager never resumes a run blind: when the index of the
    run is already in the storage (a datastore restored from a snapshot
-   taken during the run), the run takes the status of that index.
+   taken during the run), the run takes the status of that index. Its
+   Jobs that still run in the snapshot are deleted then: the kubelet
+   finds their pods again and would run the agents once more (their
+   writers would refuse the finished artifacts anyway, §3).
 5. `ttl` expired: the Backup object is deleted.
 6. Deletion (finalizer): the run's VolumeSnapshots and temporary claims
    are deleted; a run in progress deletes its Jobs that have not finished

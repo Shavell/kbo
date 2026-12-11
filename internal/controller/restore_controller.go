@@ -66,7 +66,7 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, nil // its Jobs go with it through their owner reference
 	}
 	if restore.Status.Phase.Finished() {
-		return ctrl.Result{}, removeSucceededJobs(ctx, r.Client, kbov1.LabelRestore, restore.Name)
+		return ctrl.Result{}, removeRunJobs(ctx, r.Client, kbov1.LabelRestore, restore.Name)
 	}
 	before := restore.Status.DeepCopy()
 	result, runErr := r.run(ctx, &restore)
