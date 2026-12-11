@@ -11,7 +11,7 @@ require (
 	// v1.8.1 and later link github.com/apache/arrow-go (about 4.7 MB of the
 	// binary) for a listing format that kbo does not use.
 	github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.8.0
-	github.com/google/jsonschema-go v0.4.3
+	github.com/google/jsonschema-go v0.4.4
 	github.com/googleapis/gax-go/v2 v2.27.0
 	github.com/klauspost/compress v1.20.5
 	github.com/minio/minio-go/v7 v7.4.1
