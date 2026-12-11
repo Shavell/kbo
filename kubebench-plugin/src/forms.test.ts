@@ -7,6 +7,7 @@ import {
   invalidNamespaces,
   mappingProblems,
   parseApplication,
+  parseBandwidth,
   restoreFromForm,
   splitNamespaces,
   ttlHours,
@@ -271,6 +272,39 @@ describe('backupFromForm', () => {
         applications: [{ helmRelease: { namespace: 'shop', name: 'shop' } }],
       },
     })
+  })
+})
+
+describe('parseBandwidth', () => {
+  it.each([
+    ['', ''],
+    ['  ', ''],
+    ['50Mi', '50Mi'],
+    [' 100M ', '100M'],
+    ['64Ki', '64Ki'],
+    ['1.5Gi', '1.5Gi'],
+    ['65536', '65536'],
+    ['66k', '66k'],
+  ])('%j is %j', (text, want) => {
+    expect(parseBandwidth(text)).toBe(want)
+  })
+
+  it.each(['63Ki', '65535', '64k', '0', '-50Mi', '50 Mi', '50MB', '50mi', 'fast', '1e9'])('%j is refused', (text) => {
+    expect(parseBandwidth(text)).toBeUndefined()
+  })
+})
+
+describe('a bandwidth in the objects', () => {
+  it('a backup', () => {
+    const form = { name: 'slow', storage: 's3', namespaces: [], datastore: true, manifests: true, volumes: true, ttlHours: 0, bandwidth: '20Mi' }
+    expect(backupFromForm(form).spec?.bandwidth).toBe('20Mi')
+    expect(backupFromForm({ ...form, bandwidth: '' }).spec).not.toHaveProperty('bandwidth')
+  })
+
+  it('a restore', () => {
+    const form = { name: 'slow', backup: 'nightly', namespaces: [], mapping: [], existingResourcePolicy: 'Skip' as const, volumes: true, bandwidth: '20Mi' }
+    expect(restoreFromForm(form).spec?.bandwidth).toBe('20Mi')
+    expect(restoreFromForm({ ...form, bandwidth: '' }).spec).not.toHaveProperty('bandwidth')
   })
 })
 

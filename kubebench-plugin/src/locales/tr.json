@@ -102,7 +102,11 @@
     "nameInvalid": "Yalnızca küçük harf, rakam, \"-\" ve \".\" kullanın (en fazla 63 karakter); ad bir harf ya da rakamla başlayıp bitmelidir.",
     "namespaces": "Namespace'ler",
     "namespacesPlaceholder": "tüm namespace'ler",
-    "namespacesInvalid": "Geçerli bir namespace adı ya da deseni değil: {{names}}"
+    "namespacesInvalid": "Geçerli bir namespace adı ya da deseni değil: {{names}}",
+    "bandwidth": "Bant genişliği",
+    "bandwidthHelp": "İsteğe bağlı: çalışmanın tüm ajanlarının birlikte aktardığı saniye başına bayt, örneğin 50Mi (MiB/s) ya da 100M (MB/s). Bir sınır çalışmayı uzatır.",
+    "bandwidthNone": "sınır yok",
+    "bandwidthInvalid": "En az 64Ki olan bir miktar girin, örneğin 50Mi."
   },
   "backupForm": {
     "title": "Yeni yedek",

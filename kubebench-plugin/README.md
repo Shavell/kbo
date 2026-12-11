@@ -12,12 +12,13 @@ Users with write access can take a backup and start a restore with a
 form, delete a backup or a restore, and suspend or resume a schedule.
 "New backup" (Backups list, or "Back up" on a storage) asks for the
 storage, the namespaces (names or `*` patterns, empty for all), which
-parts to include (datastore snapshot, manifests, volume data) and how
-long to keep the backup. "New restore" (Backups and Restores lists, or
+parts to include (datastore snapshot, manifests, volume data), how
+long to keep the backup and, optionally, its bandwidth (`50Mi`, at least
+`64Ki`). "New restore" (Backups and Restores lists, or
 "Restore" on a completed backup and in its details) asks for the backup,
 the namespaces, namespace mapping rows, whether existing objects are
-skipped or updated, and whether volume data is restored; it then asks
-for confirmation with a summary. Deletions and schedule changes ask for
+skipped or updated, whether volume data is restored and, optionally,
+its bandwidth; it then asks for confirmation with a summary. Deletions and schedule changes ask for
 confirmation too.
 
 The plugin reads through KubeBench's read-only Kubernetes API and changes
