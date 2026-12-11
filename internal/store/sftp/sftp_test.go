@@ -339,14 +339,10 @@ func TestServerAMissingDirectoryIsUnavailable(t *testing.T) {
 }
 
 func TestAnUnreachableServerIsUnavailable(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().(*net.TCPAddr)
-	l.Close()
+	_, portText, _ := net.SplitHostPort(storetest.UnreachableAddress(t))
+	port, _ := strconv.Atoi(portText)
 	_, hostKey := keyPair(t)
-	s, err := New(Config{Host: "127.0.0.1", Port: addr.Port, Path: "/upload", User: "kbo", Password: "secret", KnownHosts: authorized(hostKey)})
+	s, err := New(Config{Host: "127.0.0.1", Port: port, Path: "/upload", User: "kbo", Password: "secret", KnownHosts: authorized(hostKey)})
 	if err != nil {
 		t.Fatal(err)
 	}

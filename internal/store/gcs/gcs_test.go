@@ -320,13 +320,7 @@ func TestEmulatorAMissingBucketIsUnavailable(t *testing.T) {
 }
 
 func TestAnUnreachableServerIsUnavailable(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	l.Close()
-	s := open(t, Config{Bucket: "kbo", Endpoint: "http://" + addr})
+	s := open(t, Config{Bucket: "kbo", Endpoint: "http://" + storetest.UnreachableAddress(t)})
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	if _, err := s.Stat(ctx, "backups/b1/kbo-backup.json"); !errors.Is(err, store.ErrUnavailable) {

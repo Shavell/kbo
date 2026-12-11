@@ -232,16 +232,8 @@ func TestIntegrationAMissingBucketIsUnavailable(t *testing.T) {
 }
 
 func TestAnUnreachableServerIsUnavailable(t *testing.T) {
-	// A port nothing listens on: reserved, then released.
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	l.Close()
-
 	cfg := validConfig()
-	cfg.Endpoint = "http://" + addr
+	cfg.Endpoint = "http://" + storetest.UnreachableAddress(t)
 	s, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
