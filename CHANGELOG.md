@@ -68,6 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     readable by older versions and by `zstd`.
   - The KubeBench plugin's "New backup", "New restore" and "Restore
     objects or files…" forms take an optional bandwidth.
+  - The MCP tools `create_backup` and `create_restore` take `bandwidth`
+    and `priorityClassName`, checked as the CRDs check them.
 - `make e2e-limits` (`test/e2e/limits.sh`): a backup and a restore of
   200 MiB at `10Mi` take about 20 s each, and agent pods carry the
   resources, priority class and share they were given.

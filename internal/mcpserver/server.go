@@ -87,6 +87,8 @@ func New(opts Options) *mcp.Server {
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false), OpenWorldHint: new(false)},
 		Description: "Creates a Backup to a storage. By default it holds the datastore, every object and every volume; " +
 			"namespaces and parts can be narrowed, and applications limit it to workloads or Helm releases and what they need. " +
+			"bandwidth bounds what its agents transfer together and priorityClassName sets their pods' priority, " +
+			"so that the backup does not saturate the network, the storage or the nodes. " +
 			"Returns the Backup's name; poll get_backup for the result."}, t.createBackup)
 	mcp.AddTool(s, &mcp.Tool{Name: "create_restore", Title: "Restore a backup",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(false)},
@@ -94,6 +96,7 @@ func New(opts Options) *mcp.Server {
 			"everything else. Existing objects are skipped unless existingResourcePolicy is Update. " +
 			"objects restores only the named objects; volumeItems only some claims, or some paths of a claim, " +
 			"into the claim or another one (targetClaim, targetPath); files that exist are replaced only with overwrite. " +
+			"bandwidth and priorityClassName limit the run as for create_backup. " +
 			"Only call it when the user asked for a restore."}, t.createRestore)
 	mcp.AddTool(s, &mcp.Tool{Name: "set_schedule_suspended", Title: "Suspend or resume a schedule",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true, OpenWorldHint: new(false)},

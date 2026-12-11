@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -311,6 +312,90 @@ func TestCreateSelectiveRestore(t *testing.T) {
 		if msg := call(t, s, "create_restore", bad, nil); msg == "" {
 			t.Errorf("create_restore %v was accepted", bad)
 		}
+	}
+}
+
+// The limits of a run: a bandwidth as the CRDs take it (a quantity of at
+// least 64Ki) and a priority class, for a backup, a restore and a
+// selective restore alike; anything else is refused before an object is
+// created.
+func TestCreateWithLimits(t *testing.T) {
+	s, c := connect(t, true, storage, backup("done", "s3", kbov1.BackupCompleted, t0, nil))
+	limits := map[string]any{"bandwidth": "50Mi", "priorityClassName": "kbo-low"}
+	with := func(args map[string]any) map[string]any {
+		for k, v := range limits {
+			args[k] = v
+		}
+		return args
+	}
+	check := func(what string, bandwidth *resource.Quantity, priorityClass string) {
+		t.Helper()
+		if bandwidth == nil || bandwidth.String() != "50Mi" || priorityClass != "kbo-low" {
+			t.Errorf("%s: bandwidth %v, priority class %q; want 50Mi and kbo-low", what, bandwidth, priorityClass)
+		}
+	}
+
+	if msg := call(t, s, "create_backup", with(map[string]any{"storage": "s3", "name": "slow"}), nil); msg != "" {
+		t.Fatal(msg)
+	}
+	var b kbov1.Backup
+	if err := c.Get(context.Background(), types.NamespacedName{Name: "slow"}, &b); err != nil {
+		t.Fatal(err)
+	}
+	check("backup", b.Spec.Bandwidth, b.Spec.PriorityClassName)
+
+	for name, args := range map[string]map[string]any{
+		"slow-restore": {"backup": "done", "name": "slow-restore"},
+		"slow-files": {"backup": "done", "name": "slow-files", "manifests": false,
+			"volumeItems": []map[string]any{{"namespace": "shop", "claim": "data", "paths": []string{"db"}}}},
+	} {
+		if msg := call(t, s, "create_restore", with(args), nil); msg != "" {
+			t.Fatal(msg)
+		}
+		var r kbov1.Restore
+		if err := c.Get(context.Background(), types.NamespacedName{Name: name}, &r); err != nil {
+			t.Fatal(err)
+		}
+		check(name, r.Spec.Bandwidth, r.Spec.PriorityClassName)
+	}
+
+	// Without limits nothing is set.
+	if msg := call(t, s, "create_backup", map[string]any{"storage": "s3", "name": "free"}, nil); msg != "" {
+		t.Fatal(msg)
+	}
+	var free kbov1.Backup
+	if err := c.Get(context.Background(), types.NamespacedName{Name: "free"}, &free); err != nil {
+		t.Fatal(err)
+	}
+	if free.Spec.Bandwidth != nil || free.Spec.PriorityClassName != "" {
+		t.Errorf("a backup without limits has bandwidth %v and priority class %q", free.Spec.Bandwidth, free.Spec.PriorityClassName)
+	}
+
+	for _, bad := range []map[string]any{
+		{"bandwidth": "63Ki"}, {"bandwidth": "65535"}, {"bandwidth": "100m"}, {"bandwidth": "-50Mi"}, {"bandwidth": "fast"},
+		{"priorityClassName": "Low_Priority"},
+	} {
+		backupArgs, restoreArgs := map[string]any{"storage": "s3"}, map[string]any{"backup": "done"}
+		for k, v := range bad {
+			backupArgs[k], restoreArgs[k] = v, v
+		}
+		if msg := call(t, s, "create_backup", backupArgs, nil); msg == "" {
+			t.Errorf("create_backup with %v was accepted", bad)
+		}
+		if msg := call(t, s, "create_restore", restoreArgs, nil); msg == "" {
+			t.Errorf("create_restore with %v was accepted", bad)
+		}
+	}
+	var backups kbov1.BackupList
+	var restores kbov1.RestoreList
+	if err := c.List(context.Background(), &backups); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.List(context.Background(), &restores); err != nil {
+		t.Fatal(err)
+	}
+	if len(backups.Items) != 3 || len(restores.Items) != 2 {
+		t.Errorf("%d backups and %d restores, want 3 and 2: a refused call created one", len(backups.Items), len(restores.Items))
 	}
 }
 

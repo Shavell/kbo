@@ -10,8 +10,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
@@ -250,6 +252,9 @@ type CreateBackupInput struct {
 	TTL        string   `json:"ttl,omitempty" jsonschema:"how long to keep the backup, e.g. 720h; empty means no expiry"`
 	// Applications limit the backup to applications and what they need.
 	Applications []ApplicationInput `json:"applications,omitempty" jsonschema:"only these applications and what they need to run (ConfigMaps, Secrets, ServiceAccount, RBAC, claims, Services, routes...); the namespaces still narrow them; the datastore snapshot is left out unless datastore is true"`
+	// Limits of the run (spec.bandwidth, spec.priorityClassName).
+	Bandwidth         string `json:"bandwidth,omitempty" jsonschema:"bytes per second that all the run's agents transfer through the storage gateway together, a quantity such as 50Mi (MiB/s) or 100M (MB/s), at least 64Ki; empty means no limit. A limit makes the run take longer"`
+	PriorityClassName string `json:"priorityClassName,omitempty" jsonschema:"PriorityClass of the run's agent pods; empty for the operator's default"`
 }
 
 // ApplicationInput names one application: a workload, or a Helm release.
@@ -278,6 +283,29 @@ func (a ApplicationInput) application() (kbov1.Application, error) {
 		a.Namespace, a.Name, a.Kind)
 }
 
+// minBandwidth is the least spec.bandwidth of a Backup or a Restore the
+// CRDs accept.
+var minBandwidth = resource.MustParse("64Ki")
+
+// runLimits checks the limits of a run as the CRDs do, and returns the
+// bandwidth (nil for none) and the priority class.
+func runLimits(bandwidth, priorityClass string) (*resource.Quantity, string, error) {
+	var q *resource.Quantity
+	if bandwidth != "" {
+		parsed, err := resource.ParseQuantity(bandwidth)
+		if err != nil || parsed.Cmp(minBandwidth) < 0 {
+			return nil, "", fmt.Errorf("bandwidth %q: want bytes per second as a quantity of at least 64Ki, such as 50Mi", bandwidth)
+		}
+		q = &parsed
+	}
+	if priorityClass != "" {
+		if problems := validation.IsDNS1123Subdomain(priorityClass); len(problems) > 0 {
+			return nil, "", fmt.Errorf("priorityClassName %q: %s", priorityClass, problems[0])
+		}
+	}
+	return q, priorityClass, nil
+}
+
 // Created names the object a tool created.
 type Created struct {
 	Kind string `json:"kind"`
@@ -297,6 +325,10 @@ func (t *tools) createBackup(ctx context.Context, _ *mcp.CallToolRequest, in Cre
 		Spec:       kbov1.BackupSpec{StorageRef: kbov1.StorageReference{Name: in.Storage}},
 	}
 	b.Spec.Etcd.Enabled, b.Spec.Manifests.Enabled, b.Spec.Volumes.Enabled = in.Datastore, in.Manifests, in.Volumes
+	var err error
+	if b.Spec.Bandwidth, b.Spec.PriorityClassName, err = runLimits(in.Bandwidth, in.PriorityClassName); err != nil {
+		return nil, Created{}, err
+	}
 	if len(in.Namespaces) > 0 {
 		b.Spec.Manifests.IncludedNamespaces = in.Namespaces
 		b.Spec.Volumes.IncludedNamespaces = in.Namespaces
@@ -341,6 +373,9 @@ type CreateRestoreInput struct {
 	Objects     []ObjectInput     `json:"objects,omitempty" jsonschema:"restore only these objects of the backup (list_backup_contents with manifests lists them), with their namespace and what they need; namespaces still narrow them; with volumes on, the data of the named claims is restored too"`
 	VolumeItems []VolumeItemInput `json:"volumeItems,omitempty" jsonschema:"restore only these claims of the backup, each whole or only some paths, into its own claim or another one"`
 	Overwrite   bool              `json:"overwrite,omitempty" jsonschema:"let restored files replace files that exist; without it a whole volume is restored only into an empty claim, and paths only where nothing exists"`
+	// Limits of the run (spec.bandwidth, spec.priorityClassName).
+	Bandwidth         string `json:"bandwidth,omitempty" jsonschema:"bytes per second that all the run's agents transfer through the storage gateway together, a quantity such as 50Mi (MiB/s) or 100M (MB/s), at least 64Ki; empty means no limit. A limit makes the run take longer"`
+	PriorityClassName string `json:"priorityClassName,omitempty" jsonschema:"PriorityClass of the run's agent pods; empty for the operator's default"`
 }
 
 // ObjectInput names one object of a backup.
@@ -401,17 +436,23 @@ func (t *tools) createRestore(ctx context.Context, _ *mcp.CallToolRequest, in Cr
 	if err != nil {
 		return nil, Created{}, err
 	}
+	bandwidth, priorityClass, err := runLimits(in.Bandwidth, in.PriorityClassName)
+	if err != nil {
+		return nil, Created{}, err
+	}
 	if len(items) > 0 && in.Volumes != nil && !*in.Volumes {
 		return nil, Created{}, errors.New("volumeItems need volumes on")
 	}
 	r := &kbov1.Restore{
 		ObjectMeta: metav1.ObjectMeta{Name: cmp.Or(in.Name, t.generatedName(in.Backup))},
 		Spec: kbov1.RestoreSpec{
-			BackupRef:        kbov1.BackupReference{Name: in.Backup},
-			NamespaceFilter:  kbov1.NamespaceFilter{IncludedNamespaces: in.Namespaces},
-			NamespaceMapping: in.NamespaceMapping,
-			Manifests:        kbov1.ManifestsRestoreSpec{Enabled: in.Manifests, ExistingResourcePolicy: policy},
-			Volumes:          kbov1.VolumesRestoreSpec{Enabled: in.Volumes, Overwrite: in.Overwrite, Items: items},
+			BackupRef:         kbov1.BackupReference{Name: in.Backup},
+			Bandwidth:         bandwidth,
+			PriorityClassName: priorityClass,
+			NamespaceFilter:   kbov1.NamespaceFilter{IncludedNamespaces: in.Namespaces},
+			NamespaceMapping:  in.NamespaceMapping,
+			Manifests:         kbov1.ManifestsRestoreSpec{Enabled: in.Manifests, ExistingResourcePolicy: policy},
+			Volumes:           kbov1.VolumesRestoreSpec{Enabled: in.Volumes, Overwrite: in.Overwrite, Items: items},
 		},
 	}
 	for _, o := range in.Objects {
