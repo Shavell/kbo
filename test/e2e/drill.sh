@@ -18,7 +18,8 @@
 #      from the final backup (clusterResources All): PostgreSQL passes
 #      amcheck and holds exactly the final rows, the files are identical,
 #      every other object is back without its old identity, and the
-#      workloads become ready;
+#      workloads become ready; kbo's own schedule stays out of the
+#      restore, and comes back only from a Restore that names its type;
 #   5. an older backup of the series is restored into another namespace:
 #      its database recovers, passes amcheck and holds exactly the rows the
 #      final database has up to its newest one, written before its
@@ -369,6 +370,9 @@ k -n pg get configmaps,secrets,services,deployments,widgets.drill.kbo.test -o js
   fail "restored owned objects next to their owners: $(k -n pg get replicasets,pods --no-headers)"
 ! k -n pg get job ticker >/dev/null 2>&1 || fail "the writer Job is back although it was deleted before the final backup"
 echo "database $(head -1 "$work/db-restored.txt"), $(wc -l <"$work/files-restored.txt") files and $(jq -s "map(length) | add" "$work/objects-b.json") objects equal"
+# kbo's own objects are in the backup, but a full restore leaves them out.
+[[ -f "$work/manifests/cluster/kbo.kubebench.io/backupschedules/drill.yaml" ]] || fail "the backup does not hold the schedule"
+! k get backupschedule drill >/dev/null 2>&1 || fail "a restore with clusterResources All brought back kbo's schedule"
 
 log "restore the older backup $mid into pg-old"
 k apply -f - >/dev/null <<EOF
@@ -395,6 +399,24 @@ echo "older backup: $old_rows rows up to id $old_max, the newest at $old_ts; tab
 awk -v t="$old_ts" -v a="$frozen_from" -v b="$frozen_at" 'BEGIN { exit !(t >= a - 2 && t <= b + 1) }' ||
   fail "the newest row of the older backup ($old_ts) was not written right before its freeze ($frozen_from to $frozen_at)"
 k -n pg-old logs deploy/postgres | grep -E 'not properly shut down|redo done|ready to accept' | head -5 || true
+
+log "restore the schedule, named by its type"
+k apply -f - >/dev/null <<EOF
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: Restore
+metadata: {name: dr-schedules}
+spec:
+  backupRef: {name: $final}
+  manifests:
+    clusterResources: All
+    includedResources: [backupschedules.kbo.kubebench.io]
+  volumes: {enabled: false}
+EOF
+finished restore dr-schedules 300
+k patch backupschedule drill --type merge -p '{"spec":{"suspend":true}}' >/dev/null 2>&1 ||
+  fail "a Restore that names the schedules' type did not bring the schedule back"
+[[ "$(k get backupschedule drill -o jsonpath='{.metadata.labels.kbo\.kubebench\.io/restore}')" == dr-schedules ]] ||
+  fail "the restored schedule lacks the restore label"
 
 log "PASS"
 cat "$work/runs.txt"

@@ -231,26 +231,25 @@ A storage that cannot be used is `Unavailable`; only a new storage
 whose gateway is being created shows `Pending` first, for one look of
 the operator (about 15 seconds), and then `Unavailable` with
 `The storage gateway is starting` until its gateway is ready. The message is
-also in the `Ready` condition, and a storage that was ready records a
-Warning Event with it when it stops being ready.
+also in the `Ready` condition. A Warning Event with it is recorded when
+a ready storage stops being ready, and when the storage gets a problem
+of its own (any reason but `GatewayNotReady`), also when it was never
+ready.
 
-A gateway whose probe fails is not ready, so the operator cannot ask
-it for the error: as long as the probe fails, the storage says
-`The storage gateway is starting` (reason `GatewayNotReady`), while the
-gateway pod runs but stays `0/1` ready. The probe's error is then only
-in the gateway's log:
+A gateway whose probe fails runs but stays `0/1` ready. The operator
+asks its pod for the probe's error directly, so the storage says
+`The storage cannot be used: <probe error>` (reason
+`StorageUnavailable`) from the first probe on, whether the probe fails
+from the gateway's start (wrong credentials, a missing bucket) or
+later. The gateway's log has the same error:
 
 ```bash
-kubectl -n kbo-system get pods -l kbo.kubebench.io/storage=<storage>
+kubectl get backupstorage <storage> -o wide
 kubectl -n kbo-system logs deploy/kbo-gateway-<storage> | grep 'storage probe failed' | tail -1
 ```
 
-The status shows the probe's error itself
-(`The storage cannot be used: …`, reason `StorageUnavailable`) only
-while a failing gateway is still ready: for up to about 30 seconds after
-a ready storage starts to fail, and only if the operator looks at it
-then. The Warning Event of that moment then has that reason; usually
-it has `GatewayNotReady`.
+The status says `The storage gateway is starting` only while the
+gateway pod does not run or does not answer yet.
 
 ### A Secret is missing or incomplete
 
@@ -287,8 +286,8 @@ them up without a restart.
 for example `FailedMount: …` for an NFS export or
 `cannot be scheduled: …` for a claim; or the storage stays at
 `The storage gateway is starting` while the gateway pod restarts. (A
-pod that runs without restarts but is not ready has a failing probe:
-see [Storages](#storages).)
+pod that runs without restarts but is not ready has a failing probe,
+and the storage shows its error: see [Storages](#storages).)
 
 **Cause.** The pod cannot mount the export or the claim, cannot be
 placed, or exits at start. A gateway that exits logs why, for example
@@ -302,9 +301,9 @@ entries below.
 ### S3: access denied, wrong bucket or endpoint
 
 **Symptom.** The storage stays `Unavailable` with
-`The storage gateway is starting`, and the gateway's log has
-`storage probe failed` with one of these errors
-([above](#storages)):
+`The storage cannot be used: <error>` (reason `StorageUnavailable`,
+[above](#storages)), and the gateway's log has `storage probe failed`
+with the same error, one of:
 
 - `write: storage access denied: … (AccessDenied)`
   (also `InvalidAccessKeyId`, `SignatureDoesNotMatch`, `ExpiredToken`)
@@ -366,9 +365,9 @@ gateway.
 ### NFS: mount fails or writes are refused
 
 **Symptom.** `The storage gateway does not start: FailedMount: …`, or
-the storage stays `Unavailable` with `The storage gateway is starting`
-and the gateway logs `storage probe failed` with
-`write: storage access denied: …: permission denied`. When the prefix
+the storage stays `Unavailable` with
+`The storage cannot be used: write: storage access denied: …: permission denied`
+(the gateway logs it as `storage probe failed`). When the prefix
 directory does not exist yet, the gateway instead restarts and logs
 `kbo gateway: storage directory: …: permission denied`.
 
@@ -401,9 +400,8 @@ the gateway runs.
 ### A claim as storage: permission denied
 
 **Symptom.** A `pvc` storage stays `Unavailable` with
-`The storage gateway is starting`, and the gateway logs
-`storage probe failed` with
-`write: storage access denied: …: permission denied`, or, when the
+`The storage cannot be used: write: storage access denied: …: permission denied`
+(the gateway logs it as `storage probe failed`), or, when the
 prefix directory does not exist yet, restarts and logs
 `kbo gateway: storage directory: …: permission denied`.
 
@@ -437,23 +435,34 @@ storage in one family.
 - an `ImportFailed` Event
   `Backup <backup> cannot be imported: cannot decrypt the object backups/<backup>/kbo-backup.json: identity did not match any of the recipients: …`
   (with several identities: `no identity matched any of the recipients`);
-- an `ImportFailed` Event for every backup with
-  `Backup <backup> cannot be imported: invalid backup index: invalid character 'a' looking for beginning of value`,
-  while the storage is `Ready` and `ENCRYPTED` is empty;
+- the storage is `Unavailable` with reason `EncryptionKeyMissing` and
+  `The storage holds encrypted backups (<n> found), but this BackupStorage has no key: set spec.encryption with the key that encrypted them`,
+  and `ENCRYPTED` is empty;
 - `cannot decrypt the object <key>: the object is not encrypted, and this storage reads only encrypted objects`;
-- `kbo storage list` shows `invalid backup index: …` in its `NOTE`
-  column for every backup.
+- `kbo storage list` shows `encrypted: pass --age-identity with the key that encrypted it`
+  in its `NOTE` column, and `show`, `verify` and `download` fail with
+  `backup <backup> is encrypted: pass --age-identity <file> with the key that encrypted it`.
 
 **Cause.** The identity is not one the backups were encrypted to; the
 BackupStorage has no `spec.encryption` although the backups are
-encrypted, so it reads their ciphertext (an age file starts with `a`);
-the storage has `encryption.readUnencrypted: false` and holds objects
+encrypted, so its gateway returns their ciphertext (an age file); the
+storage has `encryption.readUnencrypted: false` and holds objects
 written before encryption was turned on (or planted by someone who may
 write to the storage); `kbo storage` was run without `--age-identity`.
 
+A storage without `spec.encryption` checks the indexes of the backups
+it would import (those this cluster has no Backup object for) at each
+scan. When one is an age file, the storage is not ready until the key
+is set or no such backup is left: backups to it wait, as for any
+storage that is not ready, rather than write unencrypted backups next
+to encrypted ones. Before 0.6.2 such a storage was `Ready`, and each
+backup failed its import with
+`invalid backup index: invalid character 'a' looking for beginning of value`.
+
 **Fix.** Add the old identity as a second line of `identity`. Give the
 BackupStorage the `encryption.secretRef` of the storage that wrote the
-backups. Set `readUnencrypted: false` only once every backup is
+backups; the storage scans again as soon as its gateway restarted with
+the key. Set `readUnencrypted: false` only once every backup is
 encrypted. Pass `--age-identity <file>` to `kbo storage`.
 
 ### kbo storage refuses --encrypted-only
@@ -603,7 +612,8 @@ of an `External` etcd do not fit. A distribution set explicitly (not
 
 **Fix.** Check the node labels and `spec.etcd`; for `External`, check
 the endpoints and the Secret with `ca.crt`, `tls.crt` and `tls.key`.
-kubeadm detection was not tested on a real cluster.
+kubeadm is detected by the etcd static Pod (`component=etcd`,
+`tier=control-plane` in `kube-system`), as on kind (`make e2e-kubeadm`).
 
 ### An application cannot be found
 
@@ -669,8 +679,8 @@ completed claim is deleted when the run ends, so read its log
 
 ### Hooks fail
 
-**Symptom.** A hook is `Failed` with a message and, except for invalid
-annotations, a `HookFailed` Event
+**Symptom.** A hook is `Failed` with a message and one `HookFailed`
+Event
 `The <pre-backup|post-backup> hook of pod <namespace>/<pod> failed: <reason>`.
 Common reasons:
 
@@ -679,8 +689,8 @@ Common reasons:
 - `the pod is not running (phase <phase>)`,
   `the pod no longer exists`,
   `the pod was replaced by another of the same name after the run was planned`
-- `invalid hook annotations: …` (in the status only, when the run is
-  planned), for example
+- `invalid hook annotations: …` (when the run is planned, for each
+  hook of the pod), for example
   `kbo.kubebench.io/hook-timeout must be between 1s and 24h0m0s, not <duration>`
   or `kbo.kubebench.io/hook-container names no container of the pod: "<name>"`
 - `exec in pod <namespace>/<pod>: …` (see
@@ -862,6 +872,23 @@ rights when `rbac.restore` is `false`. Existing objects are skipped
 **Fix.** The report of each stage lists every object with its outcome,
 failures first: `restores/<restore>/report-<stage>.json` in the storage.
 Fix the cause and restore again with `existingResourcePolicy: Skip`.
+
+### A completed restore has warnings
+
+**Symptom.** The Restore is `Completed` with `warnings` above 0 and the
+message
+`manifests: the report could not be written: the storage is read-only`
+(in `status.manifests.message` too), or another reason after
+`the report could not be written: `.
+
+**Cause.** Each stage writes its report to
+`restores/<restore>/report-<stage>.json` in the storage. A `readOnly`
+storage, as in a disaster recovery, takes no report: each stage counts
+a warning. The objects and volumes are restored all the same.
+
+**Fix.** None needed on a read-only storage; the outcome of each object
+is then only in the counts of `status.manifests`. Restore from a storage
+that is not read-only to keep the reports.
 
 ### componentstatuses fail to restore
 

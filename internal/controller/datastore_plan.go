@@ -19,6 +19,10 @@ const (
 	labelControlPlane = "node-role.kubernetes.io/control-plane"
 	labelMaster       = "node-role.kubernetes.io/master"
 	labelEtcdRole     = "node-role.kubernetes.io/etcd"
+	// The labels kubeadm gives the static Pods of the control plane.
+	labelComponent   = "component"
+	labelTier        = "tier"
+	tierControlPlane = "control-plane"
 
 	k3sServerDir  = "/var/lib/rancher/k3s/server"
 	rke2ServerDir = "/var/lib/rancher/rke2/server"
@@ -61,7 +65,7 @@ func planDatastore(ctx context.Context, reader client.Reader, spec *kbov1.EtcdBa
 	var etcdPods corev1.PodList
 	if distribution == kbov1.EtcdAuto || distribution == kbov1.EtcdKubeadm {
 		if err := reader.List(ctx, &etcdPods, client.InNamespace("kube-system"),
-			client.MatchingLabels{"component": "etcd", "tier": "control-plane"}); err != nil {
+			client.MatchingLabels{labelComponent: "etcd", labelTier: tierControlPlane}); err != nil {
 			return nil, fmt.Errorf("list etcd pods: %w", err)
 		}
 	}
@@ -234,13 +238,21 @@ func nodeReady(n *corev1.Node) bool {
 }
 
 // clusterDistribution names the distribution of the cluster for the
-// backup's status, from the nodes' kubelet versions.
-func clusterDistribution(nodes []corev1.Node) string {
+// backup's status: k3s and RKE2 by the nodes' kubelet versions, kubeadm by
+// the static Pods of its control plane, the pods of kube-system labelled
+// tier=control-plane (controlPlanePods), of which the API server or etcd
+// must be one.
+func clusterDistribution(nodes []corev1.Node, controlPlanePods []corev1.Pod) string {
 	switch {
 	case kubeletBuild(nodes, "+k3s"):
 		return "k3s"
 	case kubeletBuild(nodes, "+rke2"):
 		return "rke2"
+	case slices.ContainsFunc(controlPlanePods, func(p corev1.Pod) bool {
+		component := p.Labels[labelComponent]
+		return p.Labels[labelTier] == tierControlPlane && (component == "kube-apiserver" || component == "etcd")
+	}):
+		return "kubeadm"
 	}
 	return ""
 }

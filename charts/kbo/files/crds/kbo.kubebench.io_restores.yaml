@@ -172,7 +172,10 @@ spec:
                       object the backup does not hold counts as failed. Naming an object
                       of kube-system, kube-public, kube-node-lease or the operator
                       namespace restores it like naming the namespace in
-                      includedNamespaces. Empty restores every selected object.
+                      includedNamespaces; naming one of kbo's own objects (a
+                      BackupSchedule, a BackupStorage) restores it like naming its type in
+                      includedResources, for that object alone. Empty restores every
+                      selected object.
                     items:
                       description: ObjectReference names one object of a backup.
                       properties:
@@ -620,7 +623,9 @@ spec:
                     format: int32
                     type: integer
                   message:
-                    description: Message explains a failed or skipped part.
+                    description: |-
+                      Message explains a failed or skipped part, or the warnings of one
+                      that failed nothing (a report that could not be written).
                     type: string
                   phase:
                     description: Phase of the object restore.
@@ -651,8 +656,9 @@ spec:
                     type: integer
                 type: object
               message:
-                description: Message explains a failure or the reason the restore
-                  waits.
+                description: |-
+                  Message explains a failure or the reason the restore waits; for a
+                  restore that failed nothing, its warnings.
                 type: string
               observedGeneration:
                 description: ObservedGeneration is the generation the status was computed

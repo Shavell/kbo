@@ -113,14 +113,22 @@ serviceMonitor:
 
 # PrometheusRule (monitoring.coreos.com/v1) with alerts on kbo's metrics:
 # a failed scheduled backup, a schedule without a recent completed backup,
-# a schedule that never succeeded, a storage that is not ready. Needs its
-# CRD and metrics.enabled.
+# a schedule that never succeeded, a storage that is not ready, and no
+# metrics at all (the manager is down). Needs its CRD and metrics.enabled.
 prometheusRule:
   enabled: false
   labels: {}
   severity: warning
-  # A schedule's newest completed backup may be this old before it alerts
-  # (default 26 hours: a daily schedule plus a margin).
+  # KboBackupTooOld: a schedule's newest completed backup may be as old as
+  # its interval (the longest time between two of its runs) times
+  # backupAgeFactor plus backupAgeGraceSeconds, and never less than
+  # maxBackupAgeSeconds. With the defaults: 26 hours for a daily or more
+  # frequent schedule, 7 days and 2 hours for a weekly one. Factor and
+  # grace 0 make maxBackupAgeSeconds the limit of every schedule.
+  backupAgeFactor: 1
+  backupAgeGraceSeconds: 7200
+  # The least age that alerts, and how long a schedule may run without any
+  # completed backup (KboScheduleNeverSucceeded).
   maxBackupAgeSeconds: 93600
 
 # The MCP server: kbo's tools for AI assistants (list and describe

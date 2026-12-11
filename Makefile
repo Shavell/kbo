@@ -31,7 +31,7 @@ PROMTOOL       := go run github.com/prometheus/prometheus/cmd/promtool@v0.316.0
 
 SHELL_SCRIPTS := $(wildcard scripts/*.sh test/e2e/*.sh test/e2e/nfs-server/*.sh) test/e2e/gcs-token/cgi-bin/token
 
-.PHONY: help version generate build test test-race fuzz lint vuln chart-lint alert-test manifests image e2e e2e-datastore e2e-snapshots e2e-incremental e2e-drill e2e-upgrade e2e-chaos e2e-app e2e-destinations e2e-limits e2e-selective-restore clean
+.PHONY: help version generate build test test-race fuzz lint vuln chart-lint alert-test manifests image e2e e2e-datastore e2e-kubeadm e2e-snapshots e2e-incremental e2e-drill e2e-upgrade e2e-chaos e2e-app e2e-destinations e2e-limits e2e-selective-restore clean
 
 ##@ General
 
@@ -96,10 +96,14 @@ chart-lint: ## Lint and render the chart with every values file in charts/kbo/ci
 	@# values that chart did not have; their defaults must still hold.
 	helm template kbo charts/kbo -n kbo-system --kube-version 1.35.0 --set rbac.hooks=null | grep -q 'resources: \[pods/exec\]' || \
 	  { echo "rbac.hooks unset does not default to true"; exit 1; }
+	helm template kbo charts/kbo -n kbo-system --kube-version 1.35.0 --set prometheusRule.enabled=true \
+	  --set prometheusRule.backupAgeFactor=null --set prometheusRule.backupAgeGraceSeconds=null | \
+	  grep -q 'kbo_schedule_interval_seconds) \* 1 + 7200$$' || \
+	  { echo "prometheusRule.backupAgeFactor and backupAgeGraceSeconds unset do not default to 1 and 7200"; exit 1; }
 	scripts/render-manifests.sh --check
 
 alert-test: ## Check the chart's alert rules and run their unit tests (test/alerts)
-	helm template kbo charts/kbo --kube-version 1.35.0 --set prometheusRule.enabled=true \
+	helm template kbo charts/kbo -n kbo-system --kube-version 1.35.0 --set prometheusRule.enabled=true \
 	  --show-only templates/prometheusrule.yaml | \
 	  python3 -c 'import sys, yaml; d = yaml.safe_load(sys.stdin); yaml.safe_dump({"groups": d["spec"]["groups"]}, sys.stdout)' \
 	  >test/alerts/rules.yaml
@@ -110,6 +114,9 @@ e2e: ## Run the end-to-end test on k3d (needs docker, k3d, kubectl, helm)
 
 e2e-datastore: ## Run the datastore restore procedures (SQLite, embedded etcd) on k3d
 	test/e2e/datastore-restore.sh
+
+e2e-kubeadm: ## Run the kubeadm test (datastore backup and restore, a claim restored) on kind (needs kind)
+	test/e2e/kubeadm.sh
 
 e2e-snapshots: ## Run the volume snapshot test with the CSI hostpath driver on k3d
 	test/e2e/snapshots.sh

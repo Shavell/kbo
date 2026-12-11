@@ -61,6 +61,8 @@ var plurals = map[string]string{
 	"IngressClass":                   "ingressclasses",
 	"ComponentStatus":                "componentstatuses",
 	"Widget":                         "widgets",
+	"BackupStorage":                  "backupstorages",
+	"BackupSchedule":                 "backupschedules",
 }
 
 // defaultResources is what the fake cluster serves unless a test says

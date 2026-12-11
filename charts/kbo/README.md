@@ -14,7 +14,7 @@ kubectl create namespace kbo-system
 # control-plane node; the namespace must admit it.
 kubectl label namespace kbo-system pod-security.kubernetes.io/enforce=privileged
 
-helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.6.1 --namespace kbo-system
+helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.6.2 --namespace kbo-system
 kubectl -n kbo-system rollout status deploy/kbo
 ```
 
@@ -62,7 +62,8 @@ when its `deletionPolicy` is `Delete` and the operator still runs.
 | `serviceMonitor.labels` | `{}` | Labels the Prometheus instance selects ServiceMonitors by |
 | `serviceMonitor.interval` | `""` | Scrape interval; empty keeps the Prometheus default |
 | `prometheusRule.enabled` | `false` | Create a PrometheusRule with kbo's alerts (needs its CRD and `metrics.enabled`) |
-| `prometheusRule.labels`, `severity`, `maxBackupAgeSeconds` | `{}`, `warning`, `93600` | Rule labels, alert severity, the age of the newest completed backup that alerts |
+| `prometheusRule.labels`, `severity` | `{}`, `warning` | Rule labels, alert severity |
+| `prometheusRule.backupAgeFactor`, `backupAgeGraceSeconds`, `maxBackupAgeSeconds` | `1`, `7200`, `93600` | A schedule alerts when its newest completed backup is older than its interval times the factor plus the grace, and than `maxBackupAgeSeconds` |
 | `mcp.enabled` | `false` | Run the MCP server for AI assistants (`kbo mcp` over HTTP at `/mcp`, behind a bearer token) |
 | `mcp.allowWrite` | `false` | Add the tools that take backups, start restores, suspend schedules and delete backups |
 | `mcp.storageContents` | `false` | Let `list_backup_contents` list the objects and files inside a backup, read through the gateways with read-only tokens (grants `get` on the Secret `kbo-read-access`, whose keys read every backup in full) |

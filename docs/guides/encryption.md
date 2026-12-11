@@ -318,7 +318,7 @@ A restore applies what the backup holds with `cluster-admin` rights.
   recovery key works. It ends with `Backup <backup>: all <n> parts
   verified`.
 - Without `--age-identity` the same list shows
-  `invalid backup index: invalid character 'a' looking for beginning of value`
+  `encrypted: pass --age-identity with the key that encrypted it`
   for every encrypted backup: the index is ciphertext.
 - A test restore into another namespace completes
   ([deployment.md](../deployment.md#into-another-namespace)).
@@ -340,6 +340,9 @@ A restore applies what the backup holds with `cluster-admin` rights.
 - A storage shared by several clusters with one key: every cluster that
   has the identity reads every backup. Use a key per cluster, or per
   prefix, where that matters.
+- A BackupStorage without `encryption` over a prefix of encrypted
+  backups is not ready (reason `EncryptionKeyMissing`) as soon as its
+  scan finds one it would import: set `spec.encryption` with the key.
 - `kubectl explain backupstorage.spec.encryption` still describes X25519
   keys only; post-quantum keys work as described here.
 

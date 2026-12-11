@@ -496,7 +496,8 @@ type ClusterInfo struct {
 	// +optional
 	KubernetesVersion string `json:"kubernetesVersion,omitempty"`
 
-	// Distribution is the detected Kubernetes distribution, when known.
+	// Distribution is the detected Kubernetes distribution, when known:
+	// k3s, rke2 or kubeadm.
 	// +optional
 	Distribution string `json:"distribution,omitempty"`
 }

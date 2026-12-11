@@ -143,7 +143,10 @@ type ManifestsRestoreSpec struct {
 	// object the backup does not hold counts as failed. Naming an object
 	// of kube-system, kube-public, kube-node-lease or the operator
 	// namespace restores it like naming the namespace in
-	// includedNamespaces. Empty restores every selected object.
+	// includedNamespaces; naming one of kbo's own objects (a
+	// BackupSchedule, a BackupStorage) restores it like naming its type in
+	// includedResources, for that object alone. Empty restores every
+	// selected object.
 	// +optional
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=1024
@@ -339,7 +342,8 @@ type ManifestsRestoreStatus struct {
 	// +optional
 	Phase ComponentPhase `json:"phase,omitempty"`
 
-	// Message explains a failed or skipped part.
+	// Message explains a failed or skipped part, or the warnings of one
+	// that failed nothing (a report that could not be written).
 	// +optional
 	Message string `json:"message,omitempty"`
 
@@ -462,7 +466,8 @@ type RestoreStatus struct {
 	// +optional
 	Phase RestorePhase `json:"phase,omitempty"`
 
-	// Message explains a failure or the reason the restore waits.
+	// Message explains a failure or the reason the restore waits; for a
+	// restore that failed nothing, its warnings.
 	// +optional
 	Message string `json:"message,omitempty"`
 

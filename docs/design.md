@@ -135,7 +135,12 @@ kbo-probe/<random>                                written and removed by probes
   (`layout.Artifact`) is written after the last chunk and lists the
   chunks; without it the directory is not an artifact. A writer first
   clears its directory, so a retry never leaves chunks the descriptor does
-  not list.
+  not list. A directory that holds a descriptor is a finished artifact,
+  and a writer refuses it without changing anything: an agent pod of a
+  part that finished long ago may run again (every datastore snapshot
+  holds its own agent pod, running; after a restore from it the kubelet
+  finds that pod again), and its data must not replace what a finished
+  backup stored.
 - **Index** (`layout.Index`): the Backup object (metadata, spec, status)
   as it was when the run finished. It is written last and is the commit
   marker: a backup exists for readers when its index exists.
@@ -256,7 +261,22 @@ Package `internal/gateway`; the package comment lists the protocol.
   no reconcile for longer.
 - `/readyz` is the pod's readiness probe: 200 when the last storage probe
   (write, read back, delete a small object; list only for a read-only
-  storage) succeeded. `/v1/status` returns the probe's error to the manager.
+  storage) succeeded. It needs no token and so says nothing more than
+  `ready` or `not ready`. `/v1/status` returns the probe's error, to an
+  admin token without a prefix only (the manager's).
+- **Status of a gateway that is not ready**: the manager asks for
+  `/v1/status` through the Service, as agents reach the gateway; a
+  storage is ready only when that answers ready. While its probe fails,
+  a gateway is not ready and its Service has no endpoint: the manager
+  then asks the running gateway pod at its own address
+  (`<pod IP>:8443`), still over TLS and with the certificate checked
+  against the Service's name it is issued for, and reports the probe's
+  error. A pod that answers before its first probe ended, or ready
+  before its Service leads to it, is still starting. Agents and other
+  readers keep using the Service, which leads only to a ready gateway:
+  nothing reaches a gateway that is not ready but the manager's status
+  call. (Publishing the Service's not-ready addresses would let every
+  client reach such a gateway.)
 - **NFS**: the manager creates a PersistentVolume
   `kbo-gateway-<storage>-<hash>` (`nfs` source, the spec's `mountOptions`,
   reclaim policy `Retain`, capacity nominal) and a pre-bound claim in the
@@ -586,11 +606,15 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
   longer running or lost the annotation. A timeout ends the exec stream,
   not the command: the process goes on in the container until it ends by
   itself. A failed hook's message holds the reason and the end of its
-  output (at most 2 KiB; the volume's message at most 1 KiB) and a
-  `Warning` Event `HookFailed` is emitted; the output is never logged.
-  Invalid annotations fail the pod's hooks when the run is planned
-  (`invalid hook annotations: …`, no Event), with the policy `Fail` when
-  `hook-on-error` is the invalid one. A `Continue` failure and every
+  output (at most 2 KiB; the volume's message at most 1 KiB) and one
+  `Warning` Event `HookFailed` is emitted per failed hook (also when a
+  reconcile reads a stale status and records the failure again), with
+  the action `PreBackupHook` or `PostBackupHook` and the pod as its
+  related object, so that the event recorder does not fold the failures
+  of different hooks into one Event; the output is never logged. Invalid annotations fail the pod's hooks when
+  the run is planned (`invalid hook annotations: …`, with the Event of
+  each of its hooks once the start of the run is stored), with the
+  policy `Fail` when `hook-on-error` is the invalid one. A `Continue` failure and every
   failed post-backup hook count as warnings of the backup; a post-backup
   hook never fails a volume.
 - **Order of hooks**: the pre-backup hook of a pod runs once, before the
@@ -790,6 +814,22 @@ objects needs it); the binding exists only when the chart value
   provisioned PersistentVolumes bound to restored claims; `All` everything
   that passes the resource filter; `None` only Namespaces.
   Dynamically provisioned PersistentVolumes are never restored.
+- **kbo's own objects**, every kind of the group `kbo.kubebench.io`
+  (BackupStorages and BackupSchedules; Backups and Restores are never
+  exported) and the CustomResourceDefinitions `*.kbo.kubebench.io`, are
+  exported like any object but restored only when `includedResources`
+  names their resource type itself (`backupschedules.kbo.kubebench.io`,
+  `backupschedules`, `customresourcedefinitions`; a wildcard does not
+  count), with the cluster-resource policy that selects them. They
+  belong to the operator that runs the restore, as it is configured
+  now: a storage or a schedule from a backup describes the cluster as it
+  was (a schedule brought back onto a read-only storage fails every
+  run), and the definitions of an older kbo would replace the current
+  ones with `Update`. A kbo object that `manifests.includedObjects` names
+  counts as one whose type is named, for that object alone (a named
+  cluster-scoped object needs only `Auto`, below); the definitions of
+  kbo's kinds are not restored as what it needs, only when they are
+  named themselves.
 - **Named objects** (`manifests.includedObjects`: `group`, where `core`
   is the core group and empty any group; `kind`, in any case;
   `namespace`, before the mapping; `name`): an object is restored when
@@ -816,7 +856,11 @@ objects needs it); the binding exists only when the chart value
   object with server-side apply (field manager `kbo`, forced).
 - A refused object is counted as failed with the API server's message and
   does not stop the run. The report (`layout.Report`) lists the outcome
-  per object, failures first, at most 20 000 entries.
+  per object, failures first, at most 20 000 entries. A report that
+  cannot be written (a read-only storage) is a warning, and the agent's
+  result says why (`the report could not be written: the storage is
+  read-only`); the manager keeps it in `status.manifests.message`, and
+  in `status.message` of a Restore that failed nothing.
 
 ### 5.6 Applications
 
@@ -942,13 +986,31 @@ cached.
    (§4), the NFS volume pair, the Deployment and the Service. The pod template carries a checksum of everything it depends
    on, so a change of credentials restarts the gateway.
 3. `Ready` follows the Deployment's availability; when it is not ready the
-   message is the gateway's probe error (`/v1/status`) or the pod's waiting
-   reason (for example a failed mount).
-4. **Import**: every `syncPeriod` (default 10m, `0s` off) list
-   `backups/`; for every directory with an index and without a Backup
+   message is the gateway's probe error (`/v1/status` of the running pod,
+   §4: `The storage cannot be used: …`, reason `StorageUnavailable`) or
+   the pod's waiting reason (for example a failed mount). A `Warning`
+   Event with the reason is emitted when a ready storage stops being
+   ready, and when the reason changes to one other than a starting
+   gateway (`GatewayNotReady`), also for a storage that was never ready.
+4. **Import**: every `syncPeriod` (default 10m, `0s` off), and at once
+   when the storage is ready after its spec changed or after another
+   problem, list `backups/`; for
+   every directory with an index and without a Backup
    object, create the Backup from the index (its `storageRef` set to this
    storage, label `kbo.kubebench.io/imported: "true"`) and set its status
-   from the index. `status.backups` counts the indexes.
+   from the index. `status.backups` counts the indexes. A Backup the
+   scan imported (label `imported`, `deletionPolicy: Retain`, this
+   `storageRef`) whose directory or index the storage no longer holds
+   (the cluster that took it deleted it) is deleted with an
+   `ImportRemoved` Event; with `Retain` that touches no data, and Backups
+   this cluster took are never removed so. An index that is
+   an age file (it starts with the age header) read by a storage without
+   `spec.encryption` is an encrypted backup read without its key: the
+   storage is then `Ready=False` with reason `EncryptionKeyMissing`
+   (`The storage holds encrypted backups (<n> found), but this
+   BackupStorage has no key: set spec.encryption with the key that
+   encrypted them`) until a scan finds none or the spec changes, instead
+   of failing each import on the ciphertext.
 5. Deletion: the finalizer deletes the Backup objects that reference the
    storage, without touching stored data, removes the storage's entries
    from `kbo-read-access`, then lets the owned objects go.
@@ -996,7 +1058,9 @@ cached.
    deadline exceeded, a rejected pod with the admission message).
 4. Finish when every part is final: write the index through the gateway,
    set the phase, `completionTime`, `expiresAt` (start + `ttl`), sizes and
-   conditions, emit an Event, delete the succeeded Jobs. The index (and
+   conditions, emit an Event, delete the succeeded Jobs and any that
+   still run (a finished run reads no Job; failed ones stay for
+   inspection). The index (and
    `status.formatVersion`) has format 2 when an incremental volume copy
    completed, else 1. Before the index,
    the VolumeSnapshots and temporary claims of the run that still exist
@@ -1013,7 +1077,10 @@ cached.
    post-backup hooks they owe still run. At the timeout the run is
    `Failed`. The manager never resumes a run blind: when the index of the
    run is already in the storage (a datastore restored from a snapshot
-   taken during the run), the run takes the status of that index.
+   taken during the run), the run takes the status of that index. Its
+   Jobs that still run in the snapshot are deleted then: the kubelet
+   finds their pods again and would run the agents once more (their
+   writers would refuse the finished artifacts anyway, §3).
 5. `ttl` expired: the Backup object is deleted.
 6. Deletion (finalizer): the run's VolumeSnapshots and temporary claims
    are deleted; a run in progress deletes its Jobs that have not finished
@@ -1123,7 +1190,9 @@ planned `Skipped` or `Failed` is final from the start and takes no share.
 them; `--prefix`). With `--age-identity <file>` it decrypts a
 storage with `spec.encryption` with those identities, and
 `--encrypted-only` then refuses unencrypted objects like
-`readUnencrypted: false`:
+`readUnencrypted: false`. Without `--age-identity` an encrypted index
+(an age file) is reported as an encrypted backup, with the flag to pass,
+not as an invalid index:
 
 - `list` — the backups with phase, time and size;
 - `show <backup>` — its parts and volumes;
@@ -1243,3 +1312,9 @@ cluster is gone.
   data that does not verify, no restore claims data it did not restore,
   every run ends, nothing is left behind, owed post-backup hooks run and
   the next run works.
+  `make e2e-kubeadm` (`test/e2e/kubeadm.sh`) runs on a kind cluster,
+  which kubeadm sets up (a static-pod etcd with kubeadm's PKI): a
+  `local-path` claim backed up and restored with its namespace, a
+  datastore backup detected as kubeadm and read by `etcdutl`, and the
+  kubeadm datastore restore of `docs/deployment.md` run in the nodes,
+  after which the stored snapshot must be unchanged.

@@ -2,14 +2,18 @@
 # End-to-end test of kbo on throwaway k3d clusters, with an S3-compatible
 # server and an NFS server in containers on the same Docker network.
 #
-#   1. cluster "a" (SQLite datastore): install the chart, back up a workload
+#   1. cluster "a" (SQLite datastore): install the chart; a storage with
+#      wrong credentials shows the probe's error; back up a workload
 #      with a local-path volume to S3 and to NFS, delete its namespace and
 #      restore it; check the volume content and the restored objects;
-#      backup hooks of workload pods (test/e2e/hooks.yaml);
+#      backup hooks of workload pods (test/e2e/hooks.yaml), one HookFailed
+#      Event per failed hook;
 #   2. a schedule with retention prunes its old backups, data included;
 #   3. cluster "b" (embedded etcd): the same storage imports the backups of
-#      "a"; restore into a mapped namespace; back up the etcd datastore and
-#      check the snapshot with "kbo storage verify".
+#      "a"; the encrypted prefix without its key is not ready and says
+#      why; restore into a mapped namespace; an imported backup goes when
+#      "a" deletes it; back up the etcd datastore and check the snapshot
+#      with "kbo storage verify".
 #
 # Usage: test/e2e/run.sh [--keep]     (--keep leaves clusters and servers running)
 # Needs: docker, k3d, kubectl, helm, go, jq. The NFS server loads the host's
@@ -130,6 +134,29 @@ EOF
 
 log "cluster a: SQLite datastore"
 cluster a
+
+log "a storage with wrong credentials shows the probe's error"
+kubectl -n kbo-system create secret generic wrong-credentials \
+  --from-literal=accessKeyId=kboe2ewrongaccesskey --from-literal=secretAccessKey=kboe2ewrongsecretkey0000000000000000000 >/dev/null
+kubectl apply -f - >/dev/null <<'EOF'
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata: {name: wrong-credentials}
+spec:
+  prefix: wrong
+  syncPeriod: 0s
+  s3: {endpoint: "http://s3:7070", bucket: kbo, credentialsSecretRef: {name: wrong-credentials}}
+EOF
+storage_reason() { kubectl get backupstorage wrong-credentials -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'; }
+wait_for 180 bash -c "[[ \$(kubectl get backupstorage wrong-credentials -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].reason}') == StorageUnavailable ]]" ||
+  fail "a storage with wrong credentials has reason $(storage_reason): $(kubectl get backupstorage wrong-credentials -o jsonpath='{.status.message}')"
+kubectl get backupstorage wrong-credentials -o jsonpath='{.status.message}' | grep -q '^The storage cannot be used: write: storage access denied' ||
+  fail "the message of a storage with wrong credentials: $(kubectl get backupstorage wrong-credentials -o jsonpath='{.status.message}')"
+wait_for 30 bash -c "kubectl get events -n default --field-selector involvedObject.name=wrong-credentials,reason=StorageUnavailable,type=Warning --no-headers | grep -q ." ||
+  fail "no Warning Event StorageUnavailable for a storage that was never ready"
+kubectl delete backupstorage wrong-credentials --wait --timeout=120s >/dev/null
+kubectl -n kbo-system delete secret wrong-credentials >/dev/null
+
 kubectl apply -f "$root/test/e2e/workload.yaml" >/dev/null
 kubectl -n shop rollout status deploy/web --timeout=180s >/dev/null
 wait_for 60 kubectl -n shop exec deploy/web -- test -s /data/sub/blob.sha256
@@ -172,6 +199,7 @@ docker exec "$prefix-nfs" test -s /nfsroot/export/as/backups/to-nfs/kbo-backup.j
 metrics="$(kubectl get --raw /api/v1/namespaces/kbo-system/services/kbo-metrics:metrics/proxy/metrics)"
 grep -q '^kbo_storage_ready{storage="nfs",type="NFS"} 1' <<<"$metrics" || fail "kbo_storage_ready of nfs is not 1"
 grep -q '^kbo_backup_last_success_timestamp_seconds{schedule="",storage="s3"}' <<<"$metrics" || fail "no last-success metric for s3"
+grep -q '^kbo_build_info{version="e2e"} 1' <<<"$metrics" || fail "no kbo_build_info"
 
 log "encrypted storage"
 "$work/kbo" storage keygen >"$work/age-identity.txt"
@@ -205,6 +233,8 @@ curl -sf -o "$work/stored-index" --aws-sigv4 "aws:amz:us-east-1:s3" --user "$acc
   "http://$s3_ip:7070/kbo/encrypted/backups/encrypted/kbo-backup.json" || fail "the stored index cannot be fetched"
 [[ "$(head -c 21 "$work/stored-index")" == "age-encryption.org/v1" ]] || fail "the stored index is not encrypted"
 ! grep -q '"formatVersion"' "$work/stored-index" || fail "the stored index holds plaintext"
+"$work/kbo" storage list "${enc_flags[@]}" | grep -q 'encrypted: pass --age-identity' ||
+  fail "kbo storage list without the key does not say that the backup is encrypted"
 
 log "backup hooks"
 kubectl apply -f "$root/test/e2e/hooks.yaml" >/dev/null
@@ -240,6 +270,13 @@ item fail-data message | grep -q 'exit code 7.*cannot quiesce' ||
 item continue-data message | grep -q 'copied although the pre-backup hook' ||
   fail "continue-data has no warning: $(item continue-data message)"
 (($(jq_hooks .status.warnings) >= 1)) || fail "the failed hook with Continue is not counted as a warning"
+# One Event per failed hook, each with its own message.
+hook_events="$(kubectl get events -n default --field-selector involvedObject.name=hooks,reason=HookFailed -o json)"
+for pod in fail continue; do
+  jq -e --arg p "The pre-backup hook of pod hooks/$pod failed" \
+    '[.items[] | select(.message | startswith($p))] | length == 1 and .[0].series == null and (.[0].count // 1) <= 1' <<<"$hook_events" >/dev/null ||
+    fail "not exactly one HookFailed Event for the pre-backup hook of pod $pod: $(jq -c '[.items[] | {message, count, series}]' <<<"$hook_events")"
+done
 ! kubectl get jobs -n hooks -o jsonpath='{.items[*].metadata.annotations}' | grep -q 'hooks/fail-data' ||
   fail "a Job copied fail-data although its pre-backup hook failed"
 s3_flags=(--s3-endpoint "http://$s3_ip:7070" --s3-bucket kbo --prefix e2e)
@@ -293,10 +330,30 @@ sleep 75
 [[ "$(kubectl get backups -l kbo.kubebench.io/schedule=often --no-headers | wc -l)" -le 2 ]] || fail "retention keeps too many backups"
 wait_for 120 bash -c "[ \$(docker exec $prefix-nfs sh -c 'ls /nfsroot/export/as/backups | grep -c ^often-') -le 2 ]" || fail "pruned backups left data behind"
 kubectl patch backupschedule often --type merge -p '{"spec":{"suspend":true}}' >/dev/null
+metrics="$(kubectl get --raw /api/v1/namespaces/kbo-system/services/kbo-metrics:metrics/proxy/metrics)"
+grep -q '^kbo_schedule_interval_seconds{schedule="often"} 60$' <<<"$metrics" || fail "no interval metric of schedule often"
 
 log "cluster b: embedded etcd, import and restore"
 cluster b --k3s-arg "--cluster-init@server:0"
 wait_for 180 kubectl get backup full || fail "the backups of cluster a were not imported"
+
+# The encrypted prefix of cluster a, without the key: not ready, and the
+# message says why.
+kubectl apply -f - >/dev/null <<'EOF'
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata: {name: s3-without-key}
+spec:
+  prefix: encrypted
+  readOnly: true
+  s3: {endpoint: "http://s3:7070", bucket: kbo, credentialsSecretRef: {name: s3-credentials}}
+EOF
+wait_for 180 bash -c "[[ \$(kubectl get backupstorage s3-without-key -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].reason}') == EncryptionKeyMissing ]]" ||
+  fail "a storage without the key of its backups: $(kubectl get backupstorage s3-without-key -o jsonpath='{.status.phase} {.status.message}')"
+kubectl get backupstorage s3-without-key -o jsonpath='{.status.message}' | grep -q '^The storage holds encrypted backups (1 found)' ||
+  fail "the message of a storage without the key: $(kubectl get backupstorage s3-without-key -o jsonpath='{.status.message}')"
+kubectl delete backupstorage s3-without-key --wait --timeout=120s >/dev/null
+
 kubectl apply -f - >/dev/null <<'EOF'
 apiVersion: kbo.kubebench.io/v1alpha1
 kind: Restore
@@ -318,6 +375,15 @@ finished backup etcd-b
 [[ "$(kubectl get backup etcd-b -o jsonpath='{.status.etcd.datastore}')" == Etcd ]] || fail "the datastore of cluster b is not etcd"
 kubectl -n shop-copy rollout status deploy/web --timeout=180s >/dev/null
 "$work/kbo" storage verify etcd-b --s3-endpoint "http://$s3_ip:7070" --s3-bucket kbo --prefix e2e
+
+log "an imported backup goes when cluster a deletes it"
+kubectl get backup hooks >/dev/null || fail "the backup hooks of cluster a was not imported"
+kubectl patch backupstorage s3 --type merge -p '{"spec":{"syncPeriod":"15s"}}' >/dev/null
+kubectl --kubeconfig "$work/a.kubeconfig" delete backup hooks --wait --timeout=120s >/dev/null
+wait_for 120 bash -c "! kubectl get backup hooks" || fail "the imported backup hooks stays after cluster a deleted it"
+removed="$(kubectl get events -n default --field-selector involvedObject.name=s3,reason=ImportRemoved --no-headers)"
+grep -q 'Backup hooks' <<<"$removed" || fail "no ImportRemoved Event for the backup hooks"
+kubectl get backup full etcd-b >/dev/null || fail "another backup went with the imported backup hooks"
 
 log "delete a backup with its data"
 kubectl delete backup etcd-b --wait --timeout=120s >/dev/null

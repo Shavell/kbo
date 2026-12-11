@@ -21,6 +21,19 @@ var neverRestored = map[filter.Resource]bool{
 	{Resource: "componentstatuses"}: true,
 }
 
+// ownObject reports whether an index record is one of kbo's own objects:
+// an object of a kind of kbo's API group (BackupStorage, BackupSchedule),
+// or the CustomResourceDefinition of such a kind. They belong to the
+// operator that runs the restore, as it is configured now; a storage or
+// a schedule brought back from a backup points at a destination as it was
+// then (a schedule restored onto a read-only storage fails every run).
+// The manifests agent exports them, but they are restored only when
+// includedResources names their resource type.
+func ownObject(e layout.ManifestEntry) bool {
+	return e.Group == kbov1.GroupName ||
+		(filter.Resource{Group: e.Group, Resource: e.Resource} == resDefinitions && strings.HasSuffix(e.Name, "."+kbov1.GroupName))
+}
+
 // selection is the compiled form of what the Restore selects.
 type selection struct {
 	stage Stage
@@ -31,8 +44,12 @@ type selection struct {
 	// excluded reports whether the resource filter excludes a type. What
 	// selected objects depend on is restored unless it is excluded.
 	excluded func(filter.Resource) bool
-	labels   labels.Selector
-	policy   kbov1.ClusterResourcesPolicy
+	// namedType reports whether includedResources names a resource type
+	// itself, not through a wildcard: kbo's own objects need that, or
+	// includedObjects naming the object.
+	namedType func(filter.Resource) bool
+	labels    labels.Selector
+	policy    kbov1.ClusterResourcesPolicy
 	// objects are the objects includedObjects names; nil restores every
 	// selected object.
 	objects *namedObjects
@@ -57,11 +74,12 @@ func newSelection(opts Options, selector labels.Selector) selection {
 			}
 			return selected(ns)
 		},
-		resource: filter.Resources(spec.Manifests.ResourceFilter),
-		excluded: func(res filter.Resource) bool { return !notExcluded(res) },
-		labels:   selector,
-		policy:   spec.Manifests.ClusterResourcesOrDefault(),
-		objects:  newNamedObjects(spec.Manifests.IncludedObjects),
+		resource:  filter.Resources(spec.Manifests.ResourceFilter),
+		excluded:  func(res filter.Resource) bool { return !notExcluded(res) },
+		namedType: func(res filter.Resource) bool { return filter.NamesResource(spec.Manifests.ResourceFilter, res) },
+		labels:    selector,
+		policy:    spec.Manifests.ClusterResourcesOrDefault(),
+		objects:   newNamedObjects(spec.Manifests.IncludedObjects),
 	}
 }
 
@@ -104,6 +122,23 @@ func (n *namedObjects) match(e layout.ManifestEntry) []int {
 // names every object counts as named.
 func (s selection) names(e layout.ManifestEntry) bool {
 	return s.objects == nil || len(s.objects.match(e)) > 0
+}
+
+// leavesOut returns why the run leaves out the object of an index record
+// whatever else selects it, or "": a type an API server serves read-only,
+// or one of kbo's own objects that neither includedResources names by its
+// type nor includedObjects by itself. Naming a BackupSchedule in
+// includedObjects restores that one schedule; the definitions of kbo's
+// kinds still come back only when they are named themselves.
+func (s selection) leavesOut(e layout.ManifestEntry) string {
+	res := filter.Resource{Group: e.Group, Resource: e.Resource}
+	switch {
+	case neverRestored[res]:
+		return "the API server serves it read-only"
+	case ownObject(e) && !s.namedType(res) && (s.objects == nil || len(s.objects.match(e)) == 0):
+		return "kbo's own objects are restored only when includedResources names their type or includedObjects names them"
+	}
+	return ""
 }
 
 // includes reports whether the run applies the objects of bucket b.
@@ -183,8 +218,8 @@ func newPlan(index layout.ManifestIndex, sel selection) *plan {
 	archived := map[string]struct{}{}    // namespaces that have a Namespace object
 	for _, e := range index.Objects {
 		res := filter.Resource{Group: e.Group, Resource: e.Resource}
-		if neverRestored[res] {
-			leaveOut(e, "the API server serves it read-only")
+		if why := sel.leavesOut(e); why != "" {
+			leaveOut(e, why)
 			continue
 		}
 		if e.Namespace == "" {
@@ -217,7 +252,7 @@ func newPlan(index layout.ManifestIndex, sel selection) *plan {
 
 	for _, e := range index.Objects {
 		res := filter.Resource{Group: e.Group, Resource: e.Resource}
-		if e.Namespace != "" || neverRestored[res] {
+		if e.Namespace != "" || sel.leavesOut(e) != "" {
 			continue
 		}
 		_, needed := definitions[e.Name]

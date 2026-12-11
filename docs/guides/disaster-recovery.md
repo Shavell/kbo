@@ -215,6 +215,10 @@ the Restore-based recoveries there.
    kubectl get backupstorage s3 -o wide      # PHASE Ready, BACKUPS > 0
    ```
 
+   `Unavailable` with `The storage holds encrypted backups (<n> found),
+   but this BackupStorage has no key: …` means the `encryption` settings
+   are missing: add them with the Secret of step 3.
+
 5. Choose the backup. The first scan imports every complete backup as
    soon as the storage is `Ready`:
 
@@ -228,7 +232,7 @@ the Restore-based recoveries there.
    Backups have `deletionPolicy: Retain`: deleting one never deletes its
    data.
 
-6. Restore everything except kbo's own resources:
+6. Restore everything:
 
    ```yaml
    apiVersion: kbo.kubebench.io/v1alpha1
@@ -240,7 +244,6 @@ the Restore-based recoveries there.
        name: hourly-20261210080000
      manifests:
        clusterResources: All
-       excludedResources: ["*.kbo.kubebench.io"]
    ```
 
    ```bash
@@ -256,14 +259,17 @@ the Restore-based recoveries there.
      of namespaces.
    - `clusterResources: All` brings back CustomResourceDefinitions,
      ClusterRoles, StorageClasses and every other cluster-scoped
-     object; objects that exist are skipped. Without the exclusion it
-     would also bring back the old BackupStorages and BackupSchedules:
-     a schedule restored against the read-only storage fails every run
-     with `BackupStorage s3 is read-only`.
+     object; objects that exist are skipped. It leaves out kbo's own
+     objects: the old BackupStorages, BackupSchedules and kbo's
+     CustomResourceDefinitions are in the backup, but a Restore brings
+     them back only when `includedResources` names them (step 8). A
+     schedule restored now would run against the read-only storage and
+     fail every run with `BackupStorage s3 is read-only`.
    - Each claim is created empty, filled from the backup, and only then
      are the workloads created.
-   - The restore cannot write its reports to a read-only storage and
-     counts a warning for each.
+   - The restore cannot write its reports to a read-only storage. It
+     counts a warning for each and says so in its message:
+     `manifests: the report could not be written: the storage is read-only`.
 
 7. Check the applications ([Verify](#verify)).
 
@@ -276,8 +282,8 @@ the Restore-based recoveries there.
    kubectl patch backupstorage s3 --type merge -p '{"spec":{"readOnly":false}}'
    ```
 
-   Then restore the schedules from the same backup, or apply them from
-   your own copies:
+   Then restore the schedules from the same backup, naming their type,
+   or apply them from your own copies:
 
    ```yaml
    apiVersion: kbo.kubebench.io/v1alpha1
@@ -610,13 +616,17 @@ After any restore:
 - The operator namespace and the system namespaces are not restored
   unless `includedNamespaces` names them. Recreate the operator's
   Secrets by hand.
-- With `clusterResources: All`, exclude `*.kbo.kubebench.io`, or old
-  BackupStorages and BackupSchedules come back with the rest.
+- kbo's own BackupStorages, BackupSchedules and CustomResourceDefinitions
+  come back only when `includedResources` names their type
+  (`backupschedules.kbo.kubebench.io`); `*.kbo.kubebench.io` does not
+  name them. Before 0.6.2, `clusterResources: All` restored them too.
 - Only one cluster may write to a prefix. A run whose name exists in
   the storage fails with `a backup named <backup> already exists in
   the storage; nothing was written`.
-- Imported Backups belong to no schedule: retention never prunes them,
-  and a deleted one is imported again at the next scan, because its
+- Imported Backups belong to no schedule: this cluster's retention
+  never prunes them. When the cluster that took them deletes them (its
+  retention, a `ttl`), the next scan removes their objects here. A
+  deleted one is imported again at the next scan, because its
   data stays. To be rid of them, delete the read-only BackupStorage
   (its Backup objects go with it), or delete `backups/<backup>/` in the
   storage itself.
@@ -629,8 +639,10 @@ After any restore:
 - Restoring into another Kubernetes version is not part of the tests;
   objects whose API version the cluster no longer serves are sent in
   one it serves, with a warning.
-- The kubeadm and RKE2 datastore procedures are not covered by a test;
-  the k3s ones are (`make e2e-datastore`).
+- The RKE2 datastore procedure and kubeadm with several etcd members
+  are not covered by a test; the k3s ones are (`make e2e-datastore`),
+  and so is kubeadm on a single control-plane node (`make e2e-kubeadm`,
+  on kind).
 - A restore applies what the storage holds with `cluster-admin`
   rights: restore only from storages whose writers you trust
   ([security.md](../security.md#storage-credentials-and-transport)).

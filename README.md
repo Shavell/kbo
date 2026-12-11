@@ -57,7 +57,8 @@ tar, YAML and JSON that standard tools can read without kbo.
 - **Command line** — `kbo storage` lists, verifies and downloads backups
   straight from a storage, without a cluster.
 - **Install** — one image and one binary; a Helm chart or one manifest
-  file; tested on k3s and k3d.
+  file; tested on k3s and k3d, and on kubeadm with kind (v0.33.0,
+  Kubernetes v1.37.0), datastore restore included.
 
 ## What a backup holds
 
@@ -108,10 +109,10 @@ control-plane node, so the operator namespace must admit the
 ```bash
 kubectl create namespace kbo-system
 kubectl label namespace kbo-system pod-security.kubernetes.io/enforce=privileged
-helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.6.1 --namespace kbo-system
+helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.6.2 --namespace kbo-system
 
 # or plain manifests (they create the labelled namespace themselves)
-kubectl apply -f https://github.com/Shavell/kbo/releases/download/v0.6.1/kbo.yaml
+kubectl apply -f https://github.com/Shavell/kbo/releases/download/v0.6.2/kbo.yaml
 
 kubectl -n kbo-system rollout status deploy/kbo
 ```
@@ -236,7 +237,8 @@ Details: [docs/mcp.md](docs/mcp.md).
 ## Development
 
 Requirements: Go (the version in `go.mod`) and make. Optional: Docker,
-Helm, kubectl and k3d for the end-to-end test; Node.js 24 for the plugin.
+Helm, kubectl and k3d for the end-to-end tests (kind for
+`make e2e-kubeadm`); Node.js 24 for the plugin.
 
 ```bash
 make build                       # bin/kbo
@@ -244,6 +246,7 @@ make test                        # unit tests
 make generate                    # deepcopy code and CRDs after API changes
 make manifests                   # deploy/kubernetes/kbo.yaml from the chart
 make e2e                         # throwaway k3d clusters, S3 and NFS servers
+make e2e-kubeadm                 # a throwaway kind (kubeadm) cluster, datastore restore included
 make e2e-destinations            # Azure, GCS and SFTP storages against emulators
 make e2e-limits                  # bandwidth, resources and priority class of agents
 make e2e-selective-restore       # single objects and files of a volume

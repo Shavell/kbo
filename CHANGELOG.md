@@ -86,6 +86,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written. Without `overwrite` files that exist are left as they are and
   counted in `skippedFiles`; every file not selected keeps its inode and
   time; nothing is written outside the target or through a link.
+  Naming one of kbo's own objects (a BackupSchedule, a BackupStorage)
+  restores that object alone, as naming its type in `includedResources`
+  restores all of them; the definitions of kbo's kinds still come back
+  only when they are named themselves.
 - The KubeBench plugin's "Restore objects or files…" in a backup's
   details restores typed objects, or typed paths of one of its volumes
   into the claim or another claim, in English, Turkish and German.
@@ -105,11 +109,104 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `volumes.items` instead of `kbo storage download` and `kubectl cp`,
   and has a recovery for deleted objects.
 
+## [0.6.2] - 2026-12-11
+
+### Added
+
+- kubeadm is tested: `make e2e-kubeadm` (`test/e2e/kubeadm.sh`) runs on
+  a kind v0.33.0 cluster with Kubernetes v1.37.0 (etcd 3.7.0), backs up
+  and restores a namespace with a `local-path` claim, backs up the
+  datastore, reads the snapshot with `etcdutl`, and runs the kubeadm
+  datastore restore procedure in the nodes. CI runs it as the job
+  `e2e-kubeadm`.
+
+### Fixed
+
+- The kubeadm datastore restore procedure in `docs/deployment.md`
+  restores the member under its own name and peer URL (it became
+  `default` at `http://localhost:2380`), bumps the revisions and marks
+  them compacted so that every client lists again, keeps etcd's data
+  directory at its path instead of editing the manifest (a later
+  `kubeadm upgrade` went back to the old data), and restarts the
+  kubelets.
+- A datastore restore no longer changes the snapshot it restored. Every
+  snapshot holds the agent pod that takes it, running; after a restore
+  the kubelet found that pod again, its Job ran the agent once more, and
+  the new snapshot replaced the stored one of the finished backup
+  (`kbo storage verify` still passed). Agents now refuse to write into a
+  directory that holds a finished artifact.
+- A finished Backup or Restore deletes its Jobs that still run, not only
+  the succeeded ones. After a datastore restore, the run that took the
+  snapshot takes its status from the storage and its agent Job, running
+  in the snapshot, goes instead of starting its pod again.
+- `status.cluster.distribution` of a Backup says `kubeadm` on a cluster
+  set up with kubeadm (its static control-plane Pods in `kube-system`);
+  it was empty there.
+- A storage whose gateway probe fails from the start (wrong credentials,
+  a missing bucket) shows the probe's error
+  (`The storage cannot be used: …`, reason `StorageUnavailable`) instead
+  of `The storage gateway is starting` for ever: when the gateway's
+  Service has no endpoint, as while the probe fails, the operator asks
+  the gateway pod for its status at the pod's address, with the
+  certificate still checked against the Service's name. A storage that was
+  never ready now records a Warning Event for such a problem too.
+- A Restore no longer brings back kbo's own objects unless
+  `includedResources` names their type: with `clusterResources: All`
+  the old BackupStorages and BackupSchedules (and kbo's
+  CustomResourceDefinitions) came back too, and a restored schedule
+  then failed every run, for example against a read-only storage after
+  a disaster recovery. Backups still hold them; a Restore with
+  `includedResources: [backupschedules.kbo.kubebench.io]` brings the
+  schedules back.
+- A storage without `spec.encryption` whose backups are encrypted is no
+  longer `Ready` while every import failed with
+  `invalid backup index: invalid character 'a' looking for beginning of value`:
+  the scan recognizes the age header and makes the storage `Unavailable`
+  with reason `EncryptionKeyMissing` and
+  `The storage holds encrypted backups (<n> found), but this BackupStorage has no key: set spec.encryption with the key that encrypted them`,
+  so that no unencrypted backup is written next to them either. A
+  storage is scanned again as soon as it is ready after its spec
+  changed or after it was not ready.
+  `kbo storage` without `--age-identity` says that a backup is
+  encrypted and which flag reads it.
+- Alerts of the chart's PrometheusRule: `KboBackupTooOld` and
+  `KboBackupFailed` no longer fire for a deleted schedule whose Backups
+  remain. `KboBackupTooOld` bases each schedule's limit on its own
+  interval (new metric `kbo_schedule_interval_seconds`, the longest time
+  between two runs): it fires when the newest completed backup is older
+  than the interval times `prometheusRule.backupAgeFactor` (default 1)
+  plus `backupAgeGraceSeconds` (default 7200), and than
+  `maxBackupAgeSeconds`, which stays the least limit; weekly schedules
+  no longer alert every day. The new alert `KboMetricsMissing` fires on
+  `absent(kbo_build_info)` (new metric) when the manager is down, which
+  made every other alert resolve.
+- A failed hook emits one `HookFailed` Event. A reconcile that read the
+  Backup before its last status update arrived recorded the failure
+  again with a second, identical Event; and the failures of different
+  hooks of one Backup were folded into one Event that repeated the
+  first one's message. Each hook's Event now names its stage as the
+  action and its pod as the related object.
+- Invalid hook annotations, which fail the pod's hooks when the run is
+  planned, emit a `HookFailed` Event for each hook too, as the design
+  says of every failed hook.
+- A Restore from a read-only storage said nowhere but in the agent's
+  log why it counted a warning per stage. The status says it now:
+  `status.manifests.message`, and the Restore's message when nothing
+  failed, is
+  `manifests: the report could not be written: the storage is read-only`.
+- Backups imported into another cluster stayed as objects after the
+  cluster that took them deleted them (its retention, a `ttl`). Each
+  import scan now deletes the imported Backup objects of the storage
+  (label `kbo.kubebench.io/imported`, `deletionPolicy: Retain`) whose
+  directory or index the storage no longer holds, with an
+  `ImportRemoved` Event. It never deletes data, and never a Backup this
+  cluster took itself.
+
 ### Security
 
-- The binary and the image are built with Go 1.27.5 and
-  golang.org/x/net v0.64.0, which fix GO-2026-7037, GO-2026-7038,
-  GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052.
+- Built with Go 1.27.5 and `golang.org/x/net` v0.64.0, which fix
+  GO-2026-7037, -7038, -7039, -7049, -7051 and -7052 in the standard
+  library and in `x/net`.
 
 ## [0.6.1] - 2026-12-10
 
@@ -530,7 +627,8 @@ First public release.
   that parses data from a storage or the network, and an end-to-end test
   on k3d with an S3-compatible server and a kernel NFS server (`make e2e`).
 
-[Unreleased]: https://github.com/Shavell/kbo/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/Shavell/kbo/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/Shavell/kbo/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Shavell/kbo/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Shavell/kbo/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Shavell/kbo/compare/v0.4.0...v0.5.0

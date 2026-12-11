@@ -56,7 +56,7 @@ Exactly one of `s3`, `nfs`, `pvc`, `azure`, `gcs` and `sftp` is set.
 | `spec.sftp.knownHosts` | required | The server's host keys: lines in the format of an OpenSSH `known_hosts` file (as `ssh-keyscan` prints them; hashed names, wildcards, `[host]:port`, `@cert-authority` and `@revoked` lines) or bare public keys (`ssh-ed25519 AAAA…`), which stand for the server whatever its name. The host key is always checked; there is no way to turn the check off |
 | `spec.prefix` | `""` | Path below the bucket, container, export, volume or directory (`clusters/production`): segments of letters, digits, `.`, `_` and `-`, separated by `/`, at most 512 characters. Use one prefix per cluster when clusters share a destination |
 | `spec.readOnly` | `false` | Only read: backups found are imported and can be restored; nothing is written or deleted |
-| `spec.syncPeriod` | `10m` | How often the storage is scanned for backups to import; `0s` turns the scan off |
+| `spec.syncPeriod` | `10m` | How often the storage is scanned for backups to import, and for imported ones whose index is gone (their objects are deleted, never data); `0s` turns the scan off |
 | `spec.encryption.readUnencrypted` | `true` | Read objects that are not encrypted (backups from before encryption was turned on). Set `false` once the storage holds only encrypted backups: whoever may write to the storage can make an unencrypted object without any key |
 | `spec.encryption.secretRef.name` | unset | A Secret of the operator namespace with the key `identity` (age identities, one per line) and optionally `recipients` (more public keys, one per line); the gateway encrypts every object to all of them ([deployment.md](deployment.md#encryption)) |
 | `spec.gateway.resources` | the chart's `gateway.resources` | Resources of the gateway container |
@@ -160,7 +160,8 @@ Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 `version` (of kbo), `applications` (one entry per entry of
 `spec.applications`: `application`, `objects` stored per kind, `claims`
 planned), `cluster` (`uid` of `kube-system`,
-`kubernetesVersion`, `distribution`), `etcd`, `manifests` and `volumes`
+`kubernetesVersion`, `distribution`: `k3s`, `rke2` or `kubeadm` when
+detected), `etcd`, `manifests` and `volumes`
 with the phase (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 `Failed`, `Skipped`), counters and sizes of each part and each claim (with
 `method`, `Snapshot` or `Live`, once its copy started; `claimUID` and
@@ -318,7 +319,7 @@ snapshot is never restored by the operator
 | `spec.manifests.enabled` | `true` | Restore objects |
 | `spec.manifests.includedResources`, `excludedResources` | all, none | Resource filter, as in a Backup |
 | `spec.manifests.labelSelector` | unset | Only objects with matching labels |
-| `spec.manifests.clusterResources` | `Auto` | `Auto`: Namespaces, the CRDs of restored custom resources and statically provisioned PersistentVolumes bound to restored claims; `All`: every cluster-scoped object that passes the resource filter; `None`: only Namespaces |
+| `spec.manifests.clusterResources` | `Auto` | `Auto`: Namespaces, the CRDs of restored custom resources and statically provisioned PersistentVolumes bound to restored claims; `All`: every cluster-scoped object that passes the resource filter, except kbo's own (below); `None`: only Namespaces |
 | `spec.manifests.existingResourcePolicy` | `Skip` | `Skip` leaves an existing object alone; `Update` applies the backed-up object over it with server-side apply (field manager `kbo`, forced) |
 | `spec.manifests.resources` | the chart's `agents.resources` | Resources of the object restore pods |
 | `spec.manifests.includedObjects` | all | Only these objects, at most 1024: `{group, kind, namespace, name}` (below) |
@@ -328,6 +329,20 @@ snapshot is never restored by the operator
 | `spec.volumes.parallelism` | `2` | Volumes restored at the same time, 1 to 32 |
 | `spec.volumes.runAs` | `Auto` | As for a Backup |
 | `spec.volumes.resources` | the chart's `agents.resources` | Resources of the volume agents |
+
+kbo's own objects in a backup, the BackupStorages and BackupSchedules
+and the CustomResourceDefinitions `*.kbo.kubebench.io`, are restored
+only when `includedResources` names their type itself
+(`backupschedules.kbo.kubebench.io` or `backupschedules`,
+`customresourcedefinitions`); a wildcard such as `*.kbo.kubebench.io`
+does not count. Being cluster-scoped, they also need
+`clusterResources: All`. Naming one of them in `includedObjects` (below)
+counts as naming its type for that object alone: `{group:
+kbo.kubebench.io, kind: BackupSchedule, name: nightly}` restores the
+schedule `nightly`, with `clusterResources: Auto` too, and no other
+schedule. The definitions of kbo's kinds do not come back with it: they
+are restored only when they are named themselves, so that a restore
+never replaces the operator's current definitions by accident.
 
 #### Selective restores
 
@@ -479,7 +494,8 @@ This table lists every value; the chart README
 | `prometheusRule.enabled` | `false` | Create a PrometheusRule with kbo's alerts (needs its CRD and `metrics.enabled`) |
 | `prometheusRule.labels` | `{}` | Labels the Prometheus instance selects rules by |
 | `prometheusRule.severity` | `warning` | `severity` label of every alert |
-| `prometheusRule.maxBackupAgeSeconds` | `93600` | How old a schedule's newest completed backup may be before `KboBackupTooOld` fires |
+| `prometheusRule.backupAgeFactor`, `prometheusRule.backupAgeGraceSeconds` | `1`, `7200` | `KboBackupTooOld` fires when a schedule's newest completed backup is older than its interval (`kbo_schedule_interval_seconds`) times the factor plus the grace (and than `maxBackupAgeSeconds`); `0` and `0` make `maxBackupAgeSeconds` the limit of every schedule |
+| `prometheusRule.maxBackupAgeSeconds` | `93600` | The least age of a schedule's newest completed backup that fires `KboBackupTooOld` (the limit of a schedule without an interval), and how long a schedule may run without one before `KboScheduleNeverSucceeded` fires |
 | `mcp.enabled` | `false` | Run the MCP server for AI assistants as the Deployment and Service `<fullname>-mcp`: `kbo mcp` over streamable HTTP at `/mcp`, behind a bearer token ([mcp.md](mcp.md)) |
 | `mcp.allowWrite` | `false` | Add the tools that take a backup, start a restore, suspend a schedule and delete a backup |
 | `mcp.storageContents` | `false` | Let `list_backup_contents` list the objects and files inside a backup, read through the gateways; grants `get` on the Secret `kbo-read-access`, whose keys read every backup in full |
@@ -513,24 +529,32 @@ Restore), and a list that fails leaves its metrics out of that scrape.
 | `kbo_schedule_last_backup_failed` | `schedule` | 1 when the newest finished backup of the schedule failed or partially failed, 0 when it completed; no series before the first run ends |
 | `kbo_schedule_suspended` | `schedule` | 1 when the schedule is suspended |
 | `kbo_schedule_next_run_timestamp_seconds` | `schedule` | Time of the next run; no series while the schedule is suspended or invalid |
+| `kbo_schedule_interval_seconds` | `schedule` | Longest time between two runs of the schedule (over its runs in UTC from a fixed start: up to 20 000 runs or five years), for example `86400` for `0 2 * * *`, `259200` for `0 2 * * 1-5`; no series while the schedule or its time zone is invalid |
+| `kbo_build_info` | `version` | `1` whenever the manager that leads serves metrics, also without any object |
 | `kbo_restores` | `phase` | Restore objects by phase |
 
 The `schedule` label of the `kbo_backup_last_success_*` and
 `kbo_schedule_last_backup_failed` series comes from the Backups' label,
 so these series stay after a schedule is deleted, as long as its
-Backups do.
+Backups do. `kbo_schedule_suspended` and `kbo_schedule_interval_seconds`
+exist only for schedules that exist.
 
 Only the replica that holds the lease `kbo-manager` serves the `kbo_*`
 metrics; with `replicaCount` above 1 the others serve the controller
 runtime's metrics only. Scrape every manager pod (a ServiceMonitor or an
 `endpoints` scrape configuration does), not the Service address.
 
-With `prometheusRule.enabled` the chart adds four alerts:
+With `prometheusRule.enabled` the chart adds five alerts:
 `KboBackupFailed` (the newest finished backup of a schedule failed),
 `KboBackupTooOld` (a schedule that is not suspended has no completed
-backup newer than `maxBackupAgeSeconds`), `KboScheduleNeverSucceeded`
-(a schedule has run for that long without a completed backup) and
-`KboStorageUnavailable` (a storage is not ready for 15 minutes). Their
+backup newer than its interval times `backupAgeFactor` plus
+`backupAgeGraceSeconds`, and than `maxBackupAgeSeconds`),
+`KboScheduleNeverSucceeded` (a schedule has run for
+`maxBackupAgeSeconds` without a completed backup),
+`KboStorageUnavailable` (a storage is not ready for 15 minutes) and
+`KboMetricsMissing` (no `kbo_build_info` for 15 minutes: the manager is
+down or not scraped). The first two consider only schedules that
+exist. Their
 unit tests are in `test/alerts` (`make alert-test`). What to do when one
 fires: [the monitoring guide](guides/monitoring.md#alerts).
 

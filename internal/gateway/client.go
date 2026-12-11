@@ -32,27 +32,51 @@ type Client struct {
 
 var _ store.Store = (*Client)(nil)
 
-// ClientOption tunes a Client.
-type ClientOption func(*Client)
+// Option changes how a Client reaches its gateway.
+type Option func(*clientOptions)
+
+type clientOptions struct {
+	dialAddress string
+	limit       *limit.Limiter
+}
+
+// DialAddress makes the client connect to address ("host:port") instead of
+// the host of its URL. The certificate is still checked against the URL's
+// host name: the operator uses it to ask a gateway pod for its status at
+// the pod's address while the Service has no ready endpoint.
+func DialAddress(address string) Option {
+	return func(o *clientOptions) { o.dialAddress = address }
+}
 
 // WithLimit lets the bodies of the client's uploads (Put) and downloads
 // (Get) pass at the rate of l, which other clients may share; nil does
 // not limit. Requests without an object body are not limited.
-func WithLimit(l *limit.Limiter) ClientOption {
-	return func(c *Client) { c.limit = l }
+func WithLimit(l *limit.Limiter) Option {
+	return func(o *clientOptions) { o.limit = l }
 }
 
 // NewClient returns a client for the gateway at baseURL (for example
 // "https://kbo-gateway-s3.kbo-system.svc:8443") that authenticates with
 // token. caPEM holds the certificate the gateway serves; it is the only
 // certificate the client trusts. caPEM may be empty for an http:// URL.
-func NewClient(baseURL, token string, caPEM []byte, opts ...ClientOption) (*Client, error) {
+func NewClient(baseURL, token string, caPEM []byte, opts ...Option) (*Client, error) {
 	base, err := baseURLOf(baseURL)
 	if err != nil {
 		return nil, err
 	}
+	var o clientOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	dial := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	if o.dialAddress != "" {
+		next := dial
+		dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return next(ctx, network, o.dialAddress)
+		}
+	}
 	transport := &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:           dial,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 10 * time.Second,
 		// A PUT is answered when the storage has committed the object,
@@ -72,15 +96,12 @@ func NewClient(baseURL, token string, caPEM []byte, opts ...ClientOption) (*Clie
 		// transfer gets a connection of its own and the kernel's flow control.
 		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}
 	}
-	c := &Client{
+	return &Client{
 		base:  base,
 		token: token,
 		hc:    &http.Client{Transport: transport},
-	}
-	for _, opt := range opts {
-		opt(c)
-	}
-	return c, nil
+		limit: o.limit,
+	}, nil
 }
 
 // baseURLOf checks the URL of a gateway and returns the base that the

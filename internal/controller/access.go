@@ -46,12 +46,12 @@ func (a *storageAccess) token(access gateway.Access, prefix, subject string, exp
 
 // admin returns a client with full access to the storage, for the operator
 // itself. The caller closes it.
-func (a *storageAccess) admin(now time.Time) (*gateway.Client, error) {
+func (a *storageAccess) admin(now time.Time, opts ...gateway.Option) (*gateway.Client, error) {
 	token, err := a.token(gateway.AccessAdmin, "", "operator", now.Add(adminTokenLifetime))
 	if err != nil {
 		return nil, err
 	}
-	return gateway.NewClient(a.url, token, a.ca)
+	return gateway.NewClient(a.url, token, a.ca, opts...)
 }
 
 // gatewayOpener opens a client for a storage's gateway. Tests replace it.

@@ -140,11 +140,14 @@ move-1   old-cluster   Completed   20.8 MiB   64s                 3s
 - An imported Backup keeps its name and its labels except
   `kbo.kubebench.io/schedule`, gets `kbo.kubebench.io/imported=true`,
   `deletionPolicy: Retain` and no `ttl`, and belongs to no schedule:
-  deleting it in the new cluster never deletes the data.
+  deleting it in the new cluster never deletes the data. When the old
+  cluster deletes a backup (its retention, a `ttl`), the next scan
+  deletes the imported object (Event `ImportRemoved`).
 - With `readOnly: true` the new cluster never writes to or deletes from
   the old cluster's prefix: a Backup that names this storage fails with
   `BackupStorage old-cluster is read-only`, and each stage of a Restore
-  counts a warning because its report cannot be written.
+  counts a warning because its report cannot be written (its message
+  says `the report could not be written: the storage is read-only`).
 
 ### 4. Prepare StorageClasses and claims
 
@@ -281,7 +284,9 @@ ClusterRoles, ClusterRoleBindings, PriorityClasses, StorageClasses and
 webhook configurations stay behind.
 
 `All` restores every cluster-scoped object of the backup that passes
-the resource filter and the label selector. A backup of namespaces
+the resource filter and the label selector, except kbo's own
+BackupStorages, BackupSchedules and CustomResourceDefinitions, which
+come back only when `includedResources` names them. A backup of namespaces
 holds all of the old cluster's cluster-scoped objects, so narrow it
 with a second Restore:
 

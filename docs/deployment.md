@@ -55,9 +55,9 @@ The image runs on linux/amd64 and linux/arm64.
 ```bash
 kubectl create namespace kbo-system
 kubectl label namespace kbo-system pod-security.kubernetes.io/enforce=privileged
-helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.6.1 --namespace kbo-system
+helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.6.2 --namespace kbo-system
 # or the chart attached to the release / in this repository:
-helm install kbo ./kbo-0.6.1.tgz --namespace kbo-system
+helm install kbo ./kbo-0.6.2.tgz --namespace kbo-system
 helm install kbo charts/kbo --namespace kbo-system
 
 kubectl -n kbo-system rollout status deploy/kbo
@@ -72,7 +72,7 @@ in [charts/kbo/README.md](../charts/kbo/README.md).
 ### Plain manifests
 
 ```bash
-kubectl apply -f https://github.com/Shavell/kbo/releases/download/v0.6.1/kbo.yaml
+kubectl apply -f https://github.com/Shavell/kbo/releases/download/v0.6.2/kbo.yaml
 kubectl -n kbo-system rollout status deploy/kbo
 ```
 
@@ -134,6 +134,27 @@ the agent on the node of such a Pod, with host network, reaches etcd at
 `healthcheck-client.key` from `/etc/kubernetes/pki/etcd` (read-only). The
 agent tolerates every taint, including the control-plane taint.
 
+- **Detection.** With `distribution: Auto` (the default) kbo recognises
+  kubeadm by that etcd Pod, and a Backup's `status.cluster.distribution`
+  says `kubeadm`. Nothing else is needed: the operator namespace allows
+  the `privileged` Pod Security level ([Requirements](#requirements)),
+  and the agent runs as user 0 without capabilities, which may read the
+  key files (`0600`, owned by root).
+- **Check.** `kubectl get backup <name> -o jsonpath='{.status.etcd}'`
+  shows the snapshot's phase, `Etcd`, the etcd version and the node;
+  `kbo storage download <backup> etcd -o snapshot.db` and
+  `etcdutl snapshot status snapshot.db` read it.
+- **Volumes on kind.** kind's default StorageClass `standard` is the
+  `local-path` provisioner (`rancher.io/local-path`), handled as on k3s.
+- **Images on kind.** A locally built image is loaded with
+  `kind load docker-image <image> --name <cluster>` and installed with
+  `--set image.pullPolicy=Never`.
+
+`make e2e-kubeadm` (`test/e2e/kubeadm.sh`) runs all of this, and the
+datastore restore below, on a kind cluster (kind v0.33.0, Kubernetes
+v1.37.0 with etcd 3.7.0; kind sets its nodes up with kubeadm) with one
+control-plane node and one worker.
+
 For an etcd outside the cluster, set `distribution: External`, the
 `endpoints` and a Secret with `ca.crt`, `tls.crt` and `tls.key`
 ([configuration.md](configuration.md#backup)).
@@ -147,14 +168,15 @@ object:
 
 ```bash
 kubectl get backupstorage                 # TYPE, TARGET, PHASE, BACKUPS
-kubectl describe backupstorage s3         # why it is not ready
-kubectl -n kbo-system logs deploy/kbo-gateway-s3 | grep 'storage probe failed'
+kubectl get backupstorage s3 -o wide      # MESSAGE: why it is not ready
+kubectl describe backupstorage s3         # the Ready condition and Warning Events
 ```
 
-A gateway whose probe fails is not ready, and the operator cannot ask it
-why: such a storage shows `The storage gateway is starting` for as long
-as the probe fails, also for wrong credentials or a missing bucket. The
-probe's error is in the gateway's log
+A gateway whose probe fails is not ready; the storage then shows the
+probe's error, for example for wrong credentials
+`The storage cannot be used: write: storage access denied: … (InvalidAccessKeyId)`,
+and records it in a Warning Event `StorageUnavailable`. The gateway's
+log has it too, as `storage probe failed`
 ([troubleshooting](troubleshooting.md#storages)).
 
 Several clusters can share one destination with a `prefix` each. Every
@@ -591,7 +613,7 @@ spec:
   `HookFailed`. Invalid annotations (a `hook-timeout` out of range, a
   `hook-container` the pod does not have) fail the pod's hooks when the
   run is planned, with `invalid hook annotations: …` in the status and
-  no Event:
+  a `HookFailed` Event for each of the pod's hooks:
 
   ```bash
   kubectl get backup <backup> -o jsonpath='{.status.volumes.hooks}' | jq
@@ -941,10 +963,15 @@ on restored data.
   the selected namespaces need; `All` restores every cluster-scoped
   object of the backup that passes the filter. Dynamically provisioned
   PersistentVolumes are never restored: the claim gets a new volume.
+- **kbo's own objects** (BackupStorages, BackupSchedules and the
+  CustomResourceDefinitions of kbo) are backed up, but restored only
+  when `includedResources` names their type, such as
+  `backupschedules.kbo.kubebench.io`; a full restore leaves them out.
 - **Reports**: each stage writes `restores/<restore>/report-<stage>.json`
   to the storage with the outcome of every object, failures first. On a
-  `readOnly` storage the report cannot be written and the restore counts
-  a warning.
+  `readOnly` storage the report cannot be written: the restore counts
+  a warning per stage, and its message says
+  `manifests: the report could not be written: the storage is read-only`.
 - Restored objects carry `kbo.kubebench.io/restore=<restore>`.
 
 ### Single objects and files
@@ -1045,8 +1072,11 @@ Then create a Restore as above, with `namespaceMapping` if needed.
 An imported Backup gets `deletionPolicy: Retain` and no `ttl`, and does
 not belong to a schedule: the data may belong to another cluster, so
 deleting the object here never deletes it. A backup whose expiry has
-passed is not imported. `readOnly: true` is still recommended for a
-cluster that only restores.
+passed is not imported. When the other cluster deletes a backup (its
+retention, a `ttl`), the next scan deletes the imported object whose
+index the storage no longer holds, with an `ImportRemoved` Event; it
+never deletes data, and never a Backup this cluster took itself.
+`readOnly: true` is still recommended for a cluster that only restores.
 
 See also: [Migrate applications to another cluster](guides/migrate-cluster.md).
 
@@ -1063,9 +1093,9 @@ For a cluster that was rebuilt or replaced:
 3. Wait until the backups are imported: `kubectl get backups`.
 4. Create a Restore of the backup you need, for every namespace or for
    selected ones. `clusterResources: All` brings back every
-   cluster-scoped object as well; leave kbo's own kinds out then, or the
-   old BackupStorages and BackupSchedules come back with the rest, and
-   a schedule restored against the read-only storage fails every run:
+   cluster-scoped object as well, except kbo's own: the old
+   BackupStorages and BackupSchedules stay out, so that no schedule runs
+   against the read-only storage:
 
    ```yaml
    apiVersion: kbo.kubebench.io/v1alpha1
@@ -1077,7 +1107,6 @@ For a cluster that was rebuilt or replaced:
        name: nightly-20261208020000
      manifests:
        clusterResources: All
-       excludedResources: ["*.kbo.kubebench.io"]
    ```
 
 5. Once the old cluster can no longer write to the prefix, set
@@ -1085,7 +1114,7 @@ For a cluster that was rebuilt or replaced:
    own copies, or restore them from the same backup with
    `manifests.clusterResources: All`,
    `manifests.includedResources: [backupschedules.kbo.kubebench.io]` and
-   `volumes.enabled: false`.
+   `volumes.enabled: false` (they are restored only when named so).
 
 The [disaster recovery guide](guides/disaster-recovery.md) walks
 through these steps, and through the recovery of a datastore, a
@@ -1146,25 +1175,66 @@ the same server). On each other server, remove
 `/var/lib/rancher/k3s/server/db` and start k3s so that it joins again.
 RKE2 offers the same options on `rke2 server`.
 
-**kubeadm.** On a single control-plane node, stop the API server and etcd
-by moving their static Pod manifests away, restore the snapshot into a
-new data directory, point etcd at it and bring both back:
+**kubeadm.** On a single control-plane node: stop the API server and
+etcd by moving their static Pod manifests away, restore the snapshot
+into a new directory as the same etcd member, put it in the place of
+etcd's data directory and bring both back. This needs `etcdutl` of the
+etcd version the cluster runs (the tag of the image in
+`/etc/kubernetes/manifests/etcd.yaml`: `registry.k8s.io/etcd:3.7.0-0`
+is etcd 3.7.0), from the etcd release of that version; kubeadm does not
+install it.
 
 ```bash
+# 1. Stop the API server and etcd; wait until crictl lists neither.
 sudo mkdir -p /root/manifests-stopped
 sudo mv /etc/kubernetes/manifests/kube-apiserver.yaml /etc/kubernetes/manifests/etcd.yaml /root/manifests-stopped/
-sudo etcdutl snapshot restore /root/snapshot.db --data-dir /var/lib/etcd-restored
-# in /root/manifests-stopped/etcd.yaml set the hostPath of the volume
-# "etcd-data" to /var/lib/etcd-restored, then:
+sudo crictl ps --name '^(etcd|kube-apiserver)$'
+
+# 2. Restore the snapshot as the same member, its revisions moved on.
+m=/root/manifests-stopped/etcd.yaml
+name=$(sudo sed -n 's/.*--name=//p' $m)
+peer=$(sudo sed -n 's/.*--initial-advertise-peer-urls=//p' $m)
+sudo etcdutl snapshot restore /root/snapshot.db --data-dir /var/lib/etcd-restored \
+  --name "$name" --initial-cluster "$name=$peer" --initial-advertise-peer-urls "$peer" \
+  --bump-revision 1000000000 --mark-compacted
+
+# 3. Put it in the place of the data directory, keep the old one, start both.
+sudo mv /var/lib/etcd /var/lib/etcd-before-restore
+sudo mv /var/lib/etcd-restored /var/lib/etcd
 sudo mv /root/manifests-stopped/etcd.yaml /root/manifests-stopped/kube-apiserver.yaml /etc/kubernetes/manifests/
+
+# 4. Once "kubectl get --raw /readyz" answers ok, on every node:
+sudo systemctl restart kubelet
 ```
 
-With several etcd members, every member is restored from the same
-snapshot with its own `--name`, `--initial-cluster`,
-`--initial-cluster-token` and `--initial-advertise-peer-urls`, as the
-etcd documentation for disaster recovery describes. The certificates in
-`/etc/kubernetes/pki` are not in the snapshot; they must be those of the
-cluster that took it.
+- `--name`, `--initial-cluster` and `--initial-advertise-peer-urls`
+  keep the member as it was. Without them `etcdutl` makes a member
+  called `default` with the peer URL `http://localhost:2380`; etcd still
+  starts, but other members find it at that URL, so a control-plane node
+  that joins later would not reach it.
+- `--bump-revision` and `--mark-compacted`, as the etcd documentation
+  recommends for Kubernetes, move the revisions past every one a client
+  saw before the restore and mark them compacted. Every watch of the API
+  server's clients ends and they list again, instead of waiting for
+  revisions that now mean other changes; the kubelets report again what
+  their pods really do. 1000000000 is enough for a snapshot a week old
+  at 1 500 writes a second.
+- The data directory keeps its path, `/var/lib/etcd` (kubeadm's
+  `etcd.local.dataDir`; use yours if you changed it). `etcd.yaml` and the
+  `kubeadm-config` ConfigMap stay right, so a later `kubeadm upgrade`
+  does not write a manifest for the old data again.
+- kube-controller-manager and kube-scheduler restart on their own: they
+  lose their leader lease while the API server is stopped. The kubelets
+  are restarted so that none works from what it knew before the restore,
+  as the Kubernetes documentation recommends.
+
+The certificates in `/etc/kubernetes/pki` are not in the snapshot; they
+must be those of the cluster that took it. With several etcd members,
+stop the API server and etcd on every control-plane node and restore
+every member from the same snapshot, each with its own `--name` and
+`--initial-advertise-peer-urls` and one `--initial-cluster` that lists
+all of them (and the same `--initial-cluster-token`), as the etcd
+documentation for disaster recovery describes.
 
 **k3s with SQLite.** On the server:
 
@@ -1181,15 +1251,21 @@ Keep the server token of the cluster that took the backup
 the datastore.
 
 The k3s procedures (embedded etcd with the drop-in file, and SQLite) are
-run by the end-to-end test `make e2e-datastore` on k3d. The kubeadm and
-RKE2 procedures are not covered by a test.
+run by the end-to-end test `make e2e-datastore` on k3d, the kubeadm
+procedure on a single control-plane node by `make e2e-kubeadm` on kind.
+The RKE2 procedure and kubeadm with several etcd members are not
+covered by a test.
 
 **After the restore.** The snapshot holds kbo's objects as they were when
 it was taken, including the Backup that took it, still in progress. When
 the operator starts again it finds that run's index in the storage and
 takes the finished status from it instead of resuming the run, so the
 stored data stays as it is. Until the storage answers, such a run waits;
-it never deletes a directory that holds its own finished index. Keep the
+it never deletes a directory that holds its own finished index. The
+snapshot also holds that run's agent Jobs, running: the operator deletes
+them, and an agent pod that starts again before that refuses to write
+into the finished backup (its Job fails with `the directory already
+holds a finished artifact`). Keep the
 downloaded file until the cluster is healthy all the same, then check
 `kubectl get kbo` and take a new backup.
 

@@ -1,7 +1,7 @@
 {
   "id": "kbo",
   "name": "kbo",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Kubernetes backup suite: backups of the cluster with kbo (Kubernetes Backup Operator): storages, backups, schedules and restores.",
   "category": "storage",
   "entry": "index.js"

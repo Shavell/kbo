@@ -1,6 +1,6 @@
 # Frequently asked questions
 
-Short answers for kbo 0.6.1, with links to the details. Problems and
+Short answers for kbo 0.6.2, with links to the details. Problems and
 error messages are in [troubleshooting.md](troubleshooting.md).
 
 ## What kbo backs up
@@ -180,8 +180,8 @@ by an administrator on the control-plane nodes, with the API server
 stopped. The procedures are in
 [deployment.md](deployment.md#restoring-the-datastore) and
 [the disaster recovery guide](guides/disaster-recovery.md). The k3s
-procedures are run by the end-to-end tests; the kubeadm and RKE2 ones
-are not tested.
+procedures and the kubeadm one (a single control-plane node, on kind)
+are run by the end-to-end tests; the RKE2 one is not tested.
 
 ### Can I restore into a newer Kubernetes version?
 
@@ -228,10 +228,12 @@ There is no telemetry or update check. In an air-gapped cluster, mirror
 kbo needs Kubernetes 1.29 or newer. The end-to-end tests run on k3s
 v1.35.5 in k3d, with the SQLite and the embedded etcd datastore,
 `local-path` and CSI volumes, an S3-compatible server and an NFS
-server. Not tested: kubeadm and RKE2 on a real cluster (both are
-supported by the code), managed control planes, control planes with
-several servers, block volumes, and more than one manager replica under
-load.
+server, and on kubeadm: a kind v0.33.0 cluster with Kubernetes v1.37.0
+(etcd 3.7.0, a static Pod with kubeadm's PKI) and a `local-path`
+volume, datastore restore included (`make e2e-kubeadm`). Not tested:
+RKE2 on a real cluster (supported by the code), managed control planes,
+control planes with several servers or etcd members, block volumes, and
+more than one manager replica under load.
 
 ### What happens if the operator restarts during a backup?
 
@@ -253,7 +255,8 @@ readers only once its index is written, and the index is written last.
 ### How do I get told when backups fail?
 
 The manager serves metrics, and the chart can add alerts for failed or
-missing backups and unavailable storages (`prometheusRule.enabled`).
+missing backups (each schedule measured by its own interval),
+unavailable storages and missing metrics (`prometheusRule.enabled`).
 See [the monitoring guide](guides/monitoring.md) and
 [configuration.md](configuration.md#metrics).
 

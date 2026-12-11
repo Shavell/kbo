@@ -89,7 +89,8 @@ tune them. The reference is
   Backup.
   Invalid annotations, such as `hook-timeout: 48h` or a container that
   does not exist, fail the pod's hooks when the run is planned, with
-  `invalid hook annotations: …` in the status and no Event.
+  `invalid hook annotations: …` in the status and a `HookFailed`
+  Event.
 - **A timeout ends the wait, not the command.** The command can go on
   in the container after kbo gave up on it. Bound long work inside the
   script.

@@ -3,6 +3,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net"
+	"strconv"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -21,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
+	"github.com/Shavell/kbo/internal/gateway"
 	"github.com/Shavell/kbo/internal/store/azure"
 	"github.com/Shavell/kbo/internal/store/crypt"
 	"github.com/Shavell/kbo/internal/store/gcs"
@@ -45,6 +48,9 @@ const (
 	ReasonKnownHostsInvalid = "KnownHostsInvalid"
 	ReasonGatewayPending    = "GatewayNotReady"
 	ReasonStorageFailed     = "StorageUnavailable"
+	// ReasonEncryptionKeyMissing: the last scan found encrypted backups,
+	// and the storage has no spec.encryption to read them with.
+	ReasonEncryptionKeyMissing = "EncryptionKeyMissing"
 )
 
 // StorageReconciler reconciles BackupStorage objects: it runs a storage
@@ -59,6 +65,9 @@ type StorageReconciler struct {
 	Config   *Config
 	// Open opens a storage's gateway; nil uses the real one.
 	Open gatewayOpener
+	// StatusAt asks the gateway pod at address ("host:port") for the
+	// result of its last probe; nil asks the real one.
+	StatusAt func(ctx context.Context, storage, address string) (gateway.Readiness, error)
 }
 
 // problem is why a storage cannot be used yet.
@@ -86,6 +95,11 @@ func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	before := storage.Status.DeepCopy()
 	status := &storage.Status
+	if before.ObservedGeneration != storage.Generation {
+		// Another prefix, bucket or key may show other backups: scan
+		// again as soon as the storage is ready.
+		status.LastSyncTime = nil
+	}
 	status.ObservedGeneration = storage.Generation
 	status.Type = storage.Spec.Type()
 	status.Encrypted = storage.Spec.Encryption != nil
@@ -102,19 +116,16 @@ func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 	}
 	now := metav1.NewTime(r.Config.now())
+	previous := meta.FindStatusCondition(before.Conditions, kbov1.ConditionReady)
+	scanFailed := false
+	if trouble == nil {
+		status.LastProbeTime = &now
+		trouble, scanFailed = r.sync(ctx, &storage, previous, now)
+	}
 	condition := metav1.Condition{Type: kbov1.ConditionReady, ObservedGeneration: storage.Generation, LastTransitionTime: now}
 	if trouble == nil {
 		status.Phase, status.Message = kbov1.BackupStorageReady, ""
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionTrue, ReasonReady, "The storage answered the last probe"
-		status.LastProbeTime = &now
-		if every := storage.Spec.SyncEvery(); every > 0 && (status.LastSyncTime == nil || now.Sub(status.LastSyncTime.Time) >= every) {
-			if err := r.importBackups(ctx, &storage); err != nil {
-				// The storage is usable; the scan is retried at the next turn.
-				logf.FromContext(ctx).Error(err, "scan of the storage failed")
-			} else {
-				status.LastSyncTime = &now
-			}
-		}
 	} else {
 		status.Phase = kbov1.BackupStorageUnavailable
 		if trouble.Reason == ReasonGatewayPending && before.Phase == "" {
@@ -125,12 +136,18 @@ func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	meta.SetStatusCondition(&status.Conditions, condition)
 
-	if wasReady := before.Phase == kbov1.BackupStorageReady; wasReady != (trouble == nil) {
-		if trouble == nil {
-			r.Recorder.Eventf(&storage, nil, corev1.EventTypeNormal, ReasonReady, "Probe", "The storage %s is ready", status.Target)
-		} else {
-			r.Recorder.Eventf(&storage, nil, corev1.EventTypeWarning, trouble.Reason, "Probe", "%s", trouble.Message)
-		}
+	// A Normal Event when the storage becomes ready; a Warning when it
+	// stops being ready, and when it has a problem of its own that it did
+	// not have at the last look, also before it was ever ready. A gateway
+	// that is starting is no problem of its own.
+	wasReady := before.Phase == kbov1.BackupStorageReady
+	switch {
+	case trouble == nil && !wasReady:
+		r.Recorder.Eventf(&storage, nil, corev1.EventTypeNormal, ReasonReady, "Probe", "The storage %s is ready", status.Target)
+	case trouble == nil:
+	case wasReady,
+		trouble.Reason != ReasonGatewayPending && (previous == nil || previous.Reason != trouble.Reason):
+		r.Recorder.Eventf(&storage, nil, corev1.EventTypeWarning, trouble.Reason, "Probe", "%s", trouble.Message)
 	}
 	if err := r.Status().Update(ctx, &storage); err != nil {
 		if apierrors.IsConflict(err) {
@@ -138,10 +155,44 @@ func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 		return ctrl.Result{}, fmt.Errorf("update status: %w", err)
 	}
-	if trouble != nil {
+	if trouble != nil || scanFailed {
 		return ctrl.Result{RequeueAfter: notReadyRequeue}, nil
 	}
 	return ctrl.Result{RequeueAfter: readyRequeue}, nil
+}
+
+// sync scans a storage that answers its probe for backups to import when
+// a scan is due. It returns the problem the last scan found: encrypted
+// backups that the storage, without spec.encryption, cannot read. Its
+// gateway then hands out their ciphertext, and nothing of them could be
+// imported or restored. failed reports a scan that was due and failed; it
+// is tried again soon.
+func (r *StorageReconciler) sync(ctx context.Context, storage *kbov1.BackupStorage, previous *metav1.Condition, now metav1.Time) (trouble *problem, failed bool) {
+	status := &storage.Status
+	due := status.LastSyncTime == nil ||
+		// Back from another problem (a gateway that restarted, a storage
+		// that was down): the finding of the last scan was not kept.
+		(previous != nil && previous.Reason != ReasonReady && previous.Reason != ReasonEncryptionKeyMissing)
+	if every := storage.Spec.SyncEvery(); every > 0 && (due || now.Sub(status.LastSyncTime.Time) >= every) {
+		encrypted, err := r.importBackups(ctx, storage)
+		if err == nil {
+			status.LastSyncTime = &now
+			if encrypted == 0 {
+				return nil, false
+			}
+			return &problem{ReasonEncryptionKeyMissing, fmt.Sprintf("The storage holds encrypted backups (%d found), "+
+				"but this BackupStorage has no key: set spec.encryption with the key that encrypted them", encrypted)}, false
+		}
+		// The storage is usable; the scan is retried soon.
+		logf.FromContext(ctx).Error(err, "scan of the storage failed")
+		failed = true
+	}
+	// Between two scans the last one's finding stands. A changed spec
+	// (spec.encryption set) clears LastSyncTime, and with it the finding.
+	if previous != nil && previous.Reason == ReasonEncryptionKeyMissing && status.LastSyncTime != nil {
+		return &problem{previous.Reason, previous.Message}, failed
+	}
+	return nil, failed
 }
 
 // ensure creates or updates everything a storage's gateway consists of. A
@@ -408,27 +459,35 @@ func (r *StorageReconciler) observe(ctx context.Context, storage *kbov1.BackupSt
 	rolledOut := deployment.Status.ObservedGeneration >= deployment.Generation &&
 		deployment.Status.UpdatedReplicas >= 1 && deployment.Status.UnavailableReplicas == 0
 
-	// The gateway knows best why its storage fails; ask it whenever it runs.
-	gw, err := r.open(ctx, storage.Name)
-	if err == nil {
-		defer gw.Close()
-		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		readiness, statusErr := gw.Status(probeCtx)
-		cancel()
-		if statusErr == nil {
-			if readiness.Ready && rolledOut {
-				return nil, nil
-			}
-			if !readiness.Ready {
-				return &problem{ReasonStorageFailed, "The storage cannot be used: " + readiness.Message}, nil
-			}
-		}
-	}
-
 	var pods corev1.PodList
 	if err := r.Reader.List(ctx, &pods, client.InNamespace(r.Config.Namespace), client.MatchingLabels(gatewaySelector(storage.Name))); err != nil {
 		return nil, err
 	}
+	// The gateway knows best why its storage fails; ask it whenever it
+	// runs. The storage is ready when its gateway answers through the
+	// Service, as agents reach it. A gateway whose probe fails is not
+	// ready and its Service leads nowhere: its pod is asked at its own
+	// address for the probe's error.
+	if pod := servingPod(pods.Items); pod != nil {
+		readiness, err := r.serviceStatus(ctx, storage.Name)
+		if err != nil {
+			probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			readiness, err = r.statusAt(probeCtx, storage.Name, net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(gateway.DefaultPort)))
+			cancel()
+			// A ready pod that the Service does not lead to yet is
+			// still starting.
+			readiness.Ready = false
+		}
+		switch {
+		case err != nil, readiness.Checked.IsZero():
+			// Not answering yet, or its first probe still runs.
+		case readiness.Ready && rolledOut:
+			return nil, nil
+		case readiness.Message != "":
+			return &problem{ReasonStorageFailed, "The storage cannot be used: " + readiness.Message}, nil
+		}
+	}
+
 	for i := range pods.Items {
 		pod := &pods.Items[i]
 		if reason := waitingReason(pod); reason != "" {
@@ -449,6 +508,56 @@ func (r *StorageReconciler) observe(ctx context.Context, storage *kbov1.BackupSt
 
 func (r *StorageReconciler) open(ctx context.Context, storage string) (gatewayClient, error) {
 	return openGateway(ctx, r.Open, r.Config, r.Client, storage)
+}
+
+// serviceStatus asks the gateway for the result of its last probe through
+// its Service, the way agents reach it.
+func (r *StorageReconciler) serviceStatus(ctx context.Context, storage string) (gateway.Readiness, error) {
+	gw, err := r.open(ctx, storage)
+	if err != nil {
+		return gateway.Readiness{}, err
+	}
+	defer gw.Close()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return gw.Status(ctx)
+}
+
+// statusAt asks the gateway pod at address for the result of its last
+// probe. The certificate is checked against the Service's name, which it
+// is issued for, and the token is the operator's own: /v1/status answers
+// only that.
+func (r *StorageReconciler) statusAt(ctx context.Context, storage, address string) (gateway.Readiness, error) {
+	if r.StatusAt != nil {
+		return r.StatusAt(ctx, storage, address)
+	}
+	access, err := r.Config.loadAccess(ctx, r.Client, storage)
+	if err != nil {
+		return gateway.Readiness{}, err
+	}
+	gw, err := access.admin(r.Config.now(), gateway.DialAddress(address))
+	if err != nil {
+		return gateway.Readiness{}, err
+	}
+	defer gw.Close()
+	return gw.Status(ctx)
+}
+
+// servingPod returns the gateway pod that runs and has an address, the
+// newest when there are several (a Deployment being replaced); nil when
+// none does.
+func servingPod(pods []corev1.Pod) *corev1.Pod {
+	var newest *corev1.Pod
+	for i := range pods {
+		pod := &pods[i]
+		if pod.Status.Phase != corev1.PodRunning || pod.Status.PodIP == "" || !pod.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if newest == nil || newest.CreationTimestamp.Before(&pod.CreationTimestamp) {
+			newest = pod
+		}
+	}
+	return newest
 }
 
 // finalize removes the Backup objects of a storage that is being deleted.

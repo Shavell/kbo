@@ -277,6 +277,8 @@ func storageList(ctx context.Context, s store.Store, stdout io.Writer) error {
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			fmt.Fprintf(w, "%s\t-\t-\t-\t-\tno index: unfinished or in progress\n", name)
+		case errors.Is(err, layout.ErrEncrypted):
+			fmt.Fprintf(w, "%s\t-\t-\t-\t-\tencrypted: pass --age-identity with the key that encrypted it\n", name)
 		case err != nil:
 			fmt.Fprintf(w, "%s\t-\t-\t-\t-\t%v\n", name, err)
 		default:
@@ -291,8 +293,18 @@ func storageList(ctx context.Context, s store.Store, stdout io.Writer) error {
 	return w.Flush()
 }
 
-func storageShow(ctx context.Context, s store.Store, backup string, stdout io.Writer) error {
+// readIndex reads the index of a backup. One that is encrypted, read
+// without --age-identity, says how to read it.
+func readIndex(ctx context.Context, s store.Store, backup string) (*layout.Index, error) {
 	index, err := layout.ReadIndex(ctx, s, backup)
+	if errors.Is(err, layout.ErrEncrypted) {
+		return nil, fmt.Errorf("backup %s is encrypted: pass --age-identity <file> with the key that encrypted it", backup)
+	}
+	return index, err
+}
+
+func storageShow(ctx context.Context, s store.Store, backup string, stdout io.Writer) error {
+	index, err := readIndex(ctx, s, backup)
 	if err != nil {
 		return err
 	}
@@ -348,7 +360,7 @@ func parts(index *layout.Index) map[string]string {
 }
 
 func storageVerify(ctx context.Context, s store.Store, backup string, stdout io.Writer) error {
-	index, err := layout.ReadIndex(ctx, s, backup)
+	index, err := readIndex(ctx, s, backup)
 	if err != nil {
 		return err
 	}
@@ -440,7 +452,7 @@ func volumeChain(ctx context.Context, s store.Store, backup, namespace, claim st
 }
 
 func storageDownload(ctx context.Context, s store.Store, backup, part, output string, stdout, stderr io.Writer) error {
-	index, err := layout.ReadIndex(ctx, s, backup)
+	index, err := readIndex(ctx, s, backup)
 	if err != nil {
 		return err
 	}

@@ -48,7 +48,7 @@ the datastore part of your backup will be a copy of that database.
 ```bash
 kubectl create namespace kbo-system
 kubectl label namespace kbo-system pod-security.kubernetes.io/enforce=privileged
-helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.6.1 --namespace kbo-system
+helm install kbo oci://ghcr.io/shavell/charts/kbo --version 0.6.2 --namespace kbo-system
 kubectl -n kbo-system rollout status deploy/kbo
 ```
 
@@ -406,20 +406,20 @@ shows, verifies and downloads backups. Every release carries it for
 Linux and macOS on amd64 and arm64. On Linux on amd64:
 
 ```bash
-curl -fsSLO https://github.com/Shavell/kbo/releases/download/v0.6.1/kbo_0.6.1_linux_amd64.tar.gz
-curl -fsSLO https://github.com/Shavell/kbo/releases/download/v0.6.1/SHA256SUMS
+curl -fsSLO https://github.com/Shavell/kbo/releases/download/v0.6.2/kbo_0.6.2_linux_amd64.tar.gz
+curl -fsSLO https://github.com/Shavell/kbo/releases/download/v0.6.2/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf kbo_0.6.1_linux_amd64.tar.gz kbo
+tar -xzf kbo_0.6.2_linux_amd64.tar.gz kbo
 ./kbo version
 ```
 
 ```text
-kbo_0.6.1_linux_amd64.tar.gz: OK
-kbo 0.6.1 (commit <short-commit>, built <date>)
+kbo_0.6.2_linux_amd64.tar.gz: OK
+kbo 0.6.2 (commit <short-commit>, built <date>)
 ```
 
-On macOS take `kbo_0.6.1_darwin_arm64.tar.gz` or
-`kbo_0.6.1_darwin_amd64.tar.gz` and compare its `shasum -a 256` with
+On macOS take `kbo_0.6.2_darwin_arm64.tar.gz` or
+`kbo_0.6.2_darwin_amd64.tar.gz` and compare its `shasum -a 256` with
 the line in `SHA256SUMS`. [Releasing](releasing.md#verifying-a-release)
 shows how to check the signature of `SHA256SUMS` as well.
 

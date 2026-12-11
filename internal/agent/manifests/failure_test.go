@@ -255,8 +255,9 @@ func (brokenStore) Put(_ context.Context, _ string, r io.Reader) (store.Object, 
 func TestExportFailsAndLeavesNoDescriptorWhenTheStorageFails(t *testing.T) {
 	c := newCluster(t, everything...)
 	s := newStore(t)
-	// An earlier attempt left a complete artifact in the directory.
-	if _, err := Export(context.Background(), c.disco, c.dyn, s, prefix, Options{}); err != nil {
+	// An earlier attempt was killed after it had stored a chunk.
+	chunk := store.Join(prefix, layout.ChunkName(layout.ManifestsName, 0))
+	if _, err := s.Put(context.Background(), chunk, strings.NewReader("a chunk")); err != nil {
 		t.Fatal(err)
 	}
 
