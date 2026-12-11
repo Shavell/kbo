@@ -31,7 +31,7 @@ PROMTOOL       := go run github.com/prometheus/prometheus/cmd/promtool@v0.316.0
 
 SHELL_SCRIPTS := $(wildcard scripts/*.sh test/e2e/*.sh test/e2e/nfs-server/*.sh)
 
-.PHONY: help version generate build test test-race fuzz lint vuln chart-lint alert-test manifests image e2e e2e-datastore e2e-snapshots e2e-incremental e2e-drill e2e-upgrade e2e-chaos e2e-app clean
+.PHONY: help version generate build test test-race fuzz lint vuln chart-lint alert-test manifests image e2e e2e-datastore e2e-snapshots e2e-incremental e2e-drill e2e-upgrade e2e-chaos e2e-app e2e-selective-restore clean
 
 ##@ General
 
@@ -122,6 +122,9 @@ e2e-drill: ## Run the disaster-recovery drill (PostgreSQL, schedule, lost cluste
 
 e2e-app: ## Run the application backup test (a Helm release and a StatefulSet, restored after their namespaces are gone) on k3d
 	test/e2e/app.sh
+
+e2e-selective-restore: ## Run the selective restore test (single files of a volume and single objects, from a chain) on k3d
+	test/e2e/selective-restore.sh
 
 e2e-upgrade: ## Run the upgrade test from KBO_UPGRADE_FROM (default v0.4.0) to this code on k3d
 	test/e2e/upgrade.sh
