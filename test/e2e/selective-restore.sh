@@ -11,7 +11,8 @@
 #   3. the two files are restored in place from the chain (one from each
 #      copy) and one of them also into another claim below a directory:
 #      the checksums equal the backup, every other file keeps its inode
-#      and modification time, the other claim holds just that file;
+#      and modification time, the other claim holds just that file (this
+#      restore and the one of step 2 run at the smallest bandwidth);
 #   4. an object and a path the backup lacks (a file the chain deleted)
 #      are reported and nothing is written; a directory restored without
 #      overwrite into a claim that has part of it keeps what is there; the
