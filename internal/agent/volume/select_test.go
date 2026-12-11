@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -409,6 +410,59 @@ func TestSelectionClassifies(t *testing.T) {
 	if _, err := newSelection(make([]string, MaxPaths+1)); err == nil {
 		t.Error("too many paths were accepted")
 	}
+}
+
+// FuzzRestoreSelected extracts arbitrary bytes as the tar stream of a
+// volume artifact (without file index, so the extraction picks the
+// entries) with arbitrary paths and target directory. Whatever they say,
+// Restore must not panic and must not create or change anything outside
+// the directory it restores into.
+func FuzzRestoreSelected(f *testing.F) {
+	seeds := [][]entry{
+		{dirEntry("./"), dirEntry("dir/"), fileEntry("dir/file", "content"), symlinkEntry("dir/link", "file"), linkEntry("hard", "dir/file")},
+		{fileEntry("../sentinel/keep", "overwritten")},
+		{dirEntry("a/"), fileEntry("a/../../sentinel/new", "x")},
+		{symlinkEntry("escape", "../sentinel"), fileEntry("escape/keep", "overwritten")},
+		{symlinkEntry("escape", "../sentinel"), dirEntry("escape/"), fileEntry("escape/new", "x")},
+		{symlinkEntry("escape", "../sentinel"), linkEntry("stolen", "escape/keep")},
+		{fileEntry("x", "file"), dirEntry("x/"), fileEntry("x/y", "inner"), symlinkEntry("x", "y")},
+	}
+	for _, seed := range seeds {
+		stream := tarStream(f, seed...)
+		f.Add(stream, "dir,escape/keep,x/y,hard", "", false)
+		f.Add(stream, "escape", "restored", true)
+		f.Add(stream, "a,stolen", "escape", true)
+	}
+	f.Fuzz(func(t *testing.T, stream []byte, paths, targetPath string, overwrite bool) {
+		base := t.TempDir()
+		target, sentinel := filepath.Join(base, "target"), filepath.Join(base, "sentinel")
+		if err := os.Mkdir(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { makeRemovable(target) })
+		writeFile(t, filepath.Join(sentinel, "keep"), []byte("outside the volume"), 0o644)
+		// A link out of the volume that a target directory could follow.
+		if err := os.Symlink(sentinel, filepath.Join(target, "escape")); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshot(t, sentinel)
+		s, _ := newStore(t)
+		storeStream(t, s, stream)
+
+		res, err := Restore(context.Background(), s, prefix, RestoreOptions{
+			Target: target, Overwrite: overwrite, Paths: strings.Split(paths, ","), TargetPath: targetPath,
+		})
+
+		if (err == nil) != res.OK {
+			t.Errorf("Restore = %+v, %v; the Result and the error disagree", res, err)
+		}
+		if after := snapshot(t, sentinel); !reflect.DeepEqual(after, before) {
+			t.Errorf("the directory next to the volume changed:\n%+v\nit was:\n%+v", after, before)
+		}
+		if siblings, err := os.ReadDir(base); err != nil || len(siblings) != 2 {
+			t.Errorf("next to the volume there are now %v (%v), want the volume and the sentinel", siblings, err)
+		}
+	})
 }
 
 // FuzzSelectionScan reads arbitrary bytes as the file index a restore of
