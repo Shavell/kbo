@@ -91,3 +91,36 @@ func TestApplicationRules(t *testing.T) {
 		}
 	}
 }
+
+func TestBackupStorageHasExactlyOneDestination(t *testing.T) {
+	destinations := map[string]string{
+		"s3":    `{endpoint: "https://s3.example.com", bucket: backups, credentialsSecretRef: {name: s3}}`,
+		"nfs":   `{server: nfs.example.com, path: /exports/backups}`,
+		"pvc":   `{claimName: backups}`,
+		"azure": `{account: kbobackups, container: backups, credentialsSecretRef: {name: azure}}`,
+		"gcs":   `{bucket: kbo-backups, credentialsSecretRef: {name: gcs}}`,
+		"sftp":  `{host: files.example.com, path: /upload, username: kbo, credentialsSecretRef: {name: sftp}, knownHosts: "ssh-ed25519 AAAA"}`,
+	}
+	v := celValidator(t, "kbo.kubebench.io_backupstorages.yaml")
+	storage := func(fields ...string) string {
+		spec := ""
+		for _, f := range fields {
+			spec += "\n  " + f + ": " + destinations[f]
+		}
+		if spec == "" {
+			spec = " {}"
+		}
+		return "apiVersion: kbo.kubebench.io/v1alpha1\nkind: BackupStorage\nmetadata: {name: backups}\nspec:" + spec
+	}
+	for name := range destinations {
+		if errs := validate(t, v, storage(name)); len(errs) > 0 {
+			t.Errorf("%s alone is refused: %v", name, errs)
+		}
+	}
+	for _, fields := range [][]string{nil, {"s3", "azure"}, {"gcs", "sftp"}, {"nfs", "pvc", "azure"}} {
+		errs := validate(t, v, storage(fields...))
+		if len(errs) != 1 || !strings.Contains(errs[0], "exactly one of s3, nfs, pvc, azure, gcs and sftp") {
+			t.Errorf("%v: got %v, want the exactly-one error", fields, errs)
+		}
+	}
+}
