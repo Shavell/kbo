@@ -150,8 +150,8 @@ by an administrator on the control-plane nodes, with the API server
 stopped. The procedures are in
 [deployment.md](deployment.md#restoring-the-datastore) and
 [the disaster recovery guide](guides/disaster-recovery.md). The k3s
-procedures are run by the end-to-end tests; the kubeadm and RKE2 ones
-are not tested.
+procedures and the kubeadm one (a single control-plane node, on kind)
+are run by the end-to-end tests; the RKE2 one is not tested.
 
 ### Can I restore into a newer Kubernetes version?
 
@@ -196,10 +196,12 @@ There is no telemetry or update check. In an air-gapped cluster, mirror
 kbo needs Kubernetes 1.29 or newer. The end-to-end tests run on k3s
 v1.35.5 in k3d, with the SQLite and the embedded etcd datastore,
 `local-path` and CSI volumes, an S3-compatible server and an NFS
-server. Not tested: kubeadm and RKE2 on a real cluster (both are
-supported by the code), managed control planes, control planes with
-several servers, block volumes, and more than one manager replica under
-load.
+server, and on kubeadm: a kind v0.33.0 cluster with Kubernetes v1.37.0
+(etcd 3.7.0, a static Pod with kubeadm's PKI) and a `local-path`
+volume, datastore restore included (`make e2e-kubeadm`). Not tested:
+RKE2 on a real cluster (supported by the code), managed control planes,
+control planes with several servers or etcd members, block volumes, and
+more than one manager replica under load.
 
 ### What happens if the operator restarts during a backup?
 

@@ -549,7 +549,8 @@ of an `External` etcd do not fit. A distribution set explicitly (not
 
 **Fix.** Check the node labels and `spec.etcd`; for `External`, check
 the endpoints and the Secret with `ca.crt`, `tls.crt` and `tls.key`.
-kubeadm detection was not tested on a real cluster.
+kubeadm is detected by the etcd static Pod (`component=etcd`,
+`tier=control-plane` in `kube-system`), as on kind (`make e2e-kubeadm`).
 
 ### An application cannot be found
 

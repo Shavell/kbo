@@ -133,7 +133,8 @@ Status: `phase` (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 `version` (of kbo), `applications` (one entry per entry of
 `spec.applications`: `application`, `objects` stored per kind, `claims`
 planned), `cluster` (`uid` of `kube-system`,
-`kubernetesVersion`, `distribution`), `etcd`, `manifests` and `volumes`
+`kubernetesVersion`, `distribution`: `k3s`, `rke2` or `kubeadm` when
+detected), `etcd`, `manifests` and `volumes`
 with the phase (`Pending`, `InProgress`, `Completed`, `PartiallyFailed`,
 `Failed`, `Skipped`), counters and sizes of each part and each claim (with
 `method`, `Snapshot` or `Live`, once its copy started; `claimUID` and

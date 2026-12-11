@@ -129,6 +129,27 @@ the agent on the node of such a Pod, with host network, reaches etcd at
 `healthcheck-client.key` from `/etc/kubernetes/pki/etcd` (read-only). The
 agent tolerates every taint, including the control-plane taint.
 
+- **Detection.** With `distribution: Auto` (the default) kbo recognises
+  kubeadm by that etcd Pod, and a Backup's `status.cluster.distribution`
+  says `kubeadm`. Nothing else is needed: the operator namespace allows
+  the `privileged` Pod Security level ([Requirements](#requirements)),
+  and the agent runs as user 0 without capabilities, which may read the
+  key files (`0600`, owned by root).
+- **Check.** `kubectl get backup <name> -o jsonpath='{.status.etcd}'`
+  shows the snapshot's phase, `Etcd`, the etcd version and the node;
+  `kbo storage download <backup> etcd -o snapshot.db` and
+  `etcdutl snapshot status snapshot.db` read it.
+- **Volumes on kind.** kind's default StorageClass `standard` is the
+  `local-path` provisioner (`rancher.io/local-path`), handled as on k3s.
+- **Images on kind.** A locally built image is loaded with
+  `kind load docker-image <image> --name <cluster>` and installed with
+  `--set image.pullPolicy=Never`.
+
+`make e2e-kubeadm` (`test/e2e/kubeadm.sh`) runs all of this, and the
+datastore restore below, on a kind cluster (kind v0.33.0, Kubernetes
+v1.37.0 with etcd 3.7.0; kind sets its nodes up with kubeadm) with one
+control-plane node and one worker.
+
 For an etcd outside the cluster, set `distribution: External`, the
 `endpoints` and a Secret with `ca.crt`, `tls.crt` and `tls.key`
 ([configuration.md](configuration.md#backup)).
@@ -857,25 +878,66 @@ the same server). On each other server, remove
 `/var/lib/rancher/k3s/server/db` and start k3s so that it joins again.
 RKE2 offers the same options on `rke2 server`.
 
-**kubeadm.** On a single control-plane node, stop the API server and etcd
-by moving their static Pod manifests away, restore the snapshot into a
-new data directory, point etcd at it and bring both back:
+**kubeadm.** On a single control-plane node: stop the API server and
+etcd by moving their static Pod manifests away, restore the snapshot
+into a new directory as the same etcd member, put it in the place of
+etcd's data directory and bring both back. This needs `etcdutl` of the
+etcd version the cluster runs (the tag of the image in
+`/etc/kubernetes/manifests/etcd.yaml`: `registry.k8s.io/etcd:3.7.0-0`
+is etcd 3.7.0), from the etcd release of that version; kubeadm does not
+install it.
 
 ```bash
+# 1. Stop the API server and etcd; wait until crictl lists neither.
 sudo mkdir -p /root/manifests-stopped
 sudo mv /etc/kubernetes/manifests/kube-apiserver.yaml /etc/kubernetes/manifests/etcd.yaml /root/manifests-stopped/
-sudo etcdutl snapshot restore /root/snapshot.db --data-dir /var/lib/etcd-restored
-# in /root/manifests-stopped/etcd.yaml set the hostPath of the volume
-# "etcd-data" to /var/lib/etcd-restored, then:
+sudo crictl ps --name '^(etcd|kube-apiserver)$'
+
+# 2. Restore the snapshot as the same member, its revisions moved on.
+m=/root/manifests-stopped/etcd.yaml
+name=$(sudo sed -n 's/.*--name=//p' $m)
+peer=$(sudo sed -n 's/.*--initial-advertise-peer-urls=//p' $m)
+sudo etcdutl snapshot restore /root/snapshot.db --data-dir /var/lib/etcd-restored \
+  --name "$name" --initial-cluster "$name=$peer" --initial-advertise-peer-urls "$peer" \
+  --bump-revision 1000000000 --mark-compacted
+
+# 3. Put it in the place of the data directory, keep the old one, start both.
+sudo mv /var/lib/etcd /var/lib/etcd-before-restore
+sudo mv /var/lib/etcd-restored /var/lib/etcd
 sudo mv /root/manifests-stopped/etcd.yaml /root/manifests-stopped/kube-apiserver.yaml /etc/kubernetes/manifests/
+
+# 4. Once "kubectl get --raw /readyz" answers ok, on every node:
+sudo systemctl restart kubelet
 ```
 
-With several etcd members, every member is restored from the same
-snapshot with its own `--name`, `--initial-cluster`,
-`--initial-cluster-token` and `--initial-advertise-peer-urls`, as the
-etcd documentation for disaster recovery describes. The certificates in
-`/etc/kubernetes/pki` are not in the snapshot; they must be those of the
-cluster that took it.
+- `--name`, `--initial-cluster` and `--initial-advertise-peer-urls`
+  keep the member as it was. Without them `etcdutl` makes a member
+  called `default` with the peer URL `http://localhost:2380`; etcd still
+  starts, but other members find it at that URL, so a control-plane node
+  that joins later would not reach it.
+- `--bump-revision` and `--mark-compacted`, as the etcd documentation
+  recommends for Kubernetes, move the revisions past every one a client
+  saw before the restore and mark them compacted. Every watch of the API
+  server's clients ends and they list again, instead of waiting for
+  revisions that now mean other changes; the kubelets report again what
+  their pods really do. 1000000000 is enough for a snapshot a week old
+  at 1 500 writes a second.
+- The data directory keeps its path, `/var/lib/etcd` (kubeadm's
+  `etcd.local.dataDir`; use yours if you changed it). `etcd.yaml` and the
+  `kubeadm-config` ConfigMap stay right, so a later `kubeadm upgrade`
+  does not write a manifest for the old data again.
+- kube-controller-manager and kube-scheduler restart on their own: they
+  lose their leader lease while the API server is stopped. The kubelets
+  are restarted so that none works from what it knew before the restore,
+  as the Kubernetes documentation recommends.
+
+The certificates in `/etc/kubernetes/pki` are not in the snapshot; they
+must be those of the cluster that took it. With several etcd members,
+stop the API server and etcd on every control-plane node and restore
+every member from the same snapshot, each with its own `--name` and
+`--initial-advertise-peer-urls` and one `--initial-cluster` that lists
+all of them (and the same `--initial-cluster-token`), as the etcd
+documentation for disaster recovery describes.
 
 **k3s with SQLite.** On the server:
 
@@ -892,15 +954,21 @@ Keep the server token of the cluster that took the backup
 the datastore.
 
 The k3s procedures (embedded etcd with the drop-in file, and SQLite) are
-run by the end-to-end test `make e2e-datastore` on k3d. The kubeadm and
-RKE2 procedures are not covered by a test.
+run by the end-to-end test `make e2e-datastore` on k3d, the kubeadm
+procedure on a single control-plane node by `make e2e-kubeadm` on kind.
+The RKE2 procedure and kubeadm with several etcd members are not
+covered by a test.
 
 **After the restore.** The snapshot holds kbo's objects as they were when
 it was taken, including the Backup that took it, still in progress. When
 the operator starts again it finds that run's index in the storage and
 takes the finished status from it instead of resuming the run, so the
 stored data stays as it is. Until the storage answers, such a run waits;
-it never deletes a directory that holds its own finished index. Keep the
+it never deletes a directory that holds its own finished index. The
+snapshot also holds that run's agent Jobs, running: the operator deletes
+them, and an agent pod that starts again before that refuses to write
+into the finished backup (its Job fails with `the directory already
+holds a finished artifact`). Keep the
 downloaded file until the cluster is healthy all the same, then check
 `kubectl get kbo` and take a new backup.
 

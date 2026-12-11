@@ -31,7 +31,7 @@ PROMTOOL       := go run github.com/prometheus/prometheus/cmd/promtool@v0.316.0
 
 SHELL_SCRIPTS := $(wildcard scripts/*.sh test/e2e/*.sh test/e2e/nfs-server/*.sh)
 
-.PHONY: help version generate build test test-race fuzz lint vuln chart-lint alert-test manifests image e2e e2e-datastore e2e-snapshots e2e-incremental e2e-drill e2e-upgrade e2e-chaos e2e-app clean
+.PHONY: help version generate build test test-race fuzz lint vuln chart-lint alert-test manifests image e2e e2e-datastore e2e-kubeadm e2e-snapshots e2e-incremental e2e-drill e2e-upgrade e2e-chaos e2e-app clean
 
 ##@ General
 
@@ -114,6 +114,9 @@ e2e: ## Run the end-to-end test on k3d (needs docker, k3d, kubectl, helm)
 
 e2e-datastore: ## Run the datastore restore procedures (SQLite, embedded etcd) on k3d
 	test/e2e/datastore-restore.sh
+
+e2e-kubeadm: ## Run the kubeadm test (datastore backup and restore, a claim restored) on kind (needs kind)
+	test/e2e/kubeadm.sh
 
 e2e-snapshots: ## Run the volume snapshot test with the CSI hostpath driver on k3d
 	test/e2e/snapshots.sh

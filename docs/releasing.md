@@ -159,7 +159,7 @@ pull request. Scheduled runs are weekly, on Mondays.
 
 | Workflow | Runs on | What it does |
 |---|---|---|
-| `ci.yml` (CI) | push to `main`, pull requests, weekly (`vulnerabilities` and `fuzz` only), by hand | `go`: generated code current (`make generate`), `make lint`, `go test -race`, `make build`; `fuzz`: every fuzz target for 30 s (push to `main` and weekly); `vulnerabilities`: govulncheck; `chart`: `make chart-lint` (chart lint and render, manifests current), kubeconform of the rendered objects, actionlint; `plugin`: `npm ci`, build and type check, translation keys; `e2e`: `make e2e` on k3d |
+| `ci.yml` (CI) | push to `main`, pull requests, weekly (`vulnerabilities` and `fuzz` only), by hand | `go`: generated code current (`make generate`), `make lint`, `go test -race`, `make build`; `fuzz`: every fuzz target for 30 s (push to `main` and weekly); `vulnerabilities`: govulncheck; `chart`: `make chart-lint` (chart lint and render, manifests current), kubeconform of the rendered objects, actionlint; `plugin`: `npm ci`, build and type check, translation keys; `e2e` and `e2e-<name>`: `make e2e`, `e2e-datastore`, `e2e-snapshots`, `e2e-incremental`, `e2e-app`, `e2e-drill`, `e2e-upgrade` and `e2e-chaos` on k3d, `make e2e-kubeadm` on kind |
 | `codeql.yml` (CodeQL) | push to `main`, pull requests, weekly | `security-extended` queries for Go and TypeScript |
 | `dependency-review.yml` | pull requests | fails when a pull request adds a dependency with a high or critical advisory |
 | `scorecard.yml` (Scorecard) | push to `main`, weekly, branch protection changes | [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/Shavell/kbo), published for the README badge |

@@ -108,6 +108,36 @@ func TestPlanDatastoreKubeadm(t *testing.T) {
 	}
 }
 
+// The backup's status names the distribution. A kind cluster, whose nodes
+// kubeadm sets up, reported none: its kubelet version carries no build
+// suffix, and kubeadm leaves no mark on the nodes.
+func TestClusterDistribution(t *testing.T) {
+	staticPod := func(component string) corev1.Pod {
+		return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: component + "-cp-0",
+			Labels: map[string]string{"component": component, "tier": "control-plane"}}}
+	}
+	plain := []corev1.Node{*node("cp-0", "v1.37.0", controlPlane, true)}
+	cases := []struct {
+		name  string
+		nodes []corev1.Node
+		pods  []corev1.Pod
+		want  string
+	}{
+		{"k3s", []corev1.Node{*node("server-0", "v1.35.5+k3s1", controlPlane, true)}, nil, "k3s"},
+		{"RKE2, whose control plane is static Pods too", []corev1.Node{*node("server-0", "v1.35.5+rke2r1", controlPlane, true)},
+			[]corev1.Pod{staticPod("kube-apiserver"), staticPod("etcd")}, "rke2"},
+		{"kubeadm", plain, []corev1.Pod{staticPod("kube-apiserver"), staticPod("etcd"), staticPod("kube-scheduler")}, "kubeadm"},
+		{"kubeadm with an external etcd", plain, []corev1.Pod{staticPod("kube-apiserver")}, "kubeadm"},
+		{"only a scheduler pod", plain, []corev1.Pod{staticPod("kube-scheduler")}, ""},
+		{"a managed control plane", []corev1.Node{*node("worker", "v1.35.0-eks-1", nil, true)}, nil, ""},
+	}
+	for _, tc := range cases {
+		if got := clusterDistribution(tc.nodes, tc.pods); got != tc.want {
+			t.Errorf("%s: distribution = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestPlanDatastoreOfAManagedClusterIsSkipped(t *testing.T) {
 	r := reader(t, node("worker", "v1.35.0-eks-1", nil, true))
 	plan, err := planDatastore(context.Background(), r, &kbov1.EtcdBackupSpec{})

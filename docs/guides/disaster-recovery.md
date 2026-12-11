@@ -549,8 +549,10 @@ After any restore:
 - Restoring into another Kubernetes version is not part of the tests;
   objects whose API version the cluster no longer serves are sent in
   one it serves, with a warning.
-- The kubeadm and RKE2 datastore procedures are not covered by a test;
-  the k3s ones are (`make e2e-datastore`).
+- The RKE2 datastore procedure and kubeadm with several etcd members
+  are not covered by a test; the k3s ones are (`make e2e-datastore`),
+  and so is kubeadm on a single control-plane node (`make e2e-kubeadm`,
+  on kind).
 - A restore applies what the storage holds with `cluster-admin`
   rights: restore only from storages whose writers you trust
   ([security.md](../security.md#storage-credentials-and-transport)).

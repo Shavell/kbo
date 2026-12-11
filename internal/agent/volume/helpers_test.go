@@ -201,6 +201,11 @@ func paths(t testing.TB, root string) []string {
 // storeStream stores data as the tar stream of the volume artifact in s.
 func storeStream(t testing.TB, s store.Store, data []byte) {
 	t.Helper()
+	// It replaces what the test stored at prefix before, which a writer
+	// never does on its own.
+	if _, err := s.DeletePrefix(context.Background(), prefix); err != nil {
+		t.Fatal(err)
+	}
 	w, err := artifact.NewWriter(context.Background(), s, prefix, layout.VolumeName, artifact.Options{})
 	if err != nil {
 		t.Fatal(err)

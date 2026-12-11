@@ -54,7 +54,8 @@ tar, YAML and JSON that standard tools can read without kbo.
 - **Command line** — `kbo storage` lists, verifies and downloads backups
   straight from a storage, without a cluster.
 - **Install** — one image and one binary; a Helm chart or one manifest
-  file; tested on k3s and k3d.
+  file; tested on k3s and k3d, and on kubeadm with kind (v0.33.0,
+  Kubernetes v1.37.0), datastore restore included.
 
 ## What a backup holds
 
@@ -228,7 +229,8 @@ Details: [docs/mcp.md](docs/mcp.md).
 ## Development
 
 Requirements: Go (the version in `go.mod`) and make. Optional: Docker,
-Helm, kubectl and k3d for the end-to-end test; Node.js 24 for the plugin.
+Helm, kubectl and k3d for the end-to-end tests (kind for
+`make e2e-kubeadm`); Node.js 24 for the plugin.
 
 ```bash
 make build                       # bin/kbo
@@ -236,6 +238,7 @@ make test                        # unit tests
 make generate                    # deepcopy code and CRDs after API changes
 make manifests                   # deploy/kubernetes/kbo.yaml from the chart
 make e2e                         # throwaway k3d clusters, S3 and NFS servers
+make e2e-kubeadm                 # a throwaway kind (kubeadm) cluster, datastore restore included
 ```
 
 Checks before a pull request:

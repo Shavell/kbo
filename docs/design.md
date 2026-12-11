@@ -134,7 +134,12 @@ kbo-probe/<random>                                written and removed by probes
   (`layout.Artifact`) is written after the last chunk and lists the
   chunks; without it the directory is not an artifact. A writer first
   clears its directory, so a retry never leaves chunks the descriptor does
-  not list.
+  not list. A directory that holds a descriptor is a finished artifact,
+  and a writer refuses it without changing anything: an agent pod of a
+  part that finished long ago may run again (every datastore snapshot
+  holds its own agent pod, running; after a restore from it the kubelet
+  finds that pod again), and its data must not replace what a finished
+  backup stored.
 - **Index** (`layout.Index`): the Backup object (metadata, spec, status)
   as it was when the run finished. It is written last and is the commit
   marker: a backup exists for readers when its index exists.
@@ -902,7 +907,9 @@ cached.
    deadline exceeded, a rejected pod with the admission message).
 4. Finish when every part is final: write the index through the gateway,
    set the phase, `completionTime`, `expiresAt` (start + `ttl`), sizes and
-   conditions, emit an Event, delete the succeeded Jobs. The index (and
+   conditions, emit an Event, delete the succeeded Jobs and any that
+   still run (a finished run reads no Job; failed ones stay for
+   inspection). The index (and
    `status.formatVersion`) has format 2 when an incremental volume copy
    completed, else 1. Before the index,
    the VolumeSnapshots and temporary claims of the run that still exist
@@ -919,7 +926,10 @@ cached.
    post-backup hooks they owe still run. At the timeout the run is
    `Failed`. The manager never resumes a run blind: when the index of the
    run is already in the storage (a datastore restored from a snapshot
-   taken during the run), the run takes the status of that index.
+   taken during the run), the run takes the status of that index. Its
+   Jobs that still run in the snapshot are deleted then: the kubelet
+   finds their pods again and would run the agents once more (their
+   writers would refuse the finished artifacts anyway, §3).
 5. `ttl` expired: the Backup object is deleted.
 6. Deletion (finalizer): the run's VolumeSnapshots and temporary claims
    are deleted; a run in progress deletes its Jobs that have not finished
@@ -1101,3 +1111,9 @@ cluster is gone.
   data that does not verify, no restore claims data it did not restore,
   every run ends, nothing is left behind, owed post-backup hooks run and
   the next run works.
+  `make e2e-kubeadm` (`test/e2e/kubeadm.sh`) runs on a kind cluster,
+  which kubeadm sets up (a static-pod etcd with kubeadm's PKI): a
+  `local-path` claim backed up and restored with its namespace, a
+  datastore backup detected as kubeadm and read by `etcdutl`, and the
+  kubeadm datastore restore of `docs/deployment.md` run in the nodes,
+  after which the stored snapshot must be unchanged.

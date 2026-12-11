@@ -50,6 +50,14 @@ const (
 // something else than what was written.
 var ErrCorrupt = errors.New("stored data is corrupt")
 
+// ErrCommitted reports a directory that already holds a finished artifact
+// (its descriptor exists). A writer never replaces one: the agent that
+// meets it is a pod of a part that finished long ago, run again, for
+// example after the cluster's datastore was restored from a snapshot
+// taken while that part ran, and its data would replace the stored data
+// of a finished backup.
+var ErrCommitted = errors.New("the directory already holds a finished artifact, which is never replaced")
+
 // Options tune a Writer.
 type Options struct {
 	// ChunkSize is the size of a chunk object; DefaultChunkSize when 0.
@@ -79,7 +87,9 @@ type Writer struct {
 // NewWriter starts an artifact in the directory prefix; its chunks are
 // called name.00000, name.00001 and so on. Whatever an earlier attempt left
 // in the directory is removed first, so that the directory never holds
-// chunks the descriptor does not list.
+// chunks the descriptor does not list. A directory with a descriptor holds
+// a finished artifact: NewWriter refuses it with ErrCommitted and changes
+// nothing.
 func NewWriter(ctx context.Context, s store.Store, prefix, name string, opts Options) (*Writer, error) {
 	return newWriter(ctx, s, prefix, name, opts, true)
 }
@@ -106,6 +116,12 @@ func newWriter(ctx context.Context, s store.Store, prefix, name string, opts Opt
 		opts.Concurrency = 2
 	}
 	if clearDir {
+		switch _, err := s.Stat(ctx, layout.DescriptorKey(prefix)); {
+		case err == nil:
+			return nil, fmt.Errorf("%s: %w", prefix, ErrCommitted)
+		case !errors.Is(err, store.ErrNotFound):
+			return nil, fmt.Errorf("look for a finished artifact in %s: %w", prefix, err)
+		}
 		if _, err := s.DeletePrefix(ctx, prefix); err != nil {
 			return nil, fmt.Errorf("clear %s: %w", prefix, err)
 		}

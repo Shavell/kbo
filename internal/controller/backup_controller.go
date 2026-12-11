@@ -268,6 +268,11 @@ func (r *BackupReconciler) start(ctx context.Context, backup *kbov1.Backup) erro
 	if err := r.Reader.List(ctx, &nodes); err != nil {
 		return err
 	}
+	var controlPlane corev1.PodList
+	if err := r.Reader.List(ctx, &controlPlane, client.InNamespace(metav1.NamespaceSystem),
+		client.MatchingLabels{labelTier: tierControlPlane}); err != nil {
+		return err
+	}
 	var volumes *kbov1.VolumesBackupStatus
 	applications := applicationStatus(&backup.Spec)
 	if backup.Spec.VolumesEnabled() {
@@ -311,7 +316,7 @@ func (r *BackupReconciler) start(ctx context.Context, backup *kbov1.Backup) erro
 		Cluster: &kbov1.ClusterInfo{
 			UID:               string(system.UID),
 			KubernetesVersion: r.KubernetesVersion,
-			Distribution:      clusterDistribution(nodes.Items),
+			Distribution:      clusterDistribution(nodes.Items, controlPlane.Items),
 		},
 		Volumes:      volumes,
 		Applications: applications,
@@ -509,7 +514,7 @@ func (r *BackupReconciler) afterFinish(ctx context.Context, backup *kbov1.Backup
 	if result, waits, err := r.settleHooksAndSave(ctx, backup); waits || err != nil {
 		return result, err
 	}
-	if err := r.removeSucceededJobs(ctx, kbov1.LabelBackup, backup.Name); err != nil {
+	if err := r.removeRunJobs(ctx, kbov1.LabelBackup, backup.Name); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := r.removeFailedRun(ctx, backup); err != nil {
@@ -566,19 +571,24 @@ func (r *BackupReconciler) removeFailedRun(ctx context.Context, backup *kbov1.Ba
 	return r.Status().Update(ctx, backup)
 }
 
-// removeSucceededJobs deletes the Jobs of a finished run that succeeded.
-// Failed ones stay for inspection until their TTL or their owner goes.
-func (r *BackupReconciler) removeSucceededJobs(ctx context.Context, label, owner string) error {
-	return removeSucceededJobs(ctx, r.Client, label, owner)
+// removeRunJobs deletes the Jobs of a finished run, except the failed
+// ones, which stay for inspection until their TTL or their owner goes. A
+// finished run reads no Job any more, so one that still runs is left
+// over: typically from a run that took its status from its index after
+// the cluster's datastore was restored from a snapshot taken during the
+// run (see adoptIndex). Its pod, which the kubelet finds again, would run
+// the agent once more.
+func (r *BackupReconciler) removeRunJobs(ctx context.Context, label, owner string) error {
+	return removeRunJobs(ctx, r.Client, label, owner)
 }
 
-func removeSucceededJobs(ctx context.Context, c client.Client, label, owner string) error {
+func removeRunJobs(ctx context.Context, c client.Client, label, owner string) error {
 	var jobs batchv1.JobList
 	if err := c.List(ctx, &jobs, client.MatchingLabels{kbov1.LabelManagedBy: kbov1.ManagedByValue, label: owner}); err != nil {
 		return err
 	}
 	for i := range jobs.Items {
-		if finished, succeeded := jobFinished(&jobs.Items[i]); finished && succeeded {
+		if finished, succeeded := jobFinished(&jobs.Items[i]); !finished || succeeded {
 			err := c.Delete(ctx, &jobs.Items[i], client.PropagationPolicy(metav1.DeletePropagationBackground))
 			if client.IgnoreNotFound(err) != nil {
 				return err
