@@ -387,7 +387,9 @@ type BackupStorageStatus struct {
 	// +optional
 	Target string `json:"target,omitempty"`
 
-	// Message explains the phase when the storage is not ready.
+	// Message explains the phase when the storage is not ready. While it is
+	// ready, it names a gateway update that waits for the runs that use the
+	// storage.
 	// +optional
 	Message string `json:"message,omitempty"`
 
@@ -408,7 +410,7 @@ type BackupStorageStatus struct {
 	// +optional
 	Backups int32 `json:"backups,omitempty"`
 
-	// Conditions: Ready.
+	// Conditions: Ready and GatewayUpToDate.
 	// +optional
 	// +listType=map
 	// +listMapKey=type

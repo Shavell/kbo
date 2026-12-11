@@ -104,6 +104,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A storage gateway is no longer replaced under the runs that use it.
+  A new pod template (a new version of kbo, a changed BackupStorage,
+  Secret or CA bundle, a renewed certificate) waits while Backups or
+  Restores of the storage have not finished or its agent Jobs run, and
+  rolls out when none is left, at the latest after the longest
+  `spec.timeout` of the runs (6h by default), then with a Warning Event
+  `GatewayUpdateForced`. So runs in progress during `helm upgrade` or a
+  change of the storage finish on the gateway they started with: no
+  transfer breaks off with a restart of the gateway, which no agent
+  resumes, and agents of 0.5 or older, which do not wait for a
+  restarting gateway, no longer fail. The new BackupStorage condition
+  `GatewayUpToDate` (reason
+  `WaitingForRuns`), the status message
+  `A gateway update waits for <n> runs: …` and the Events
+  `WaitingForRuns` and `GatewayUpdated` show the wait. Upgrades no longer
+  need running backups and restores to finish first.
 - The `kbo` binary grows from 56 MiB to 61 MiB with the three new
   destinations.
 - The storage gateway writes a download in pieces of 32 KiB, each with

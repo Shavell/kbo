@@ -206,12 +206,19 @@ prefer `--reset-then-reuse-values`
 `…: storage unavailable: gateway: <method> "https://kbo-gateway-<storage>.kbo-system.svc:8443/…": dial tcp …: connect: connection refused`,
 or `the storage gateway is not ready after 3m0s: …`.
 
-**Cause.** Gateways restart with the new image. Agents of 0.6.0 wait up
-to 3 minutes for their gateway; agents of older versions do not, and no
-agent resumes a transfer that broke off.
+**Cause.** The gateway restarted during the run. Agents of 0.6.0 and
+later wait up to 3 minutes for their gateway; agents of older versions
+do not, and no agent resumes a transfer that broke off. An operator of
+0.7.0 or later keeps a gateway while runs use its storage
+([A gateway update waits](#a-gateway-update-waits)), so this happens
+only when the upgrade went to an older version, when the wait reached
+its bound (a Warning Event `GatewayUpdateForced` on the BackupStorage),
+or when the gateway's pod restarted for another reason (it crashed, its
+node went away).
 
-**Fix.** Let running backups and restores finish before an upgrade
-(`kubectl get kbo`). Take the backup again, or start the restore again.
+**Fix.** Take the backup again, or start the restore again. Before an
+upgrade to a version older than 0.7.0, let running backups and restores
+finish first (`kubectl get kbo`).
 
 ### An older kbo cannot read the storage
 
@@ -250,6 +257,43 @@ kubectl -n kbo-system logs deploy/kbo-gateway-<storage> | grep 'storage probe fa
 
 The status says `The storage gateway is starting` only while the
 gateway pod does not run or does not answer yet.
+
+### A gateway update waits
+
+**Symptom.** The storage is `Ready`, and its message (also in the
+condition `GatewayUpToDate=False`, reason `WaitingForRuns`) is
+`A gateway update waits for <n> runs: Backup <name>, Restore <name>, Job <namespace>/<name>. It rolls out when no run uses the storage any more, at the latest at <time>`.
+A Normal Event `WaitingForRuns` was recorded when the wait began.
+Changes of the storage (new credentials, keys, CA bundle,
+`spec.gateway.bandwidth`, resources, …) do not take effect yet, and the
+gateway runs the old image after an upgrade.
+
+**Cause.** A new version of kbo or a change of the BackupStorage or of a
+Secret it names changes the gateway's pod, and replacing the pod would
+break the transfers of the runs that use the storage: its Backups and
+Restores that have not finished, and its agent Jobs that have not ended.
+The new pod waits until none is left, at the latest for the longest
+`spec.timeout` of the runs (6h by default), counted from when the wait
+began. Runs that start meanwhile use the gateway that runs, and keep the
+update waiting too.
+
+**Fix.** Nothing; the update rolls out by itself (Normal Event
+`GatewayUpdated`), and the storage is briefly not `Ready` while the new
+pod starts. To see what it waits for:
+
+```bash
+kubectl get backups,restores
+kubectl get jobs -A -l kbo.kubebench.io/storage=<storage>
+```
+
+To update sooner, let the runs finish, or delete a stuck run's Backup or
+Restore (deleting a Backup deletes its data, unless it has the
+annotation `kbo.kubebench.io/skip-data-deletion: "true"`). At the bound,
+the update rolls out although runs use the storage, with a Warning Event
+`GatewayUpdateForced`; such a run may then fail as described in
+[Backups fail while kbo is upgraded](#backups-fail-while-kbo-is-upgraded).
+A gateway whose storage fails its probe, or whose pod is not ready, is
+updated at once: it has no transfer to protect.
 
 ### A Secret is missing or incomplete
 

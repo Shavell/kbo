@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -106,7 +107,7 @@ func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	status.Target = storageTarget(&storage.Spec)
 	status.GatewayURL = r.Config.gatewayURL(storage.Name)
 
-	trouble, err := r.ensure(ctx, &storage)
+	trouble, update, err := r.ensure(ctx, &storage)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -117,14 +118,23 @@ func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	now := metav1.NewTime(r.Config.now())
 	previous := meta.FindStatusCondition(before.Conditions, kbov1.ConditionReady)
+	held := update != nil && update.Held
 	scanFailed := false
 	if trouble == nil {
 		status.LastProbeTime = &now
-		trouble, scanFailed = r.sync(ctx, &storage, previous, now)
+		// A gateway whose update waits may still read another prefix,
+		// bucket or key than the spec names: the scan waits for the update.
+		trouble, scanFailed = r.sync(ctx, &storage, previous, now, !held)
+	}
+	if update != nil {
+		r.recordGatewayUpdate(&storage, before, update, now)
 	}
 	condition := metav1.Condition{Type: kbov1.ConditionReady, ObservedGeneration: storage.Generation, LastTransitionTime: now}
 	if trouble == nil {
 		status.Phase, status.Message = kbov1.BackupStorageReady, ""
+		if held {
+			status.Message = update.message()
+		}
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionTrue, ReasonReady, "The storage answered the last probe"
 	} else {
 		status.Phase = kbov1.BackupStorageUnavailable
@@ -155,25 +165,28 @@ func (r *StorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 		return ctrl.Result{}, fmt.Errorf("update status: %w", err)
 	}
-	if trouble != nil || scanFailed {
+	switch {
+	case held:
+		return ctrl.Result{RequeueAfter: holdRequeue}, nil
+	case trouble != nil || scanFailed:
 		return ctrl.Result{RequeueAfter: notReadyRequeue}, nil
 	}
 	return ctrl.Result{RequeueAfter: readyRequeue}, nil
 }
 
 // sync scans a storage that answers its probe for backups to import when
-// a scan is due. It returns the problem the last scan found: encrypted
-// backups that the storage, without spec.encryption, cannot read. Its
-// gateway then hands out their ciphertext, and nothing of them could be
-// imported or restored. failed reports a scan that was due and failed; it
-// is tried again soon.
-func (r *StorageReconciler) sync(ctx context.Context, storage *kbov1.BackupStorage, previous *metav1.Condition, now metav1.Time) (trouble *problem, failed bool) {
+// a scan is due and scan allows it. It returns the problem the last scan
+// found: encrypted backups that the storage, without spec.encryption,
+// cannot read. Its gateway then hands out their ciphertext, and nothing of
+// them could be imported or restored. failed reports a scan that was due
+// and failed; it is tried again soon.
+func (r *StorageReconciler) sync(ctx context.Context, storage *kbov1.BackupStorage, previous *metav1.Condition, now metav1.Time, scan bool) (trouble *problem, failed bool) {
 	status := &storage.Status
 	due := status.LastSyncTime == nil ||
 		// Back from another problem (a gateway that restarted, a storage
 		// that was down): the finding of the last scan was not kept.
 		(previous != nil && previous.Reason != ReasonReady && previous.Reason != ReasonEncryptionKeyMissing)
-	if every := storage.Spec.SyncEvery(); every > 0 && (due || now.Sub(status.LastSyncTime.Time) >= every) {
+	if every := storage.Spec.SyncEvery(); scan && every > 0 && (due || now.Sub(status.LastSyncTime.Time) >= every) {
 		encrypted, err := r.importBackups(ctx, storage)
 		if err == nil {
 			status.LastSyncTime = &now
@@ -195,10 +208,11 @@ func (r *StorageReconciler) sync(ctx context.Context, storage *kbov1.BackupStora
 	return nil, failed
 }
 
-// ensure creates or updates everything a storage's gateway consists of. A
-// problem with what the spec refers to is returned as a problem, not as an
-// error: retrying does not help until someone fixes the reference.
-func (r *StorageReconciler) ensure(ctx context.Context, storage *kbov1.BackupStorage) (*problem, error) {
+// ensure creates or updates everything a storage's gateway consists of,
+// and returns what became of the gateway's pod template. A problem with
+// what the spec refers to is returned as a problem, not as an error:
+// retrying does not help until someone fixes the reference.
+func (r *StorageReconciler) ensure(ctx context.Context, storage *kbov1.BackupStorage) (*problem, *gatewayUpdate, error) {
 	cfg := r.Config
 	hashParts := []string{specHash(&storage.Spec)}
 
@@ -206,9 +220,9 @@ func (r *StorageReconciler) ensure(ctx context.Context, storage *kbov1.BackupSto
 		var keys corev1.Secret
 		err := r.Get(ctx, types.NamespacedName{Namespace: cfg.Namespace, Name: enc.SecretRef.Name}, &keys)
 		if apierrors.IsNotFound(err) {
-			return &problem{ReasonSecretNotFound, fmt.Sprintf("Secret %s/%s with the encryption keys does not exist", cfg.Namespace, enc.SecretRef.Name)}, nil
+			return &problem{ReasonSecretNotFound, fmt.Sprintf("Secret %s/%s with the encryption keys does not exist", cfg.Namespace, enc.SecretRef.Name)}, nil, nil
 		} else if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if _, err := crypt.ParseKeys(string(keys.Data[SecretKeyAgeIdentity]), string(keys.Data[SecretKeyAgeRecipients])); err != nil ||
 			len(keys.Data[SecretKeyAgeIdentity]) == 0 {
@@ -216,7 +230,7 @@ func (r *StorageReconciler) ensure(ctx context.Context, storage *kbov1.BackupSto
 			if err != nil {
 				reason = err.Error()
 			}
-			return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s with the encryption keys: %s", cfg.Namespace, enc.SecretRef.Name, reason)}, nil
+			return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s with the encryption keys: %s", cfg.Namespace, enc.SecretRef.Name, reason)}, nil, nil
 		}
 		hashParts = append(hashParts, keys.ResourceVersion)
 	}
@@ -227,13 +241,13 @@ func (r *StorageReconciler) ensure(ctx context.Context, storage *kbov1.BackupSto
 		var credentials corev1.Secret
 		err := r.Get(ctx, types.NamespacedName{Namespace: cfg.Namespace, Name: s3.CredentialsSecretRef.Name}, &credentials)
 		if apierrors.IsNotFound(err) {
-			return &problem{ReasonSecretNotFound, fmt.Sprintf("Secret %s/%s with the S3 credentials does not exist", cfg.Namespace, s3.CredentialsSecretRef.Name)}, nil
+			return &problem{ReasonSecretNotFound, fmt.Sprintf("Secret %s/%s with the S3 credentials does not exist", cfg.Namespace, s3.CredentialsSecretRef.Name)}, nil, nil
 		} else if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, key := range []string{SecretKeyAccessKeyID, SecretKeySecretAccessKey} {
 			if len(credentials.Data[key]) == 0 {
-				return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s has no key %q", cfg.Namespace, credentials.Name, key)}, nil
+				return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s has no key %q", cfg.Namespace, credentials.Name, key)}, nil, nil
 			}
 		}
 		hashParts = append(hashParts, credentials.ResourceVersion)
@@ -241,61 +255,61 @@ func (r *StorageReconciler) ensure(ctx context.Context, storage *kbov1.BackupSto
 			var bundle corev1.Secret
 			err := r.Get(ctx, types.NamespacedName{Namespace: cfg.Namespace, Name: ref.Name}, &bundle)
 			if apierrors.IsNotFound(err) {
-				return &problem{ReasonSecretNotFound, fmt.Sprintf("Secret %s/%s with the CA bundle does not exist", cfg.Namespace, ref.Name)}, nil
+				return &problem{ReasonSecretNotFound, fmt.Sprintf("Secret %s/%s with the CA bundle does not exist", cfg.Namespace, ref.Name)}, nil, nil
 			} else if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if len(bundle.Data[ref.Key]) == 0 {
-				return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s has no key %q", cfg.Namespace, ref.Name, ref.Key)}, nil
+				return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s has no key %q", cfg.Namespace, ref.Name, ref.Key)}, nil, nil
 			}
 			hashParts = append(hashParts, bundle.ResourceVersion)
 		}
 	case storage.Spec.Azure != nil:
 		credentials, trouble, err := r.credentials(ctx, storage.Spec.Azure.CredentialsSecretRef.Name, "Azure credentials")
 		if trouble != nil || err != nil {
-			return trouble, err
+			return trouble, nil, err
 		}
 		key, sas := len(credentials.Data[SecretKeyAzureAccountKey]) > 0, len(credentials.Data[SecretKeyAzureSASToken]) > 0
 		if key == sas {
 			return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s must have exactly one of the keys %q and %q",
-				cfg.Namespace, credentials.Name, SecretKeyAzureAccountKey, SecretKeyAzureSASToken)}, nil
+				cfg.Namespace, credentials.Name, SecretKeyAzureAccountKey, SecretKeyAzureSASToken)}, nil, nil
 		}
 		if sas {
 			if _, err := azure.ParseSASToken(string(credentials.Data[SecretKeyAzureSASToken])); err != nil {
-				return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s: %v", cfg.Namespace, credentials.Name, err)}, nil
+				return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s: %v", cfg.Namespace, credentials.Name, err)}, nil, nil
 			}
 		}
 		hashParts = append(hashParts, credentials.ResourceVersion)
 	case storage.Spec.GCS != nil:
 		credentials, trouble, err := r.credentials(ctx, storage.Spec.GCS.CredentialsSecretRef.Name, "GCS credentials")
 		if trouble != nil || err != nil {
-			return trouble, err
+			return trouble, nil, err
 		}
 		data := credentials.Data[SecretKeyGCSServiceAccountKey]
 		if len(data) == 0 {
-			return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s has no key %q", cfg.Namespace, credentials.Name, SecretKeyGCSServiceAccountKey)}, nil
+			return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s has no key %q", cfg.Namespace, credentials.Name, SecretKeyGCSServiceAccountKey)}, nil, nil
 		}
 		if _, err := gcs.ParseServiceAccountKey(data); err != nil {
-			return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s: %v", cfg.Namespace, credentials.Name, err)}, nil
+			return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s: %v", cfg.Namespace, credentials.Name, err)}, nil, nil
 		}
 		hashParts = append(hashParts, credentials.ResourceVersion)
 	case storage.Spec.SFTP != nil:
 		spec := storage.Spec.SFTP
 		if trouble := knownHostsProblem(spec); trouble != nil {
-			return trouble, nil
+			return trouble, nil, nil
 		}
 		credentials, trouble, err := r.credentials(ctx, spec.CredentialsSecretRef.Name, "SFTP credentials")
 		if trouble != nil || err != nil {
-			return trouble, err
+			return trouble, nil, err
 		}
 		password, privateKey := credentials.Data[SecretKeySFTPPassword], credentials.Data[SecretKeySFTPPrivateKey]
 		if len(password) == 0 && len(privateKey) == 0 {
 			return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s has neither the key %q nor the key %q",
-				cfg.Namespace, credentials.Name, SecretKeySFTPPassword, SecretKeySFTPPrivateKey)}, nil
+				cfg.Namespace, credentials.Name, SecretKeySFTPPassword, SecretKeySFTPPrivateKey)}, nil, nil
 		}
 		if len(privateKey) > 0 {
 			if _, err := sftp.ParsePrivateKey(privateKey); err != nil {
-				return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s: %v", cfg.Namespace, credentials.Name, err)}, nil
+				return &problem{ReasonSecretInvalid, fmt.Sprintf("Secret %s/%s: %v", cfg.Namespace, credentials.Name, err)}, nil, nil
 			}
 		}
 		hashParts = append(hashParts, credentials.ResourceVersion)
@@ -303,32 +317,49 @@ func (r *StorageReconciler) ensure(ctx context.Context, storage *kbov1.BackupSto
 		var claim corev1.PersistentVolumeClaim
 		err := r.Get(ctx, types.NamespacedName{Namespace: cfg.Namespace, Name: storage.Spec.PVC.ClaimName}, &claim)
 		if apierrors.IsNotFound(err) {
-			return &problem{ReasonClaimNotFound, fmt.Sprintf("PersistentVolumeClaim %s/%s does not exist", cfg.Namespace, storage.Spec.PVC.ClaimName)}, nil
+			return &problem{ReasonClaimNotFound, fmt.Sprintf("PersistentVolumeClaim %s/%s does not exist", cfg.Namespace, storage.Spec.PVC.ClaimName)}, nil, nil
 		} else if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	case storage.Spec.NFS != nil:
 		pv, pvc := cfg.nfsVolume(storage)
 		if err := apply(ctx, r.Client, r.Reader, r.Scheme, storage, pv, applyOptions{CreateOnly: true}); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := apply(ctx, r.Client, r.Client, r.Scheme, storage, pvc, applyOptions{CreateOnly: true}); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if err := r.removeStaleVolumes(ctx, storage); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	secretHash, err := r.ensureSecret(ctx, storage)
+	// A new pod template of a gateway that serves runs waits for them
+	// (storage_hold.go); so does the renewal of its certificate.
+	var current *appsv1.Deployment
+	var existing appsv1.Deployment
+	err := r.Get(ctx, types.NamespacedName{Namespace: cfg.Namespace, Name: gatewayName(storage.Name)}, &existing)
+	switch {
+	case err == nil:
+		current = &existing
+	case !apierrors.IsNotFound(err):
+		return nil, nil, err
+	}
+	update, err := r.gatewayUse(ctx, storage, current)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	now := cfg.now()
+	secretHash, renewal, err := r.ensureSecret(ctx, storage, update.mayWait(now))
+	if err != nil {
+		return nil, nil, err
 	}
 	hashParts = append(hashParts, secretHash)
 
 	deployment := cfg.gatewayDeployment(storage, shortHash(16, hashParts...))
+	holdTemplate(update, current, deployment, renewal, now)
 	if err := apply(ctx, r.Client, r.Client, r.Scheme, storage, deployment, applyOptions{}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	service := cfg.gatewayService(storage)
 	preserveAddress := func(existing, desired client.Object) {
@@ -336,9 +367,9 @@ func (r *StorageReconciler) ensure(ctx context.Context, storage *kbov1.BackupSto
 		want.Spec.ClusterIP, want.Spec.ClusterIPs = have.Spec.ClusterIP, have.Spec.ClusterIPs
 	}
 	if err := apply(ctx, r.Client, r.Client, r.Scheme, storage, service, applyOptions{Preserve: preserveAddress}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return nil, nil
+	return nil, update, nil
 }
 
 // knownHostsProblem checks that spec.sftp.knownHosts can be read and holds
@@ -369,26 +400,41 @@ func (r *StorageReconciler) credentials(ctx context.Context, name, what string) 
 }
 
 // ensureSecret keeps the gateway's Secret (signing key and certificate) and
-// returns a hash of its content.
-func (r *StorageReconciler) ensureSecret(ctx context.Context, storage *kbov1.BackupStorage) (string, error) {
+// returns a hash of its content and what became of the certificate. With
+// deferRenewal, a certificate that is due for renewal but still valid for
+// longer than certificateKeepFor stays: the gateway that serves the runs
+// of the storage serves it.
+func (r *StorageReconciler) ensureSecret(ctx context.Context, storage *kbov1.BackupStorage, deferRenewal bool) (string, certificateRenewal, error) {
 	cfg := r.Config
 	key := types.NamespacedName{Namespace: cfg.Namespace, Name: gatewayName(storage.Name)}
 	var secret corev1.Secret
 	err := r.Get(ctx, key, &secret)
 	exists := err == nil
 	if err != nil && !apierrors.IsNotFound(err) {
-		return "", err
+		return "", certificateCurrent, err
 	}
-	data, changed, err := gatewaySecretData(secret.Data, cfg.gatewayDNSNames(storage.Name), cfg.now())
+	names, now := cfg.gatewayDNSNames(storage.Name), cfg.now()
+	renewBefore := certificateRenewBefore
+	if deferRenewal {
+		renewBefore = certificateKeepFor
+	}
+	data, changed, err := gatewaySecretData(secret.Data, names, now, renewBefore)
 	if err != nil {
-		return "", err
+		return "", certificateCurrent, err
+	}
+	renewal := certificateCurrent
+	switch {
+	case exists && !bytes.Equal(data[SecretKeyTLSCert], secret.Data[SecretKeyTLSCert]):
+		renewal = certificateReplaced
+	case !certificateUsable(data[SecretKeyTLSCert], data[SecretKeyTLSKey], names, now, certificateRenewBefore):
+		renewal = certificateDeferred
 	}
 	hash := shortHash(16, string(data[SecretKeyTokenKey]), string(data[SecretKeyReaderTokenKey]), string(data[SecretKeyTLSCert]))
 	if err := r.ensureReadAccess(ctx, storage.Name, data); err != nil {
-		return "", err
+		return "", renewal, err
 	}
 	if exists && !changed {
-		return hash, nil
+		return hash, renewal, nil
 	}
 	desired := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: gatewayLabels(storage.Name)},
@@ -396,19 +442,19 @@ func (r *StorageReconciler) ensureSecret(ctx context.Context, storage *kbov1.Bac
 		Data:       data,
 	}
 	if err := controllerutil.SetControllerReference(storage, desired, r.Scheme); err != nil {
-		return "", err
+		return "", renewal, err
 	}
 	if !exists {
 		if err := r.Create(ctx, desired); err != nil {
-			return "", fmt.Errorf("create gateway secret: %w", err)
+			return "", renewal, fmt.Errorf("create gateway secret: %w", err)
 		}
-		return hash, nil
+		return hash, renewal, nil
 	}
 	desired.ResourceVersion = secret.ResourceVersion
 	if err := r.Update(ctx, desired); err != nil {
-		return "", fmt.Errorf("update gateway secret: %w", err)
+		return "", renewal, fmt.Errorf("update gateway secret: %w", err)
 	}
-	return hash, nil
+	return hash, renewal, nil
 }
 
 // removeStaleVolumes deletes the volume pairs of earlier NFS settings of

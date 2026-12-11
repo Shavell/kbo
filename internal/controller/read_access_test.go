@@ -30,7 +30,7 @@ func TestReadAccessSecretFollowsTheGatewaySecrets(t *testing.T) {
 
 	dataOf := func(storage string) map[string][]byte {
 		t.Helper()
-		data, _, err := gatewaySecretData(nil, (&Config{Namespace: "kbo-system"}).gatewayDNSNames(storage), now)
+		data, _, err := gatewaySecretData(nil, (&Config{Namespace: "kbo-system"}).gatewayDNSNames(storage), now, certificateRenewBefore)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -139,7 +139,7 @@ func TestEnsureReadAccessRetriesWhenTheCacheMissesTheSecret(t *testing.T) {
 }
 
 func TestReaderTokensVerifyOnlyWithTheReaderKey(t *testing.T) {
-	data, _, err := gatewaySecretData(nil, []string{"kbo-gateway-s3"}, time.Now())
+	data, _, err := gatewaySecretData(nil, []string{"kbo-gateway-s3"}, time.Now(), certificateRenewBefore)
 	if err != nil {
 		t.Fatal(err)
 	}

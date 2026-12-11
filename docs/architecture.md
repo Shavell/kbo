@@ -105,7 +105,10 @@ The manager starts every gateway and agent with its own image
    server), for NFS a PersistentVolume and a pre-bound claim, the
    Deployment and the Service.
    The pod template carries a hash of everything the gateway depends on,
-   so a changed Secret restarts it.
+   so a changed Secret restarts it. While runs use the storage, a new
+   pod template waits for them (at most their longest timeout, 6h by
+   default), so that no transfer in flight breaks; the condition
+   `GatewayUpToDate` and the status message show the wait.
 3. `Ready` follows the gateway's readiness, which follows its storage
    probe (write, read back and delete a small object every minute; list
    only, for a read-only storage). When it is not ready the status

@@ -1275,8 +1275,22 @@ downloaded file until the cluster is healthy all the same, then check
 
 ## Upgrades
 
-Read the [CHANGELOG](../CHANGELOG.md) of every version in between, and let
-running backups and restores finish first (`kubectl get kbo`).
+Read the [CHANGELOG](../CHANGELOG.md) of every version in between.
+Backups and restores that run during the upgrade finish on the gateway
+they started with: the new operator (0.7.0 or later, whatever version it
+replaces) keeps a gateway's pod, with the old image, while a run uses its
+storage, and updates it once none does. Meanwhile the storage stays
+`Ready` and says `A gateway update waits for <n> runs: …` (`kubectl get
+backupstorage -o wide`, condition `GatewayUpToDate=False`). Runs that
+start meanwhile use the old gateway too; its protocol has not changed
+since 0.4. The wait is bounded by the longest timeout of the runs (6h by
+default); a run still going then may fail, and a Warning Event
+`GatewayUpdateForced` says so. To know when every gateway runs the new
+version:
+
+```bash
+kubectl wait backupstorage --all --for=condition=GatewayUpToDate --timeout=6h
+```
 
 | Install | Upgrade |
 |---|---|
@@ -1290,9 +1304,9 @@ older one lacked (such as `rbac.hooks`) as its default.
 
 The CRDs are templates of the chart, so `helm upgrade` updates them with
 the operator. With `crds.create=false`, apply the release's
-`kbo-crds.yaml` first. Gateways restart with the new image; backups in
-the storage keep their format, and a reader refuses only a format version
-newer than its own. Going back to an older version is not supported once
+`kbo-crds.yaml` first. Gateways restart with the new image once no run
+uses their storage; backups in the storage keep their format, and a
+reader refuses only a format version newer than its own. Going back to an older version is not supported once
 the newer one wrote a format the older cannot read (for example
 [incremental volume copies](#incremental-volume-copies)).
 

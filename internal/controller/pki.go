@@ -21,6 +21,24 @@ const (
 	// certificateRenewBefore is how long before its end a certificate is
 	// replaced.
 	certificateRenewBefore = 30 * 24 * time.Hour
+	// certificateKeepFor is how long a certificate that is due for renewal
+	// must still be valid to be kept while a gateway update waits for runs
+	// (storage_hold.go): the gateway that runs serves it, and clients trust
+	// only the certificate in the gateway's Secret.
+	certificateKeepFor = time.Hour
+)
+
+// certificateRenewal says what became of a gateway's certificate.
+type certificateRenewal int
+
+const (
+	// certificateCurrent: the certificate stays, it is not due.
+	certificateCurrent certificateRenewal = iota
+	// certificateDeferred: the certificate is due for renewal, but stays
+	// while a gateway update waits for runs.
+	certificateDeferred
+	// certificateReplaced: a new certificate replaced the stored one.
+	certificateReplaced
 )
 
 // newCertificate returns a self-signed certificate for the DNS names and
@@ -58,8 +76,9 @@ func newCertificate(dnsNames []string, now time.Time) (certPEM, keyPEM []byte, e
 }
 
 // certificateUsable reports whether a stored certificate can stay: it
-// parses, covers exactly the wanted names and is not close to its end.
-func certificateUsable(certPEM, keyPEM []byte, dnsNames []string, now time.Time) bool {
+// parses, covers exactly the wanted names and is valid for longer than
+// renewBefore.
+func certificateUsable(certPEM, keyPEM []byte, dnsNames []string, now time.Time, renewBefore time.Duration) bool {
 	block, _ := pem.Decode(certPEM)
 	if block == nil || len(keyPEM) == 0 {
 		return false
@@ -71,13 +90,15 @@ func certificateUsable(certPEM, keyPEM []byte, dnsNames []string, now time.Time)
 	have, want := slices.Clone(cert.DNSNames), slices.Clone(dnsNames)
 	slices.Sort(have)
 	slices.Sort(want)
-	return slices.Equal(have, want) && now.After(cert.NotBefore) && now.Add(certificateRenewBefore).Before(cert.NotAfter)
+	return slices.Equal(have, want) && now.After(cert.NotBefore) && now.Add(renewBefore).Before(cert.NotAfter)
 }
 
 // gatewaySecretData returns the data of a gateway's Secret: what is in
-// current when that is still good, new material otherwise. The second
-// result says whether anything changed.
-func gatewaySecretData(current map[string][]byte, dnsNames []string, now time.Time) (map[string][]byte, bool, error) {
+// current when that is still good, new material otherwise. A certificate
+// valid for renewBefore or less is replaced: certificateRenewBefore, or
+// certificateKeepFor while its renewal waits for runs. The second result
+// says whether anything changed.
+func gatewaySecretData(current map[string][]byte, dnsNames []string, now time.Time, renewBefore time.Duration) (map[string][]byte, bool, error) {
 	data := map[string][]byte{}
 	changed := false
 
@@ -96,7 +117,7 @@ func gatewaySecretData(current map[string][]byte, dnsNames []string, now time.Ti
 		changed = true
 	}
 
-	if certificateUsable(current[SecretKeyTLSCert], current[SecretKeyTLSKey], dnsNames, now) {
+	if certificateUsable(current[SecretKeyTLSCert], current[SecretKeyTLSKey], dnsNames, now, renewBefore) {
 		data[SecretKeyTLSCert], data[SecretKeyTLSKey] = current[SecretKeyTLSCert], current[SecretKeyTLSKey]
 	} else {
 		cert, key, err := newCertificate(dnsNames, now)

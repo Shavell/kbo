@@ -86,7 +86,8 @@ Rules that are not in the schema:
   the gateway's Service); a `Backup` or `Restore` name has at most 63
   characters (it is a label value); a `BackupSchedule` name at most 48 (its
   Backups are called `<schedule>-<yyyymmddhhmmss>`, the scheduled time in UTC).
-- Conditions: `Ready` (BackupStorage, BackupSchedule); `Complete` and
+- Conditions: `Ready` (BackupStorage, BackupSchedule); `GatewayUpToDate`
+  (BackupStorage, §6.1); `Complete` and
   `Failed` (Backup, Restore), in the manner of a Job, so
   `kubectl wait --for=condition=Complete` works.
 - Phases of a Backup: `Pending` (waits for its storage), `InProgress`,
@@ -386,9 +387,9 @@ of at most 8 MiB, so the storage format does not depend on them.
 
 Before its first request an agent waits, at most 3 minutes, for the
 gateway's `/readyz` to answer 200: a gateway restarts when its storage
-changes and when kbo is upgraded, and an agent started meanwhile would
-fail its part. A request that breaks off later fails the agent (its Job
-retries the pod once).
+changes and when kbo is upgraded (once no run uses the storage, §6.1),
+and an agent started meanwhile would fail its part. A request that
+breaks off later fails the agent (its Job retries the pod once).
 
 An agent ends by writing an `agent.Result` as JSON to the termination
 message (at most about 1.5 kB): `ok`, `skipped`, `message`, counters. Exit
@@ -984,15 +985,67 @@ cached.
    unusable one `SecretInvalid` or `KnownHostsInvalid`.
 2. Ensure the gateway Secret, the storage's entries in `kbo-read-access`
    (§4), the NFS volume pair, the Deployment and the Service. The pod template carries a checksum of everything it depends
-   on, so a change of credentials restarts the gateway.
-3. `Ready` follows the Deployment's availability; when it is not ready the
+   on, so a change of credentials restarts the gateway. The Deployment's
+   annotation `kbo.kubebench.io/template-hash` is a hash of the pod
+   template the operator wrote, the one that runs.
+3. **Gateway updates wait for runs.** A restart of the gateway breaks
+   every transfer in flight, and no agent resumes one (agents of 0.6.0
+   and later wait for a restarting gateway before their first request;
+   older ones do not). So a new pod template (a new version of kbo, a
+   changed spec, Secret or CA bundle, a renewed certificate) waits while
+   runs use the storage:
+   - The runs: the storage's Backups that have not finished (`Pending`,
+     `InProgress`; a `Deleting` Backup is no run), the unfinished Restores
+     of its Backups, and its agent Jobs that have not ended (label
+     `kbo.kubebench.io/storage`, which Jobs of every version carry), also
+     those of a run that ended or is gone.
+   - Only a gateway that serves keeps its template: the Deployment exists
+     and has an available pod. The first gateway of a storage is created
+     at once, and one whose pod is gone or not ready (its storage fails
+     the probe, for example with credentials that were revoked) is updated
+     at once. A pod that crashes is restarted as usual, with the template
+     that runs.
+   - While the update waits, the Deployment keeps the pod template that
+     runs and its template hash; the rest of it is applied, which
+     restarts no pod. A Deployment without the annotation (written by an
+     earlier version) counts as changed. A certificate due for renewal
+     stays while it is valid for more than an hour, since clients trust
+     only the certificate in the gateway's Secret; one that had to be
+     replaced rolls out at once. The import scan (5.) waits too, because
+     the gateway that runs may read another prefix, bucket or key than
+     the spec names.
+   - The condition `GatewayUpToDate` is `False` with reason
+     `WaitingForRuns`, and the status message of a ready storage is
+     `A gateway update waits for <n> runs: <kind> <name>, …. It rolls out
+     when no run uses the storage any more, at the latest at <time>` (five
+     runs named at most). A Normal Event `WaitingForRuns` is recorded when
+     the update begins to wait, and `GatewayUpdated` when it rolls out.
+     The storage looks at its runs every 10 seconds while an update waits.
+   - The bound: the longest `spec.timeout` of the runs that use the
+     storage, at least the default of 6h, counted from when the update
+     began to wait (the condition's `lastTransitionTime`, which survives a
+     restart of the operator). Every run that used the storage then ends
+     within its timeout; one that has not is stuck. At the bound the
+     update rolls out with a Warning Event `GatewayUpdateForced`. A
+     storage that has a run at every look gets its update at the bound
+     as well.
+   - Runs that start meanwhile use the gateway that runs. Its protocol
+     (§4) is the same from 0.4 on: paths, methods, the checksum trailer,
+     error codes, tokens and the JSON documents. Later versions changed
+     only what a gateway does inside (the reader key, its bandwidth
+     limit, stricter checks of claims, downloads written in smaller
+     pieces), so agents and the operator of this version work with a
+     gateway of 0.4 or later. A gateway of 0.4 has no reader key:
+     read tokens (`kbo-read-access`, the MCP server) are refused until it
+     is updated.
+4. `Ready` follows the Deployment's availability; when it is not ready the
    message is the gateway's probe error (`/v1/status` of the running pod,
    §4: `The storage cannot be used: …`, reason `StorageUnavailable`) or
    the pod's waiting reason (for example a failed mount). A `Warning`
    Event with the reason is emitted when a ready storage stops being
    ready, and when the reason changes to one other than a starting
    gateway (`GatewayNotReady`), also for a storage that was never ready.
-4. **Import**: every `syncPeriod` (default 10m, `0s` off), and at once
+5. **Import**: every `syncPeriod` (default 10m, `0s` off), and at once
    when the storage is ready after its spec changed or after another
    problem, list `backups/`; for
    every directory with an index and without a Backup
@@ -1011,7 +1064,7 @@ cached.
    BackupStorage has no key: set spec.encryption with the key that
    encrypted them`) until a scan finds none or the spec changes, instead
    of failing each import on the ciphertext.
-5. Deletion: the finalizer deletes the Backup objects that reference the
+6. Deletion: the finalizer deletes the Backup objects that reference the
    storage, without touching stored data, removes the storage's entries
    from `kbo-read-access`, then lets the owned objects go.
    Deleting a BackupStorage never deletes data.
@@ -1300,7 +1353,9 @@ cluster is gone.
   `make e2e-upgrade` (`test/e2e/upgrade.sh`) installs an older release
   (`KBO_UPGRADE_FROM`, default v0.4.0) built from its tag, takes backups
   to S3 and NFS, plain and encrypted, upgrades with `helm upgrade
-  --reuse-values` during a running backup and checks the old backups,
+  --reuse-values` during a slow backup of the older release, which
+  finishes on its old gateway while the storage shows the waiting
+  update, and checks the old backups,
   the switch to incremental copies, the old binary's refusal of format 2,
   agents waiting for a restarting gateway, metrics and the alert rules in
   a Prometheus.

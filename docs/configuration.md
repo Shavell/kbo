@@ -65,18 +65,30 @@ Exactly one of `s3`, `nfs`, `pvc`, `azure`, `gcs` and `sftp` is set.
 | `spec.gateway.runAsUser` | `65532` | User the gateway runs as; it must be allowed to write to an NFS export or volume |
 | `spec.gateway.runAsGroup` | `65532` | Group the gateway runs as |
 | `spec.gateway.fsGroup` | `runAsGroup` | `fsGroup` of the gateway pod, for volumes that support it |
-| `spec.gateway.bandwidth` | unset (no limit) | Bytes per second of object data the gateway receives and sends, all Backups, Restores and readers together, as a quantity (`200Mi`), at least `1Mi`. Listings, deletions and probes are not limited. A change restarts the gateway. See [Limiting a backup's impact](deployment.md#limiting-a-backups-impact) |
+| `spec.gateway.bandwidth` | unset (no limit) | Bytes per second of object data the gateway receives and sends, all Backups, Restores and readers together, as a quantity (`200Mi`), at least `1Mi`. Listings, deletions and probes are not limited. A change restarts the gateway once no run uses the storage. See [Limiting a backup's impact](deployment.md#limiting-a-backups-impact) |
 
 Status: `phase` (`Pending`, `Ready`, `Unavailable`), `type` (`S3`, `NFS`,
 `PVC`, `Azure`, `GCS`, `SFTP`), `target` (`s3://bucket/prefix`,
 `nfs://server/path`, `azure://account/container/prefix`,
 `gs://bucket/prefix`, `sftp://user@host:22/path/prefix`), `message`,
 `gatewayURL`, `lastProbeTime`, `lastSyncTime`, `backups` (complete
-backups found at the last scan) and the condition `Ready`. Besides
-`Ready`, the reasons of the condition say what is wrong with a reference:
+backups found at the last scan) and the conditions `Ready` and
+`GatewayUpToDate`. The reasons of the condition `Ready` other than
+`Ready` say what is wrong with a reference:
 `SecretNotFound`, `SecretInvalid`, `ClaimNotFound`, `KnownHostsInvalid`
 (`spec.sftp.knownHosts` cannot be read or holds no key for the server),
 `GatewayNotReady` and `StorageUnavailable`.
+
+A change of the spec, of a Secret it names or of kbo's version that
+changes the gateway's pod restarts the gateway, but not while runs use
+the storage: the new pod waits until the storage's Backups and Restores
+that have not finished, and its agent Jobs, are done, at the latest for
+the longest `spec.timeout` of those runs (6h by default). Meanwhile the
+gateway keeps its old settings, `GatewayUpToDate` is `False` with reason
+`WaitingForRuns` (otherwise `True`, reason `UpToDate`), and the `message`
+of the ready storage says
+`A gateway update waits for <n> runs: … It rolls out when no run uses the storage any more, at the latest at <time>`
+([troubleshooting.md](troubleshooting.md#a-gateway-update-waits)).
 
 ```yaml
 apiVersion: kbo.kubebench.io/v1alpha1

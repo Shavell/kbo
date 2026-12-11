@@ -55,7 +55,10 @@ every recipient, so any of them can decrypt it. The gateway decrypts
 with the identities. Only the gateway pod mounts this Secret; agents
 never see it. When the Secret changes, the gateway restarts with the
 new keys (the storage is briefly not `Ready`, and backups wait in
-`Pending`).
+`Pending`). While backups or restores use the storage, the restart waits
+for them: until then the gateway works with the old keys, and the
+storage's condition `GatewayUpToDate` is `False`
+([troubleshooting](../troubleshooting.md#a-gateway-update-waits)).
 
 ## Turn on encryption
 
@@ -184,11 +187,17 @@ once nothing needs it.
      --dry-run=client -o yaml | kubectl apply -f -
    ```
 
-   The gateway restarts. New objects are encrypted to both identities
-   and the recovery key; older objects still decrypt with the old
-   identity.
+   The gateway restarts, once no backup or restore uses the storage:
 
-3. Wait until every backup made **before** step 2 is gone: through
+   ```bash
+   kubectl wait backupstorage <storage> --for=condition=GatewayUpToDate --timeout=6h
+   ```
+
+   From then on, new objects are encrypted to both identities and the
+   recovery key; older objects still decrypt with the old identity.
+
+3. Wait until every backup made **before** the gateway restarted in
+   step 2 is gone: through
    retention, `ttl`, or `kubectl delete backup`
    (`kubectl get backups --sort-by=.status.startTime` lists them by
    age). An incremental copy made after step 2 can be based on an older

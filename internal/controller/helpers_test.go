@@ -146,19 +146,19 @@ func TestMostRecentRun(t *testing.T) {
 func TestGatewaySecretDataKeepsGoodMaterial(t *testing.T) {
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	names := []string{"kbo-gateway-s3.kbo-system.svc", "kbo-gateway-s3"}
-	first, changed, err := gatewaySecretData(nil, names, now)
+	first, changed, err := gatewaySecretData(nil, names, now, certificateRenewBefore)
 	if err != nil || !changed {
 		t.Fatalf("first call: changed=%v err=%v, want new material", changed, err)
 	}
-	again, changed, err := gatewaySecretData(first, names, now.Add(24*time.Hour))
+	again, changed, err := gatewaySecretData(first, names, now.Add(24*time.Hour), certificateRenewBefore)
 	if err != nil || changed || string(again[SecretKeyTLSCert]) != string(first[SecretKeyTLSCert]) {
 		t.Fatalf("a good certificate was replaced (changed=%v, err=%v)", changed, err)
 	}
-	renamed, changed, _ := gatewaySecretData(first, append(names, "other"), now)
+	renamed, changed, _ := gatewaySecretData(first, append(names, "other"), now, certificateRenewBefore)
 	if !changed || string(renamed[SecretKeyTokenKey]) != string(first[SecretKeyTokenKey]) {
 		t.Fatal("new names must re-issue the certificate and keep the token key")
 	}
-	late, changed, _ := gatewaySecretData(first, names, now.Add(certificateLifetime-certificateRenewBefore+time.Hour))
+	late, changed, _ := gatewaySecretData(first, names, now.Add(certificateLifetime-certificateRenewBefore+time.Hour), certificateRenewBefore)
 	if !changed || string(late[SecretKeyTLSCert]) == string(first[SecretKeyTLSCert]) {
 		t.Fatal("a certificate close to its end was kept")
 	}

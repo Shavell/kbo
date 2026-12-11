@@ -139,7 +139,7 @@ func TestNewDestinationsCheckTheirReferences(t *testing.T) {
 			}
 			r := destinationReconciler(t, objects...)
 			storage := &kbov1.BackupStorage{ObjectMeta: metav1.ObjectMeta{Name: "backups", UID: "uid"}, Spec: tc.spec}
-			trouble, err := r.ensure(context.Background(), storage)
+			trouble, _, err := r.ensure(context.Background(), storage)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -209,7 +209,7 @@ func TestGatewaysOfTheNewDestinations(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := destinationReconciler(t, credentialsSecret(tc.secret))
 			storage := &kbov1.BackupStorage{ObjectMeta: metav1.ObjectMeta{Name: "backups", UID: "uid"}, Spec: tc.spec}
-			if trouble, err := r.ensure(context.Background(), storage); err != nil || trouble != nil {
+			if trouble, _, err := r.ensure(context.Background(), storage); err != nil || trouble != nil {
 				t.Fatalf("ensure = %+v, %v", trouble, err)
 			}
 			if got := storageTarget(&storage.Spec); got != tc.target {
@@ -269,7 +269,7 @@ func TestGatewaysOfTheNewDestinationsTakeTheGatewayLimit(t *testing.T) {
 				if step.bandwidth != "" {
 					storage.Spec.Gateway.Bandwidth = quantity(step.bandwidth)
 				}
-				if trouble, err := r.ensure(context.Background(), storage); err != nil || trouble != nil {
+				if trouble, _, err := r.ensure(context.Background(), storage); err != nil || trouble != nil {
 					t.Fatalf("ensure = %+v, %v", trouble, err)
 				}
 				env := gatewayPodEnv(t, r)

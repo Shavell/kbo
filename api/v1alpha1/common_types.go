@@ -69,6 +69,10 @@ const (
 const (
 	// ConditionReady: a BackupStorage can be used, a BackupSchedule is valid.
 	ConditionReady = "Ready"
+	// ConditionGatewayUpToDate: the gateway of a BackupStorage runs the pod
+	// template of the storage's current spec and of the operator's version.
+	// False while a new template waits for the runs that use the storage.
+	ConditionGatewayUpToDate = "GatewayUpToDate"
 	// ConditionComplete: a Backup or Restore finished and every enabled part succeeded.
 	ConditionComplete = "Complete"
 	// ConditionFailed: a Backup or Restore finished and at least one part failed.

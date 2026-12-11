@@ -321,17 +321,21 @@ func (c *Config) gatewayDeployment(storage *kbov1.BackupStorage, configHash stri
 	for _, secret := range c.ImagePullSecrets {
 		pod.ImagePullSecrets = append(pod.ImagePullSecrets, corev1.LocalObjectReference{Name: secret})
 	}
+	template := corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{AnnotationConfigHash: configHash}},
+		Spec:       pod,
+	}
 	return &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: c.Namespace, Labels: labels},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: c.Namespace, Labels: labels,
+			Annotations: map[string]string{AnnotationTemplateHash: templateHash(&template)},
+		},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: ptr.To[int32](1),
 			// One gateway at a time: a volume may be attachable to one node only.
 			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
 			Selector: &metav1.LabelSelector{MatchLabels: gatewaySelector(storage.Name)},
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{AnnotationConfigHash: configHash}},
-				Spec:       pod,
-			},
+			Template: template,
 		},
 	}
 }

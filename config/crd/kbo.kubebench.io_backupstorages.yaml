@@ -552,7 +552,7 @@ spec:
                 format: int32
                 type: integer
               conditions:
-                description: 'Conditions: Ready.'
+                description: 'Conditions: Ready and GatewayUpToDate.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -629,7 +629,10 @@ spec:
                 format: date-time
                 type: string
               message:
-                description: Message explains the phase when the storage is not ready.
+                description: |-
+                  Message explains the phase when the storage is not ready. While it is
+                  ready, it names a gateway update that waits for the runs that use the
+                  storage.
                 type: string
               observedGeneration:
                 description: ObservedGeneration is the generation the status was computed
