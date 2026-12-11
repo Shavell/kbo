@@ -61,6 +61,7 @@ are read from it.
 | `cmd/kbo` | The commands; flag parsing, logging and the start of the manager, the gateway and the agents |
 | `internal/controller` | The reconcilers, the pods they create, the datastore plan, volume selection and agent identity, the gateway's certificate and tokens, the reading of agent results |
 | `internal/gateway` | The gateway's HTTP protocol, server, client and HMAC tokens |
+| `internal/limit` | The token bucket that bounds the transfers of an agent or a gateway (`spec.bandwidth`, `spec.gateway.bandwidth`) |
 | `internal/agent` | The result an agent writes to its termination message |
 | `internal/agent/etcd` | The etcd snapshot stream and the SQLite copy |
 | `internal/agent/manifests` | Discovery, paged listing, the archive of cleaned objects and its index |

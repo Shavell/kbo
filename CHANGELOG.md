@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `spec.compression` of a Backup: the zstd level, `Fastest`, `Default`,
     `Better` or `Best`, trading CPU time for size. Every level stays
     readable by older versions and by `zstd`.
+  - The KubeBench plugin's "New backup" and "New restore" forms take an
+    optional bandwidth.
 - `make e2e-limits` (`test/e2e/limits.sh`): a backup and a restore of
   200 MiB at `10Mi` take about 20 s each, and agent pods carry the
   resources, priority class and share they were given.

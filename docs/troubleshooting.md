@@ -490,10 +490,11 @@ again (its `status.path` is cleared then).
 `the agent's pod is gone and its result with it`.
 
 **Cause.** `spec.timeout` (6 hours by default) ended the run, or the Job
-or pod was deleted (by hand, or a node was lost).
+or pod was deleted (by hand, or a node was lost). A `spec.bandwidth`
+makes a run longer: at `10Mi`, 100 GiB stored take about three hours.
 
-**Fix.** Raise `spec.timeout` for large volumes; look at the node; take
-the backup again.
+**Fix.** Raise `spec.timeout` for large volumes or a low bandwidth; look
+at the node; take the backup again.
 
 ### An agent pod is out of memory or cannot start
 
@@ -507,8 +508,21 @@ example for a manifest export of hundreds of thousands of objects in
 one namespace; or the pod cannot be placed (a volume agent must run on
 the node of a `local-path` volume, which may be down).
 
-**Fix.** Raise `agents.resources` in the chart, or
-`spec.volumes.resources` of the Backup; bring the node back.
+**Fix.** Raise `agents.resources` in the chart, or the `resources` of
+the part in the Backup or Restore (`spec.etcd`, `spec.manifests`,
+`spec.volumes`); bring the node back.
+
+### An agent pod names a PriorityClass that does not exist
+
+**Symptom.** A part or a claim is `Failed` with
+`the agent's pod was refused: Error creating: pods "kbo-…" is forbidden: no PriorityClass with name <class> was found`.
+
+**Cause.** The run's `spec.priorityClassName`, or the chart's
+`agents.priorityClassName` when the run sets none, names a class that
+does not exist.
+
+**Fix.** Create the PriorityClass, or name one that exists, and take the
+backup again.
 
 ### Datastore part skipped
 
