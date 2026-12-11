@@ -447,7 +447,7 @@ spec:
   `HookFailed`. Invalid annotations (a `hook-timeout` out of range, a
   `hook-container` the pod does not have) fail the pod's hooks when the
   run is planned, with `invalid hook annotations: …` in the status and
-  no Event:
+  a `HookFailed` Event for each of the pod's hooks:
 
   ```bash
   kubectl get backup <backup> -o jsonpath='{.status.volumes.hooks}' | jq

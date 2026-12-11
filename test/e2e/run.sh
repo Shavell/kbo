@@ -281,6 +281,13 @@ item fail-data message | grep -q 'exit code 7.*cannot quiesce' ||
 item continue-data message | grep -q 'copied although the pre-backup hook' ||
   fail "continue-data has no warning: $(item continue-data message)"
 (($(jq_hooks .status.warnings) >= 1)) || fail "the failed hook with Continue is not counted as a warning"
+# One Event per failed hook, each with its own message.
+hook_events="$(kubectl get events -n default --field-selector involvedObject.name=hooks,reason=HookFailed -o json)"
+for pod in fail continue; do
+  jq -e --arg p "The pre-backup hook of pod hooks/$pod failed" \
+    '[.items[] | select(.message | startswith($p))] | length == 1 and .[0].series == null and (.[0].count // 1) <= 1' <<<"$hook_events" >/dev/null ||
+    fail "not exactly one HookFailed Event for the pre-backup hook of pod $pod: $(jq -c '[.items[] | {message, count, series}]' <<<"$hook_events")"
+done
 ! kubectl get jobs -n hooks -o jsonpath='{.items[*].metadata.annotations}' | grep -q 'hooks/fail-data' ||
   fail "a Job copied fail-data although its pre-backup hook failed"
 s3_flags=(--s3-endpoint "http://$s3_ip:7070" --s3-bucket kbo --prefix e2e)

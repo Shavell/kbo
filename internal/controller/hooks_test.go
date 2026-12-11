@@ -2,7 +2,9 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -471,6 +475,152 @@ func TestHooksAfterOperatorRestart(t *testing.T) {
 	f.step(false)
 	if f.hooks("pa").PostBackup.Phase != kbov1.HookSucceeded || f.hooks("pb").PostBackup.Phase != kbov1.HookSucceeded {
 		t.Fatalf("post-backup hooks = %+v %+v", f.hooks("pa").PostBackup, f.hooks("pb").PostBackup)
+	}
+}
+
+// hookEvents returns the HookFailed Events recorded so far.
+func hookEvents(recorder *events.FakeRecorder) []string {
+	var out []string
+	for {
+		select {
+		case e := <-recorder.Events:
+			if strings.Contains(e, " HookFailed ") {
+				out = append(out, e)
+			}
+		default:
+			return out
+		}
+	}
+}
+
+// A reconcile may read the Backup from a cache that does not have the
+// status the last one stored yet: the hook it recorded as failed is still
+// Running there. The failure is recorded again, but its Event is not.
+func TestAFailedHookEmitsOneEvent(t *testing.T) {
+	f := newHookFixture(t, 2, claimObj("shop", "data"),
+		workloadPod("shop", "web", hooksAnnotations("exit 3", "rm -f /data/lock"), "data"))
+	recorder := events.NewFakeRecorder(16)
+	f.r.Recorder = recorder
+	f.exec.run = func(_ context.Context, call execCall, _ io.Writer) (int, error) {
+		if strings.Contains(call.Command[2], "exit 3") {
+			return 3, nil
+		}
+		return 0, nil
+	}
+	f.plan()
+	f.step(false) // the pre-backup hook runs
+	stale := f.backup.Status.DeepCopy()
+	f.step(false) // it failed
+	f.backup.Status = *stale
+	f.step(false) // the same, read from a stale cache
+	if pre := f.hooks("web").PreBackup; pre.Phase != kbov1.HookFailed {
+		t.Fatalf("pre-backup hook = %+v, want Failed", pre)
+	}
+	got := hookEvents(recorder)
+	want := "Warning HookFailed The pre-backup hook of pod shop/web failed: exit code 3"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("events = %q, want one %q", got, want)
+	}
+}
+
+// keyedEvent is an Event with what the event recorder aggregates by: its
+// type, reason, action and the objects it is about, but not its note. Two
+// Events with the same key become one Event that counts two.
+type keyedEvent struct {
+	Key  string
+	Note string
+}
+
+// keyRecorder records the Events with their aggregation keys.
+type keyRecorder struct {
+	mu     sync.Mutex
+	events []keyedEvent
+}
+
+func (k *keyRecorder) Eventf(regarding, related runtime.Object, eventtype, reason, action, note string, args ...any) {
+	key := fmt.Sprintf("%s %s %s", eventtype, reason, action)
+	if ref, ok := related.(*corev1.ObjectReference); ok {
+		key += fmt.Sprintf(" %s %s/%s %s", ref.Kind, ref.Namespace, ref.Name, ref.UID)
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.events = append(k.events, keyedEvent{key, fmt.Sprintf(note, args...)})
+}
+
+// Each failed hook has an Event of its own: the hooks of two pods, and
+// the two hooks of one pod, do not fold into one Event that repeats the
+// first one's message.
+func TestHookEventsAreDistinctPerHook(t *testing.T) {
+	f := newHookFixture(t, 4, claimObj("shop", "a"), claimObj("shop", "b"),
+		workloadPod("shop", "pa", hooksAnnotations("exit 3", "exit 4"), "a"),
+		workloadPod("shop", "pb", hooksAnnotations("exit 5", ""), "b"))
+	recorder := &keyRecorder{}
+	f.r.Recorder = recorder
+	f.exec.run = func(_ context.Context, call execCall, _ io.Writer) (int, error) {
+		return int(call.Command[2][5] - '0'), nil // the code of "exit n"
+	}
+	f.plan()
+	for range 4 {
+		f.step(false)
+	}
+	keys := map[string]string{}
+	for _, e := range recorder.events {
+		if other, ok := keys[e.Key]; ok {
+			t.Fatalf("the Events %q and %q have the same key %q: the second would only count the first", other, e.Note, e.Key)
+		}
+		keys[e.Key] = e.Note
+	}
+	if len(keys) != 3 {
+		t.Fatalf("events = %+v, want one for each of the three failed hooks", recorder.events)
+	}
+}
+
+// Invalid annotations fail the pod's hooks when the run is planned; each
+// failed hook has its Event, once, when the run's start is stored.
+func TestInvalidHookAnnotationsEmitEvents(t *testing.T) {
+	ctx := context.Background()
+	s := newFakeStore(t)
+	scheme := hookScheme(t)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&kbov1.BackupStorage{ObjectMeta: metav1.ObjectMeta{Name: "s3"}, Status: kbov1.BackupStorageStatus{Phase: kbov1.BackupStorageReady}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: metav1.NamespaceSystem, UID: "cluster-uid"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}},
+		claimObj("shop", "data"),
+		workloadPod("shop", "broken", hooksAnnotations("sync", "unlock", kbov1.AnnotationHookTimeout, "48h"), "data"),
+		&kbov1.Backup{
+			ObjectMeta: metav1.ObjectMeta{Name: "b", UID: "backup-uid"},
+			Spec: kbov1.BackupSpec{
+				StorageRef: kbov1.StorageReference{Name: "s3"},
+				Etcd:       kbov1.EtcdBackupSpec{Enabled: new(false)},
+				Manifests:  kbov1.ManifestsBackupSpec{Enabled: new(false)},
+			},
+		},
+	).WithStatusSubresource(&kbov1.Backup{}, &kbov1.BackupStorage{}).Build()
+	recorder := events.NewFakeRecorder(16)
+	r := &BackupReconciler{
+		Client: c, Reader: c, Scheme: scheme, Recorder: recorder, Exec: &fakeExec{},
+		Config: &Config{Namespace: "kbo-system", Image: "kbo:test", Now: func() time.Time { return testNow }},
+		Open:   func(context.Context, string) (gatewayClient, error) { return fakeGateway{s}, nil },
+	}
+	for range 2 {
+		// The run goes on without the gateway's Secret; its start is stored.
+		_, _ = r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "b"}})
+	}
+	var backup kbov1.Backup
+	if err := c.Get(ctx, types.NamespacedName{Name: "b"}, &backup); err != nil {
+		t.Fatal(err)
+	}
+	if backup.Status.Phase != kbov1.BackupInProgress || backup.Status.Volumes == nil || len(backup.Status.Volumes.Hooks) != 1 {
+		t.Fatalf("status = %+v, want a run in progress with the hooks of pod broken", backup.Status)
+	}
+	got := hookEvents(recorder)
+	reason := "invalid hook annotations: kbo.kubebench.io/hook-timeout must be between 1s and 24h0m0s, not 48h0m0s"
+	want := []string{
+		"Warning HookFailed The pre-backup hook of pod shop/broken failed: " + reason,
+		"Warning HookFailed The post-backup hook of pod shop/broken failed: " + reason,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("events =\n%q\nwant\n%q", got, want)
 	}
 }
 

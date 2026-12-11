@@ -615,8 +615,8 @@ completed claim is deleted when the run ends, so read its log
 
 ### Hooks fail
 
-**Symptom.** A hook is `Failed` with a message and, except for invalid
-annotations, a `HookFailed` Event
+**Symptom.** A hook is `Failed` with a message and one `HookFailed`
+Event
 `The <pre-backup|post-backup> hook of pod <namespace>/<pod> failed: <reason>`.
 Common reasons:
 
@@ -625,8 +625,8 @@ Common reasons:
 - `the pod is not running (phase <phase>)`,
   `the pod no longer exists`,
   `the pod was replaced by another of the same name after the run was planned`
-- `invalid hook annotations: …` (in the status only, when the run is
-  planned), for example
+- `invalid hook annotations: …` (when the run is planned, for each
+  hook of the pod), for example
   `kbo.kubebench.io/hook-timeout must be between 1s and 24h0m0s, not <duration>`
   or `kbo.kubebench.io/hook-container names no container of the pod: "<name>"`
 - `exec in pod <namespace>/<pod>: …` (see

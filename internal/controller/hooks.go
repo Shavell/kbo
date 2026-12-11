@@ -170,7 +170,7 @@ func (r *BackupReconciler) planHooks(ctx context.Context, items []kbov1.VolumeBa
 				}
 				*h.status = &kbov1.HookStatus{Phase: kbov1.HookPending}
 				if err != nil {
-					**h.status = kbov1.HookStatus{Phase: kbov1.HookFailed, Message: clipHook("invalid hook annotations: " + err.Error()), CompletionTime: &now}
+					**h.status = kbov1.HookStatus{Phase: kbov1.HookFailed, Message: clipHook(invalidHooks + err.Error()), CompletionTime: &now}
 				}
 			}
 			hooks = append(hooks, entry)
@@ -183,6 +183,28 @@ func (r *BackupReconciler) planHooks(ctx context.Context, items []kbov1.VolumeBa
 		return strings.Compare(a.Pod, b.Pod)
 	})
 	return hooks, nil
+}
+
+// invalidHooks starts the message of the hooks of a pod whose annotations
+// are invalid: they fail when the run is planned.
+const invalidHooks = "invalid hook annotations: "
+
+// plannedHookEvents emits the Events of the hooks that failed when the run
+// was planned, because of invalid annotations. The caller calls it once
+// the start of the run is stored.
+func (r *BackupReconciler) plannedHookEvents(backup *kbov1.Backup) {
+	volumes := backup.Status.Volumes
+	if volumes == nil {
+		return
+	}
+	for i := range volumes.Hooks {
+		h := &volumes.Hooks[i]
+		for _, stage := range []string{stagePre, stagePost} {
+			if status := hookStage(h, stage); status != nil && status.Phase == kbov1.HookFailed && strings.HasPrefix(status.Message, invalidHooks) {
+				r.hookEvent(backup, h, stage, status.Message)
+			}
+		}
+	}
 }
 
 // clipHook cuts a hook message to what the status holds.
@@ -254,7 +276,9 @@ type hookRunner struct {
 
 	mu   sync.Mutex
 	runs map[hookKey]*hookRun
-	wg   sync.WaitGroup
+	// reported holds the hooks whose failure has its Event.
+	reported map[hookKey]bool
+	wg       sync.WaitGroup
 }
 
 // start runs the hook unless it was started before; it reports whether it did.
@@ -301,6 +325,28 @@ func (h *hookRunner) forget(backup types.UID) {
 			delete(h.runs, key)
 		}
 	}
+	for key := range h.reported {
+		if key.Backup == backup {
+			delete(h.reported, key)
+		}
+	}
+}
+
+// report says whether the failure of a hook is to be reported: true the
+// first time it is asked for a hook. A reconcile that reads the Backup
+// from a cache without the status the last one stored records a failure
+// again; its Event is emitted once.
+func (h *hookRunner) report(key hookKey) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.reported[key] {
+		return false
+	}
+	if h.reported == nil {
+		h.reported = map[hookKey]bool{}
+	}
+	h.reported[key] = true
+	return true
 }
 
 // wait blocks until every started hook ended (tests).
@@ -473,12 +519,23 @@ func fitHookMessage(prefix, message string, limit int) string {
 	return head + outputSeparator + tail(output, room, true)
 }
 
-// hookEvent records a failed hook as a Warning Event of the Backup.
+// hookEvent records a failed hook as a Warning Event of the Backup, once
+// per hook.
 func (r *BackupReconciler) hookEvent(backup *kbov1.Backup, h *kbov1.PodHooksStatus, stage, reason string) {
-	if r.Recorder != nil {
-		r.Recorder.Eventf(backup, nil, corev1.EventTypeWarning, "HookFailed", "Hook",
-			"The %s hook of pod %s/%s failed: %s", stage, h.Namespace, h.Pod, clip(reason))
+	if r.Recorder == nil || !r.hookRunnerFor().report(keyOf(backup, h, stage)) {
+		return
 	}
+	// The recorder folds Events of the same object, reason, action and
+	// related object into one that counts them, with the first one's
+	// message. The pod as the related object and the stage as the action
+	// keep the failures of different hooks apart.
+	action := "PreBackupHook"
+	if stage == stagePost {
+		action = "PostBackupHook"
+	}
+	pod := &corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Namespace: h.Namespace, Name: h.Pod, UID: types.UID(h.UID)}
+	r.Recorder.Eventf(backup, pod, corev1.EventTypeWarning, "HookFailed", action,
+		"The %s hook of pod %s/%s failed: %s", stage, h.Namespace, h.Pod, clip(reason))
 }
 
 // runningHooks counts the hooks of a run that are running.

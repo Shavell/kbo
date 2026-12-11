@@ -511,11 +511,15 @@ Package `internal/agent/volume`. The claim is mounted at `/data`
   longer running or lost the annotation. A timeout ends the exec stream,
   not the command: the process goes on in the container until it ends by
   itself. A failed hook's message holds the reason and the end of its
-  output (at most 2 KiB; the volume's message at most 1 KiB) and a
-  `Warning` Event `HookFailed` is emitted; the output is never logged.
-  Invalid annotations fail the pod's hooks when the run is planned
-  (`invalid hook annotations: …`, no Event), with the policy `Fail` when
-  `hook-on-error` is the invalid one. A `Continue` failure and every
+  output (at most 2 KiB; the volume's message at most 1 KiB) and one
+  `Warning` Event `HookFailed` is emitted per failed hook (also when a
+  reconcile reads a stale status and records the failure again), with
+  the action `PreBackupHook` or `PostBackupHook` and the pod as its
+  related object, so that the event recorder does not fold the failures
+  of different hooks into one Event; the output is never logged. Invalid annotations fail the pod's hooks when
+  the run is planned (`invalid hook annotations: …`, with the Event of
+  each of its hooks once the start of the run is stored), with the
+  policy `Fail` when `hook-on-error` is the invalid one. A `Continue` failure and every
   failed post-backup hook count as warnings of the backup; a post-backup
   hook never fails a volume.
 - **Order of hooks**: the pre-backup hook of a pod runs once, before the

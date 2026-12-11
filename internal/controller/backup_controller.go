@@ -122,6 +122,7 @@ func (r *BackupReconciler) announce(backup *kbov1.Backup, previous kbov1.BackupP
 	switch phase {
 	case kbov1.BackupInProgress:
 		r.Recorder.Eventf(backup, nil, corev1.EventTypeNormal, "Started", "Backup", "Backup to storage %s started", backup.Spec.StorageRef.Name)
+		r.plannedHookEvents(backup)
 	case kbov1.BackupCompleted:
 		r.Recorder.Eventf(backup, nil, corev1.EventTypeNormal, ReasonCompleted, "Backup", "Backup completed, %s stored", backup.Status.Size)
 	case kbov1.BackupPartiallyFailed, kbov1.BackupFailed:

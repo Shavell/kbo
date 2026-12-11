@@ -46,6 +46,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer alert every day. The new alert `KboMetricsMissing` fires on
   `absent(kbo_build_info)` (new metric) when the manager is down, which
   made every other alert resolve.
+- A failed hook emits one `HookFailed` Event. A reconcile that read the
+  Backup before its last status update arrived recorded the failure
+  again with a second, identical Event; and the failures of different
+  hooks of one Backup were folded into one Event that repeated the
+  first one's message. Each hook's Event now names its stage as the
+  action and its pod as the related object.
+- Invalid hook annotations, which fail the pod's hooks when the run is
+  planned, emit a `HookFailed` Event for each hook too, as the design
+  says of every failed hook.
 
 ## [0.6.1] - 2026-12-10
 
