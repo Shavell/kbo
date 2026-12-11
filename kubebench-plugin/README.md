@@ -28,7 +28,8 @@ with the policy for existing objects and optionally the volume data of
 named claims; or some paths of one of the backup's completed volumes,
 typed one per line relative to the volume's root, into the claim itself
 or into another claim of its namespace, optionally below a sub-directory,
-replacing files that exist or leaving them. Objects and paths are typed
+replacing files that exist or leaving them; either way optionally with a
+bandwidth, as "New restore". Objects and paths are typed
 because the plugin cannot list what a backup holds: the manifests and the
 file indexes are in the storage, which only kbo's gateway reads, with
 tokens for one directory, and KubeBench's read-only API neither reads

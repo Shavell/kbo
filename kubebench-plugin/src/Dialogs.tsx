@@ -4,7 +4,7 @@
  * records it; a restore asks for confirmation before it starts.
  */
 import { useState } from 'react'
-import { Checkbox, Field, FormStack } from './form'
+import { BandwidthField, Checkbox, Field, FormStack } from './form'
 import {
   APPLICATION_KINDS,
   type ApplicationKind,
@@ -23,36 +23,6 @@ import {
 } from './forms'
 import { applyObject, type KboObject, listObjects, openBackup, openList, PLUGIN_ID, topic } from './kbo'
 import { newestFirst, restorable, storageBlock } from './status'
-
-/** The bandwidth field of both forms: a quantity of bytes per second, empty for no limit. */
-function BandwidthField({
-  value,
-  error,
-  busy,
-  onChange,
-  t,
-}: {
-  value: string
-  error?: string
-  busy: boolean
-  onChange: (value: string) => void
-  t: (key: string) => string
-}) {
-  return (
-    <Field label={t('form.bandwidth')} help={t('form.bandwidthHelp')} error={error}>
-      {(a11y) => (
-        <input
-          {...a11y}
-          className="kb-input kb-input--mono"
-          value={value}
-          placeholder={t('form.bandwidthNone')}
-          disabled={busy}
-          onChange={(event) => onChange(event.target.value)}
-        />
-      )}
-    </Field>
-  )
-}
 
 function FooterButtons({ busy, cancel, submit, onCancel }: { busy: boolean; cancel: string; submit: string; onCancel: () => void }) {
   return (

@@ -7,8 +7,8 @@
  * route, after a confirmation.
  */
 import { useState } from 'react'
-import { Checkbox, Field, FormStack } from './form'
-import { generatedName, validName } from './forms'
+import { BandwidthField, Checkbox, Field, FormStack } from './form'
+import { generatedName, parseBandwidth, validName } from './forms'
 import { applyObject, type KboObject, openList, PLUGIN_ID } from './kbo'
 import {
   type ClaimRef,
@@ -45,6 +45,7 @@ export function SelectiveRestoreDialog({ backup, onClose }: { backup: KboObject;
   const [targetClaim, setTargetClaim] = useState('')
   const [targetPath, setTargetPath] = useState('')
   const [overwrite, setOverwrite] = useState(false)
+  const [bandwidthText, setBandwidthText] = useState('')
   const [busy, setBusy] = useState(false)
   const [submitted, setSubmitted] = useState(false)
   const [confirming, setConfirming] = useState(false)
@@ -55,6 +56,7 @@ export function SelectiveRestoreDialog({ backup, onClose }: { backup: KboObject;
   const paths = parsePaths(pathsText)
   const chosen = claims.find((c) => claimKey(c) === claim)
   const otherClaim = target === 'other' ? targetClaim : ''
+  const bandwidth = parseBandwidth(bandwidthText)
 
   const lines = (invalid: number[]) => invalid.join(', ')
   const objectsMode = mode === 'objects'
@@ -80,6 +82,7 @@ export function SelectiveRestoreDialog({ backup, onClose }: { backup: KboObject;
     targetClaim:
       !objectsMode && target === 'other' && !validClaimName(targetClaim) ? t('selectiveForm.targetClaimInvalid') : undefined,
     targetPath: !objectsMode && targetPath && !validVolumePath(targetPath) ? t('selectiveForm.targetPathInvalid') : undefined,
+    bandwidth: bandwidth === undefined ? t('form.bandwidthInvalid') : undefined,
   }
   const valid = !Object.values(errors).some(Boolean)
   const shown = (error?: string) => (submitted ? error : undefined)
@@ -93,6 +96,7 @@ export function SelectiveRestoreDialog({ backup, onClose }: { backup: KboObject;
           objects: objects.values,
           existingResourcePolicy: policy,
           restoreClaimData: claimData,
+          bandwidth,
         }
       : {
           mode: 'files',
@@ -103,6 +107,7 @@ export function SelectiveRestoreDialog({ backup, onClose }: { backup: KboObject;
           targetClaim: otherClaim,
           targetPath,
           overwrite,
+          bandwidth,
         }
 
   const start = async () => {
@@ -297,6 +302,7 @@ export function SelectiveRestoreDialog({ backup, onClose }: { backup: KboObject;
               />
             </>
           )}
+          <BandwidthField value={bandwidthText} error={shown(errors.bandwidth)} busy={busy} onChange={setBandwidthText} t={t} />
           <Field label={t('form.name')} help={t('form.nameHelp')} error={shown(errors.name)}>
             {(a11y) => (
               <input

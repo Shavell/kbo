@@ -155,6 +155,8 @@ export interface ObjectsRestoreForm {
   existingResourcePolicy: 'Skip' | 'Update'
   /** Also restore the volume data of the claims among the objects. */
   restoreClaimData: boolean
+  /** Bytes per second of all the restore's agents together, as a quantity ("50Mi"); empty for no limit. */
+  bandwidth?: string
 }
 
 /** What the "Restore objects or files" form asks for when it restores files of a volume. */
@@ -171,6 +173,8 @@ export interface FilesRestoreForm {
   targetPath: string
   /** Replace files that exist; without it they are left as they are. */
   overwrite: boolean
+  /** Bytes per second of all the restore's agents together, as a quantity ("50Mi"); empty for no limit. */
+  bandwidth?: string
 }
 
 export type SelectiveRestoreForm = ObjectsRestoreForm | FilesRestoreForm
@@ -193,6 +197,7 @@ export function selectiveRestoreFromForm(form: SelectiveRestoreForm): KboObject 
           })),
         },
         volumes: { enabled: form.restoreClaimData },
+        ...(form.bandwidth ? { bandwidth: form.bandwidth } : {}),
       },
     }
   }
@@ -215,6 +220,7 @@ export function selectiveRestoreFromForm(form: SelectiveRestoreForm): KboObject 
           },
         ],
       },
+      ...(form.bandwidth ? { bandwidth: form.bandwidth } : {}),
     },
   }
 }

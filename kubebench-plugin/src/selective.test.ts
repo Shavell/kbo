@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { parseBandwidth } from './forms'
 import type { KboObject } from './kbo'
 import {
   MAX_OBJECTS,
@@ -297,5 +298,45 @@ describe('selectiveRestoreFromForm', () => {
       overwrite: false,
     }).spec.volumes as { items: Record<string, unknown>[] }
     expect(volumes.items[0]).toEqual({ namespace: 'shop', claim: 'data', paths: ['a'] })
+  })
+})
+
+describe('a bandwidth in a selective restore', () => {
+  const objects = {
+    mode: 'objects' as const,
+    name: 'r',
+    backup: 'b',
+    objects: [{ kind: 'ConfigMap', namespace: 'shop', name: 'c' }],
+    existingResourcePolicy: 'Skip' as const,
+    restoreClaimData: true,
+  }
+  const files = {
+    mode: 'files' as const,
+    name: 'r',
+    backup: 'b',
+    claim: { namespace: 'shop', name: 'data' },
+    paths: ['a.txt'],
+    targetClaim: 'compare',
+    targetPath: 'restored',
+    overwrite: false,
+  }
+
+  it('objects: the run is limited, the selection is unchanged', () => {
+    const spec = selectiveRestoreFromForm({ ...objects, bandwidth: parseBandwidth(' 20Mi ') }).spec
+    expect(spec.bandwidth).toBe('20Mi')
+    expect(spec).toEqual({ ...selectiveRestoreFromForm(objects).spec, bandwidth: '20Mi' })
+  })
+
+  it('paths into another claim: the run is limited, the item is unchanged', () => {
+    const spec = selectiveRestoreFromForm({ ...files, bandwidth: parseBandwidth('64Ki') }).spec
+    expect(spec.bandwidth).toBe('64Ki')
+    expect(spec).toEqual({ ...selectiveRestoreFromForm(files).spec, bandwidth: '64Ki' })
+  })
+
+  it('no bandwidth typed: no limit in either mode', () => {
+    for (const form of [objects, files]) {
+      expect(selectiveRestoreFromForm({ ...form, bandwidth: parseBandwidth('') }).spec).not.toHaveProperty('bandwidth')
+      expect(selectiveRestoreFromForm(form).spec).not.toHaveProperty('bandwidth')
+    }
   })
 })

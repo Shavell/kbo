@@ -85,6 +85,39 @@ export function Checkbox({
   )
 }
 
+/**
+ * The bandwidth field of the forms that create a Backup or a Restore: a
+ * quantity of bytes per second, empty for no limit.
+ */
+export function BandwidthField({
+  value,
+  error,
+  busy,
+  onChange,
+  t,
+}: {
+  value: string
+  error?: string
+  busy: boolean
+  onChange: (value: string) => void
+  t: (key: string) => string
+}) {
+  return (
+    <Field label={t('form.bandwidth')} help={t('form.bandwidthHelp')} error={error}>
+      {(a11y) => (
+        <input
+          {...a11y}
+          className="kb-input kb-input--mono"
+          value={value}
+          placeholder={t('form.bandwidthNone')}
+          disabled={busy}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      )}
+    </Field>
+  )
+}
+
 /** The vertical stack of a form's fields. */
 export function FormStack({ children }: { children: ReactNode }) {
   return <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>{children}</div>
