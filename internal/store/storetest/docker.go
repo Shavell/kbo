@@ -3,9 +3,9 @@ package storetest
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	mathrand "math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -206,7 +206,10 @@ func freePort(t testing.TB) int {
 		ports.given = map[int]bool{}
 	}
 	n := last - first + 1
-	start := mathrand.IntN(n) // other test processes most likely start elsewhere
+	// A random start: other test processes most likely start elsewhere.
+	var r [2]byte
+	_, _ = rand.Read(r[:])
+	start := int(binary.BigEndian.Uint16(r[:])) % n
 	for i := range n {
 		port := first + (start+i)%n
 		if ports.given[port] {
