@@ -96,10 +96,14 @@ chart-lint: ## Lint and render the chart with every values file in charts/kbo/ci
 	@# values that chart did not have; their defaults must still hold.
 	helm template kbo charts/kbo -n kbo-system --kube-version 1.35.0 --set rbac.hooks=null | grep -q 'resources: \[pods/exec\]' || \
 	  { echo "rbac.hooks unset does not default to true"; exit 1; }
+	helm template kbo charts/kbo -n kbo-system --kube-version 1.35.0 --set prometheusRule.enabled=true \
+	  --set prometheusRule.backupAgeFactor=null --set prometheusRule.backupAgeGraceSeconds=null | \
+	  grep -q 'kbo_schedule_interval_seconds) \* 1 + 7200$$' || \
+	  { echo "prometheusRule.backupAgeFactor and backupAgeGraceSeconds unset do not default to 1 and 7200"; exit 1; }
 	scripts/render-manifests.sh --check
 
 alert-test: ## Check the chart's alert rules and run their unit tests (test/alerts)
-	helm template kbo charts/kbo --kube-version 1.35.0 --set prometheusRule.enabled=true \
+	helm template kbo charts/kbo -n kbo-system --kube-version 1.35.0 --set prometheusRule.enabled=true \
 	  --show-only templates/prometheusrule.yaml | \
 	  python3 -c 'import sys, yaml; d = yaml.safe_load(sys.stdin); yaml.safe_dump({"groups": d["spec"]["groups"]}, sys.stdout)' \
 	  >test/alerts/rules.yaml

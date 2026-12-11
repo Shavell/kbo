@@ -34,6 +34,8 @@ in [configuration.md](../configuration.md#metrics).
    kbo_backup_last_success_size_bytes{schedule="nightly",storage="s3"} 4.823449e+06
    kbo_backup_last_success_timestamp_seconds{schedule="nightly",storage="s3"} 1.796857217e+09
    kbo_backups{phase="Completed",storage="s3"} 14
+   kbo_build_info{version="0.6.2"} 1
+   kbo_schedule_interval_seconds{schedule="nightly"} 86400
    kbo_schedule_last_backup_failed{schedule="nightly"} 0
    kbo_schedule_next_run_timestamp_seconds{schedule="nightly"} 1.7969436e+09
    kbo_schedule_suspended{schedule="nightly"} 0
@@ -104,15 +106,23 @@ in [configuration.md](../configuration.md#metrics).
      labels:
        prometheus: main
      severity: warning
+     backupAgeFactor: 1
+     backupAgeGraceSeconds: 7200
      maxBackupAgeSeconds: 93600
    ```
 
    - `labels`: those your Prometheus selects rules by.
    - `severity`: the `severity` label of every alert.
-   - `maxBackupAgeSeconds`: how old a schedule's newest completed
-     backup may be; the default, 26 hours, suits a daily schedule. Set
-     it to your longest interval plus a margin: a weekly schedule
-     otherwise alerts a day after each run.
+   - `backupAgeFactor`, `backupAgeGraceSeconds`, `maxBackupAgeSeconds`:
+     how old a schedule's newest completed backup may be. The limit of
+     each schedule is its interval (`kbo_schedule_interval_seconds`, the
+     longest time between two of its runs) times the factor plus the
+     grace, and at least `maxBackupAgeSeconds`: with the defaults 26
+     hours for a daily or more frequent schedule, 7 days and 2 hours
+     for a weekly one. Raise the factor to 2 to alert only after two
+     missed runs; set factor and grace to 0 for one limit,
+     `maxBackupAgeSeconds`, for every schedule. `maxBackupAgeSeconds`
+     is also how long a schedule may run without any completed backup.
 
 2. Apply it with the same `helm upgrade` as above, then:
 
@@ -130,7 +140,7 @@ in [configuration.md](../configuration.md#metrics).
      >kbo-rules.yaml
    ```
 
-3. Check that Prometheus loaded the group `kbo` with four rules. The
+3. Check that Prometheus loaded the group `kbo` with five rules. The
    chart's own unit tests of the rules run with `make alert-test`.
 
 ## Metrics
@@ -147,9 +157,14 @@ alerts:
   default `10m`), so it lags behind `kbo_backups`.
 - `schedule=""` on `kbo_backup_last_success_*` stands for every Backup
   without a schedule label: made by hand or imported.
-- The schedule series follow the label `kbo.kubebench.io/schedule` of
-  the Backups: they stay after the BackupSchedule is deleted, as long as
-  its Backups do.
+- The `kbo_backup_last_success_*` and `kbo_schedule_last_backup_failed`
+  series follow the label `kbo.kubebench.io/schedule` of the Backups:
+  they stay after the BackupSchedule is deleted, as long as its Backups
+  do. `kbo_schedule_suspended` and `kbo_schedule_interval_seconds` exist
+  only for schedules that exist; the alerts join on them, so a deleted
+  schedule raises none.
+- `kbo_build_info` is there whenever the manager that leads serves
+  metrics, also without any object.
 - A `PartiallyFailed` Backup never counts as a success.
 
 Of the controller runtime's metrics these help most; the controllers
@@ -164,7 +179,7 @@ are `backup`, `backupschedule`, `backupstorage` and `restore`:
 
 ## Alerts
 
-The chart's group `kbo` has four alerts. Each has a runbook below:
+The chart's group `kbo` has five alerts. Each has a runbook below:
 what it means, what usually causes it, what to check and how to fix
 it. [Troubleshooting](../troubleshooting.md) has more on each message.
 
@@ -172,6 +187,7 @@ it. [Troubleshooting](../troubleshooting.md) has more on each message.
 
 ```promql
 kbo_schedule_last_backup_failed == 1
+and on (schedule) kbo_schedule_suspended
 ```
 
 Fires after 5 minutes: "The last backup of schedule `<schedule>`
@@ -180,7 +196,7 @@ failed".
 **Meaning.** The newest finished Backup of the schedule, by completion
 time, is `Failed` (nothing usable stored) or `PartiallyFailed`
 (restorable, but a part or claim is missing). The alert ends when a
-newer run completes.
+newer run completes, or when the schedule is deleted.
 
 **Likely causes**, by the Backup's message:
 
@@ -215,16 +231,27 @@ one-off Backup with the template's spec. Until then the newest
 ### KboBackupTooOld
 
 ```promql
-(time() - max by (schedule) (kbo_backup_last_success_timestamp_seconds{schedule!=""})) > 93600
+(time() - max by (schedule) (kbo_backup_last_success_timestamp_seconds{schedule!=""}))
+> on (schedule)
+clamp_min(
+  max by (schedule) (kbo_schedule_interval_seconds) * 1 + 7200
+  or on (schedule) max by (schedule) (kbo_schedule_suspended) * 0,
+  93600
+)
 unless on (schedule) kbo_schedule_suspended == 1
 ```
 
 Fires after 10 minutes: "Schedule `<schedule>` has no completed backup
-for `<duration>`". `93600` is `prometheusRule.maxBackupAgeSeconds`.
+for `<duration>`". `1`, `7200` and `93600` are
+`prometheusRule.backupAgeFactor`, `backupAgeGraceSeconds` and
+`maxBackupAgeSeconds`.
 
-**Meaning.** The newest `Completed` Backup of a schedule that is not
-suspended is older than the threshold. Unlike `KboBackupFailed`, it
-also fires when runs do not happen at all.
+**Meaning.** The newest `Completed` Backup of an existing schedule that
+is not suspended is older than the schedule's limit: its interval times
+the factor plus the grace, and at least `maxBackupAgeSeconds` (a
+schedule whose cron expression or time zone is invalid has no interval
+and gets that least limit). Unlike `KboBackupFailed`, it also fires
+when runs do not happen at all.
 
 **Likely causes.**
 
@@ -233,9 +260,10 @@ also fires when runs do not happen at all.
   `concurrencyPolicy: Forbid`) or `MissedRun` Events
   (`startingDeadlineSeconds` passed).
 - Runs wait in `Pending` for a storage that is not ready.
-- The schedule runs less often than the threshold.
-- The schedule was deleted and its Backups are still there: their
-  label keeps the series alive, and nothing suspends it.
+- A run takes longer than the grace beyond the interval.
+- A schedule in a time zone with summer time whose runs fall into the
+  hour the clocks skip (02:00 to 03:00 in much of Europe) loses that
+  run once a year.
 
 **Check.**
 
@@ -246,13 +274,8 @@ kubectl get backups -l kbo.kubebench.io/schedule=nightly --sort-by=.status.start
 ```
 
 **Fix.** Make the runs complete (see the causes above); keep the
-template's `timeout` below the interval; raise `maxBackupAgeSeconds`
-for long intervals. For a deleted schedule, delete its Backups, or keep
-them as one-off backups by removing the label:
-
-```bash
-kubectl label backups -l kbo.kubebench.io/schedule=nightly kbo.kubebench.io/schedule-
-```
+template's `timeout` below the interval; raise `backupAgeGraceSeconds`
+for runs that take long.
 
 ### KboScheduleNeverSucceeded
 
@@ -343,6 +366,39 @@ or permissions; see
 [troubleshooting.md](../troubleshooting.md#storages). The alert ends
 when the storage is `Ready`, which records a `Ready` Event.
 
+### KboMetricsMissing
+
+```promql
+absent(kbo_build_info)
+```
+
+Fires after 15 minutes: "No kbo metrics: the manager is down or not
+scraped".
+
+**Meaning.** No `kbo_*` series reaches Prometheus. The manager that
+leads serves `kbo_build_info` at every scrape, also without any
+object; without it, every other alert of the group resolves and none
+can fire.
+
+**Likely causes.**
+
+- The manager pods are not running (a failed upgrade, a node gone,
+  `CrashLoopBackOff`), or none of them holds the lease `kbo-manager`.
+- Prometheus does not scrape them: the ServiceMonitor's labels, a
+  NetworkPolicy, `metrics.enabled: false`.
+
+**Check.**
+
+```bash
+kubectl -n kbo-system get pods -l app.kubernetes.io/name=kbo
+kubectl -n kbo-system logs deploy/kbo --tail=50
+kubectl get --raw /api/v1/namespaces/kbo-system/services/kbo-metrics:metrics/proxy/metrics | grep '^kbo_build_info'
+```
+
+**Fix.** Bring the manager back
+([troubleshooting.md](../troubleshooting.md)); fix the scrape
+configuration (see [Scrape the metrics](#scrape-the-metrics)).
+
 ## Useful queries
 
 ```promql
@@ -377,28 +433,22 @@ kbo_restores{phase=~"Failed|PartiallyFailed"}
 kbo_storage_backups
 
 # No kbo metrics at all: the manager is down or not scraped
-absent(kbo_storage_ready)
+absent(kbo_build_info)
+
+# The interval of each schedule, which its age limit is based on
+kbo_schedule_interval_seconds
 
 # Reconcile errors per controller
 sum by (controller) (rate(controller_runtime_reconcile_errors_total{controller=~"backup|backupschedule|backupstorage|restore"}[15m]))
 ```
 
-When the manager is down, every `kbo_*` series disappears and the
-chart's alerts resolve. These rules cover that and two other gaps; put
-the group into a rules file, or under `spec.groups` of a
-PrometheusRule of your own:
+These rules cover two gaps of the chart's alerts; put the group into a
+rules file, or under `spec.groups` of a PrometheusRule of your own:
 
 ```yaml
 groups:
   - name: kbo-extra
     rules:
-      - alert: KboMetricsMissing
-        expr: absent(kbo_storage_ready)
-        for: 15m
-        labels:
-          severity: warning
-        annotations:
-          summary: "No kbo metrics: the manager is down, not scraped, or no BackupStorage exists"
       - alert: KboScheduleCannotRun
         expr: kbo_schedule_suspended == 0 unless on (schedule) kbo_schedule_next_run_timestamp_seconds
         for: 15m
@@ -494,8 +544,8 @@ kubectl get backupschedules -o json | jq -r --argjson max 93600 '
 - Prometheus shows the kbo target up, and `kbo_storage_ready` is 1 for
   every storage.
 - The group `kbo` is loaded with `KboBackupFailed`, `KboBackupTooOld`,
-  `KboScheduleNeverSucceeded` and `KboStorageUnavailable`, and none
-  fires.
+  `KboScheduleNeverSucceeded`, `KboStorageUnavailable` and
+  `KboMetricsMissing`, and none fires.
 - An alert reaches you. A storage whose Secret does not exist is not
   ready at once, and `KboStorageUnavailable` fires 15 minutes later:
 
@@ -524,17 +574,19 @@ kubectl get backupschedules -o json | jq -r --argjson max 93600 '
 ## Limits and pitfalls
 
 - **When the manager is down, kbo's metrics are gone** and the chart's
-  alerts resolve or never fire. Add `KboMetricsMissing` above, or an
-  alert on the target's `up`.
+  other alerts resolve or never fire; `KboMetricsMissing` fires
+  instead. Prometheus itself must run to notice: watch it from outside
+  as well.
 - Only the leader serves `kbo_*`. A scrape of the Service address with
   two replicas reaches the standby half of the time.
 - The chart's alerts watch schedules and storages. Backups made by
   hand and restores raise none; use the queries above.
-- One `maxBackupAgeSeconds` for every schedule: long intervals need a
-  larger value, or rules of your own per schedule.
-- A deleted schedule whose Backups remain keeps its series:
-  `KboBackupTooOld` fires once its newest backup is older than the
-  threshold, and `KboBackupFailed` stays if its last run failed.
+- The age limit follows each schedule's interval, but one
+  `backupAgeFactor` and `backupAgeGraceSeconds` hold for every
+  schedule; a schedule whose runs take much longer than the others'
+  needs rules of your own.
+- A deleted schedule raises no alert, but the series of its Backups
+  stay as long as they do (the queries above still show them).
 - `PartiallyFailed` counts as failed for `KboBackupFailed` and never
   as a success for the age alerts, although the backup is restorable.
 - `kbo_storage_backups` changes only at the import scan.

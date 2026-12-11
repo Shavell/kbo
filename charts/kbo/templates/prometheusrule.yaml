@@ -1,5 +1,10 @@
 {{- if .Values.prometheusRule.enabled }}
 {{- $r := .Values.prometheusRule }}
+{{- /* Values an older chart did not have are unset after "helm upgrade --reuse-values". */}}
+{{- $factor := $r.backupAgeFactor }}
+{{- if kindIs "invalid" $factor }}{{ $factor = 1 }}{{ end }}
+{{- $grace := $r.backupAgeGraceSeconds }}
+{{- if kindIs "invalid" $grace }}{{ $grace = 7200 }}{{ end }}
 # Alerts on kbo's metrics (docs/configuration.md#metrics). Needs the
 # PrometheusRule CRD of the Prometheus Operator and metrics.enabled.
 apiVersion: monitoring.coreos.com/v1
@@ -16,24 +21,37 @@ spec:
   groups:
     - name: kbo
       rules:
+        # The schedule series of the Backups' label outlive a deleted
+        # schedule; kbo_schedule_suspended exists for existing schedules only.
         - alert: KboBackupFailed
-          expr: kbo_schedule_last_backup_failed == 1
+          expr: |
+            kbo_schedule_last_backup_failed == 1
+            and on (schedule) kbo_schedule_suspended
           for: 5m
           labels:
             severity: {{ $r.severity }}
           annotations:
             summary: "The last backup of schedule {{`{{ $labels.schedule }}`}} failed"
             description: "kubectl get backups -l kbo.kubebench.io/schedule={{`{{ $labels.schedule }}`}} shows the run and its message."
+        # The age limit of a schedule: its interval times backupAgeFactor
+        # plus backupAgeGraceSeconds, at least maxBackupAgeSeconds (also for
+        # a schedule without an interval: an invalid one).
         - alert: KboBackupTooOld
           expr: |
-            (time() - max by (schedule) (kbo_backup_last_success_timestamp_seconds{schedule!=""})) > {{ $r.maxBackupAgeSeconds }}
+            (time() - max by (schedule) (kbo_backup_last_success_timestamp_seconds{schedule!=""}))
+            > on (schedule)
+            clamp_min(
+              max by (schedule) (kbo_schedule_interval_seconds) * {{ $factor }} + {{ $grace }}
+              or on (schedule) max by (schedule) (kbo_schedule_suspended) * 0,
+              {{ $r.maxBackupAgeSeconds }}
+            )
             unless on (schedule) kbo_schedule_suspended == 1
           for: 10m
           labels:
             severity: {{ $r.severity }}
           annotations:
             summary: "Schedule {{`{{ $labels.schedule }}`}} has no completed backup for {{`{{ $value | humanizeDuration }}`}}"
-            description: "The newest completed backup of the schedule is older than {{ $r.maxBackupAgeSeconds }} seconds."
+            description: "The newest completed backup of the schedule is older than its interval × {{ $factor }} + {{ $grace }} seconds, and than {{ $r.maxBackupAgeSeconds }} seconds."
         - alert: KboScheduleNeverSucceeded
           expr: |
             kbo_schedule_suspended == 0
@@ -51,4 +69,14 @@ spec:
           annotations:
             summary: "BackupStorage {{`{{ $labels.storage }}`}} is not ready"
             description: "kubectl get backupstorage {{`{{ $labels.storage }}`}} shows the reason; backups to it wait."
+        # Without the manager every kbo series is gone, and the alerts above
+        # resolve. kbo_build_info is there whenever the manager serves metrics.
+        - alert: KboMetricsMissing
+          expr: absent(kbo_build_info)
+          for: 15m
+          labels:
+            severity: {{ $r.severity }}
+          annotations:
+            summary: "No kbo metrics: the manager is down or not scraped"
+            description: "While kbo's metrics are missing, its other alerts cannot fire. kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/name=kbo shows the manager."
 {{- end }}

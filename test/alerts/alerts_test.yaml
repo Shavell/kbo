@@ -1,25 +1,53 @@
 # Unit tests of the chart's alert rules (make alert-test): promtool runs
-# them against the rules rendered from charts/kbo/templates/prometheusrule.yaml.
+# them against the rules rendered from charts/kbo/templates/prometheusrule.yaml
+# with the chart's defaults: a schedule alerts when its newest completed
+# backup is older than its interval plus 7200 seconds, and never before
+# 93600 seconds.
 rule_files: [rules.yaml]
 evaluation_interval: 1m
 tests:
   - interval: 1m
     input_series:
-      # The newest completed backup of "nightly" finished at time 0.
+      - series: 'kbo_build_info{version="0.6.2"}'
+        values: '1x12000'
+      # The newest completed backup of the daily "nightly" finished at time 0.
       - series: 'kbo_backup_last_success_timestamp_seconds{schedule="nightly",storage="s3"}'
-        values: '0x2000'
+        values: '0x12000'
       - series: 'kbo_schedule_suspended{schedule="nightly"}'
-        values: '0x2000'
+        values: '0x12000'
+      - series: 'kbo_schedule_interval_seconds{schedule="nightly"}'
+        values: '86400x12000'
+      # The weekly "weekly" too: a day later it is not late, eight days later it is.
+      - series: 'kbo_backup_last_success_timestamp_seconds{schedule="weekly",storage="s3"}'
+        values: '0x12000'
+      - series: 'kbo_schedule_suspended{schedule="weekly"}'
+        values: '0x12000'
+      - series: 'kbo_schedule_interval_seconds{schedule="weekly"}'
+        values: '604800x12000'
+      # "gone" was deleted; its Backups, the newest of them failed, remain.
+      - series: 'kbo_backup_last_success_timestamp_seconds{schedule="gone",storage="s3"}'
+        values: '0x12000'
+      - series: 'kbo_schedule_last_backup_failed{schedule="gone"}'
+        values: '1x12000'
+      # "broken" has an invalid schedule, so no interval: the least age counts.
+      - series: 'kbo_backup_last_success_timestamp_seconds{schedule="broken",storage="s3"}'
+        values: '0x12000'
+      - series: 'kbo_schedule_suspended{schedule="broken"}'
+        values: '0x12000'
       # "paused" is suspended and never succeeded: no alert.
       - series: 'kbo_schedule_suspended{schedule="paused"}'
-        values: '1x2000'
+        values: '1x12000'
+      - series: 'kbo_schedule_interval_seconds{schedule="paused"}'
+        values: '3600x12000'
       # "fresh" has run for 30 hours without a completed backup.
       - series: 'kbo_schedule_suspended{schedule="fresh"}'
-        values: '0x2000'
+        values: '0x12000'
+      - series: 'kbo_schedule_interval_seconds{schedule="fresh"}'
+        values: '86400x12000'
       - series: 'kbo_schedule_last_backup_failed{schedule="nightly"}'
-        values: '0x60 1x2000'
+        values: '0x60 1x12000'
       - series: 'kbo_storage_ready{storage="s3",type="S3"}'
-        values: '1x60 0x2000'
+        values: '1x60 0x12000'
     alert_rule_test:
       - eval_time: 20h
         alertname: KboBackupTooOld
@@ -27,10 +55,40 @@ tests:
       - eval_time: 30h
         alertname: KboBackupTooOld
         exp_alerts:
+          - exp_labels: {severity: warning, schedule: broken}
+            exp_annotations:
+              summary: "Schedule broken has no completed backup for 1d 6h 0m 0s"
+              description: "The newest completed backup of the schedule is older than its interval × 1 + 7200 seconds, and than 93600 seconds."
           - exp_labels: {severity: warning, schedule: nightly}
             exp_annotations:
               summary: "Schedule nightly has no completed backup for 1d 6h 0m 0s"
-              description: "The newest completed backup of the schedule is older than 93600 seconds."
+              description: "The newest completed backup of the schedule is older than its interval × 1 + 7200 seconds, and than 93600 seconds."
+      - eval_time: 7d
+        alertname: KboBackupTooOld
+        exp_alerts:
+          - exp_labels: {severity: warning, schedule: broken}
+            exp_annotations:
+              summary: "Schedule broken has no completed backup for 7d 0h 0m 0s"
+              description: "The newest completed backup of the schedule is older than its interval × 1 + 7200 seconds, and than 93600 seconds."
+          - exp_labels: {severity: warning, schedule: nightly}
+            exp_annotations:
+              summary: "Schedule nightly has no completed backup for 7d 0h 0m 0s"
+              description: "The newest completed backup of the schedule is older than its interval × 1 + 7200 seconds, and than 93600 seconds."
+      - eval_time: 8d
+        alertname: KboBackupTooOld
+        exp_alerts:
+          - exp_labels: {severity: warning, schedule: broken}
+            exp_annotations:
+              summary: "Schedule broken has no completed backup for 8d 0h 0m 0s"
+              description: "The newest completed backup of the schedule is older than its interval × 1 + 7200 seconds, and than 93600 seconds."
+          - exp_labels: {severity: warning, schedule: nightly}
+            exp_annotations:
+              summary: "Schedule nightly has no completed backup for 8d 0h 0m 0s"
+              description: "The newest completed backup of the schedule is older than its interval × 1 + 7200 seconds, and than 93600 seconds."
+          - exp_labels: {severity: warning, schedule: weekly}
+            exp_annotations:
+              summary: "Schedule weekly has no completed backup for 8d 0h 0m 0s"
+              description: "The newest completed backup of the schedule is older than its interval × 1 + 7200 seconds, and than 93600 seconds."
       - eval_time: 90m
         alertname: KboBackupFailed
         exp_alerts:
@@ -51,3 +109,24 @@ tests:
           - exp_labels: {severity: warning, schedule: fresh}
             exp_annotations:
               summary: "Schedule fresh has never completed a backup"
+      - eval_time: 30h
+        alertname: KboMetricsMissing
+        exp_alerts: []
+
+  # The manager is down: none of kbo's series is there, and every other
+  # alert is quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kbo"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KboMetricsMissing
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: KboMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "No kbo metrics: the manager is down or not scraped"
+              description: "While kbo's metrics are missing, its other alerts cannot fire. kubectl -n kbo-system get pods -l app.kubernetes.io/name=kbo shows the manager."

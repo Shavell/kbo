@@ -90,3 +90,71 @@ kbo_restores{phase="Completed"} 1
 		t.Fatalf("last success series = %d, want 2", n)
 	}
 }
+
+// The alerts compare the age of a schedule's newest backup with the
+// schedule's own interval, and notice a manager that serves no metrics.
+func TestMetricsOfScheduleIntervalsAndTheManager(t *testing.T) {
+	schedule := func(name, cron, zone string) client.Object {
+		return &kbov1.BackupSchedule{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: kbov1.BackupScheduleSpec{Schedule: cron, TimeZone: zone}}
+	}
+	scheme := runtime.NewScheme()
+	if err := kbov1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		schedule("nightly", "0 2 * * *", "Europe/Istanbul"),
+		schedule("weekly", "@weekly", ""),
+		schedule("workdays", "*/10 * * * 1-5", ""),
+		schedule("often", "@every 5m", ""),
+		schedule("broken", "every day", ""),
+	).Build()
+
+	want := `
+# HELP kbo_schedule_interval_seconds Longest time between two runs of the BackupSchedule, from its schedule; no series while the schedule or its time zone is invalid.
+# TYPE kbo_schedule_interval_seconds gauge
+kbo_schedule_interval_seconds{schedule="nightly"} 86400
+kbo_schedule_interval_seconds{schedule="often"} 300
+kbo_schedule_interval_seconds{schedule="weekly"} 604800
+kbo_schedule_interval_seconds{schedule="workdays"} 173400
+# HELP kbo_build_info 1, with the version of the manager that serves kbo's metrics (the replica that leads).
+# TYPE kbo_build_info gauge
+kbo_build_info{version="dev"} 1
+`
+	if err := testutil.CollectAndCompare(&MetricsCollector{Reader: c}, strings.NewReader(want),
+		"kbo_schedule_interval_seconds", "kbo_build_info"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without any object the manager still says that it is there.
+	empty := fake.NewClientBuilder().WithScheme(scheme).Build()
+	if n := testutil.CollectAndCount(&MetricsCollector{Reader: empty}, "kbo_build_info"); n != 1 {
+		t.Fatalf("kbo_build_info series = %d, want 1", n)
+	}
+}
+
+func TestScheduleInterval(t *testing.T) {
+	for _, tc := range []struct {
+		cron, zone string
+		want       time.Duration
+	}{
+		{"0 2 * * *", "", 24 * time.Hour},
+		{"0 2 * * 0", "", 7 * 24 * time.Hour},
+		// Weekdays only: the longest gap is the weekend.
+		{"0 2 * * 1-5", "", 3 * 24 * time.Hour},
+		{"* * * * 1-5", "", 48*time.Hour + time.Minute},
+		{"0 3 1 * *", "", 31 * 24 * time.Hour},
+		{"@every 90m", "", 90 * time.Minute},
+		// A daily run at 02:30 in a zone with summer time: the run that
+		// does not exist on the day the clocks go forward does not count.
+		{"30 2 * * *", "Europe/Berlin", 24 * time.Hour},
+	} {
+		plan, _, err := parseSchedule(tc.cron, tc.zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := scheduleInterval(plan); got != tc.want {
+			t.Errorf("%s in %q: interval %v, want %v", tc.cron, tc.zone, got, tc.want)
+		}
+	}
+}

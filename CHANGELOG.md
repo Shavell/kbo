@@ -35,6 +35,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   storage whose spec changed is scanned again as soon as it is ready.
   `kbo storage` without `--age-identity` says that a backup is
   encrypted and which flag reads it.
+- Alerts of the chart's PrometheusRule: `KboBackupTooOld` and
+  `KboBackupFailed` no longer fire for a deleted schedule whose Backups
+  remain. `KboBackupTooOld` bases each schedule's limit on its own
+  interval (new metric `kbo_schedule_interval_seconds`, the longest time
+  between two runs): it fires when the newest completed backup is older
+  than the interval times `prometheusRule.backupAgeFactor` (default 1)
+  plus `backupAgeGraceSeconds` (default 7200), and than
+  `maxBackupAgeSeconds`, which stays the least limit; weekly schedules
+  no longer alert every day. The new alert `KboMetricsMissing` fires on
+  `absent(kbo_build_info)` (new metric) when the manager is down, which
+  made every other alert resolve.
 
 ## [0.6.1] - 2026-12-10
 

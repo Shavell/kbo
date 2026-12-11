@@ -379,7 +379,8 @@ This table lists every value; the chart README
 | `prometheusRule.enabled` | `false` | Create a PrometheusRule with kbo's alerts (needs its CRD and `metrics.enabled`) |
 | `prometheusRule.labels` | `{}` | Labels the Prometheus instance selects rules by |
 | `prometheusRule.severity` | `warning` | `severity` label of every alert |
-| `prometheusRule.maxBackupAgeSeconds` | `93600` | How old a schedule's newest completed backup may be before `KboBackupTooOld` fires |
+| `prometheusRule.backupAgeFactor`, `prometheusRule.backupAgeGraceSeconds` | `1`, `7200` | `KboBackupTooOld` fires when a schedule's newest completed backup is older than its interval (`kbo_schedule_interval_seconds`) times the factor plus the grace (and than `maxBackupAgeSeconds`); `0` and `0` make `maxBackupAgeSeconds` the limit of every schedule |
+| `prometheusRule.maxBackupAgeSeconds` | `93600` | The least age of a schedule's newest completed backup that fires `KboBackupTooOld` (the limit of a schedule without an interval), and how long a schedule may run without one before `KboScheduleNeverSucceeded` fires |
 | `mcp.enabled` | `false` | Run the MCP server for AI assistants as the Deployment and Service `<fullname>-mcp`: `kbo mcp` over streamable HTTP at `/mcp`, behind a bearer token ([mcp.md](mcp.md)) |
 | `mcp.allowWrite` | `false` | Add the tools that take a backup, start a restore, suspend a schedule and delete a backup |
 | `mcp.storageContents` | `false` | Let `list_backup_contents` list the objects and files inside a backup, read through the gateways; grants `get` on the Secret `kbo-read-access`, whose keys read every backup in full |
@@ -413,24 +414,32 @@ Restore), and a list that fails leaves its metrics out of that scrape.
 | `kbo_schedule_last_backup_failed` | `schedule` | 1 when the newest finished backup of the schedule failed or partially failed, 0 when it completed; no series before the first run ends |
 | `kbo_schedule_suspended` | `schedule` | 1 when the schedule is suspended |
 | `kbo_schedule_next_run_timestamp_seconds` | `schedule` | Time of the next run; no series while the schedule is suspended or invalid |
+| `kbo_schedule_interval_seconds` | `schedule` | Longest time between two runs of the schedule (over its runs in UTC from a fixed start: up to 20 000 runs or five years), for example `86400` for `0 2 * * *`, `259200` for `0 2 * * 1-5`; no series while the schedule or its time zone is invalid |
+| `kbo_build_info` | `version` | `1` whenever the manager that leads serves metrics, also without any object |
 | `kbo_restores` | `phase` | Restore objects by phase |
 
 The `schedule` label of the `kbo_backup_last_success_*` and
 `kbo_schedule_last_backup_failed` series comes from the Backups' label,
 so these series stay after a schedule is deleted, as long as its
-Backups do.
+Backups do. `kbo_schedule_suspended` and `kbo_schedule_interval_seconds`
+exist only for schedules that exist.
 
 Only the replica that holds the lease `kbo-manager` serves the `kbo_*`
 metrics; with `replicaCount` above 1 the others serve the controller
 runtime's metrics only. Scrape every manager pod (a ServiceMonitor or an
 `endpoints` scrape configuration does), not the Service address.
 
-With `prometheusRule.enabled` the chart adds four alerts:
+With `prometheusRule.enabled` the chart adds five alerts:
 `KboBackupFailed` (the newest finished backup of a schedule failed),
 `KboBackupTooOld` (a schedule that is not suspended has no completed
-backup newer than `maxBackupAgeSeconds`), `KboScheduleNeverSucceeded`
-(a schedule has run for that long without a completed backup) and
-`KboStorageUnavailable` (a storage is not ready for 15 minutes). Their
+backup newer than its interval times `backupAgeFactor` plus
+`backupAgeGraceSeconds`, and than `maxBackupAgeSeconds`),
+`KboScheduleNeverSucceeded` (a schedule has run for
+`maxBackupAgeSeconds` without a completed backup),
+`KboStorageUnavailable` (a storage is not ready for 15 minutes) and
+`KboMetricsMissing` (no `kbo_build_info` for 15 minutes: the manager is
+down or not scraped). The first two consider only schedules that
+exist. Their
 unit tests are in `test/alerts` (`make alert-test`). What to do when one
 fires: [the monitoring guide](guides/monitoring.md#alerts).
 

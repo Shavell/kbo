@@ -195,6 +195,7 @@ docker exec "$prefix-nfs" test -s /nfsroot/export/as/backups/to-nfs/kbo-backup.j
 metrics="$(kubectl get --raw /api/v1/namespaces/kbo-system/services/kbo-metrics:metrics/proxy/metrics)"
 grep -q '^kbo_storage_ready{storage="nfs",type="NFS"} 1' <<<"$metrics" || fail "kbo_storage_ready of nfs is not 1"
 grep -q '^kbo_backup_last_success_timestamp_seconds{schedule="",storage="s3"}' <<<"$metrics" || fail "no last-success metric for s3"
+grep -q '^kbo_build_info{version="e2e"} 1' <<<"$metrics" || fail "no kbo_build_info"
 
 log "encrypted storage"
 "$work/kbo" storage keygen >"$work/age-identity.txt"
@@ -333,6 +334,8 @@ sleep 75
 [[ "$(kubectl get backups -l kbo.kubebench.io/schedule=often --no-headers | wc -l)" -le 2 ]] || fail "retention keeps too many backups"
 wait_for 120 bash -c "[ \$(docker exec $prefix-nfs sh -c 'ls /nfsroot/export/as/backups | grep -c ^often-') -le 2 ]" || fail "pruned backups left data behind"
 kubectl patch backupschedule often --type merge -p '{"spec":{"suspend":true}}' >/dev/null
+kubectl get --raw /api/v1/namespaces/kbo-system/services/kbo-metrics:metrics/proxy/metrics |
+  grep -q '^kbo_schedule_interval_seconds{schedule="often"} 60$' || fail "no interval metric of schedule often"
 
 log "cluster b: embedded etcd, import and restore"
 cluster b --k3s-arg "--cluster-init@server:0"

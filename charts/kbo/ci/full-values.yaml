@@ -43,3 +43,5 @@ mcp:
 prometheusRule:
   enabled: true
   labels: {release: monitoring}
+  backupAgeFactor: 1.5
+  backupAgeGraceSeconds: 3600

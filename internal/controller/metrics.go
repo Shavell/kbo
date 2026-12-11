@@ -2,12 +2,15 @@ package controller
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/robfig/cron/v3"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
+	"github.com/Shavell/kbo/internal/version"
 )
 
 // collectTimeout bounds the reads of one scrape.
@@ -33,14 +36,22 @@ var (
 		"1 when the BackupSchedule is suspended.", []string{"schedule"}, nil)
 	descScheduleNext = prometheus.NewDesc("kbo_schedule_next_run_timestamp_seconds",
 		"Time of the next run of the BackupSchedule.", []string{"schedule"}, nil)
+	descScheduleInterval = prometheus.NewDesc("kbo_schedule_interval_seconds",
+		"Longest time between two runs of the BackupSchedule, from its schedule; no series while the schedule or its time zone is invalid.",
+		[]string{"schedule"}, nil)
 	descRestores = prometheus.NewDesc("kbo_restores",
 		"Number of Restore objects by phase.", []string{"phase"}, nil)
+	descBuildInfo = prometheus.NewDesc("kbo_build_info",
+		"1, with the version of the manager that serves kbo's metrics (the replica that leads).", []string{"version"}, nil)
 )
 
 // MetricsCollector computes kbo's metrics from the objects at every
 // scrape, so they are right after a restart of the operator too.
 type MetricsCollector struct {
 	Reader client.Reader
+
+	// intervals caches scheduleInterval by time zone and schedule.
+	intervals sync.Map
 }
 
 var _ prometheus.Collector = (*MetricsCollector)(nil)
@@ -48,9 +59,55 @@ var _ prometheus.Collector = (*MetricsCollector)(nil)
 // Describe sends the descriptions of every metric.
 func (m *MetricsCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{descStorageReady, descStorageBackups, descBackups, descLastSuccess, descLastSize,
-		descLastDuration, descScheduleFailed, descScheduleSuspended, descScheduleNext, descRestores} {
+		descLastDuration, descScheduleFailed, descScheduleSuspended, descScheduleNext, descScheduleInterval, descRestores,
+		descBuildInfo} {
 		ch <- d
 	}
+}
+
+// Bounds of scheduleInterval: the runs it looks at.
+const (
+	intervalRuns    = 20000
+	intervalHorizon = 5 * 365 * 24 * time.Hour
+)
+
+// scheduleInterval returns the longest time between two consecutive runs
+// of a schedule, over up to intervalRuns runs or intervalHorizon from a
+// fixed start (so that every scrape gets the same answer): a schedule of
+// weekdays has its longest gap over the weekend, one of the first days of
+// a month between months. 0 when it runs less than twice in that time.
+// The runs are those of the schedule in UTC: the shifts of a time zone's
+// summer time, a run skipped or doubled once a year, are not its interval.
+func scheduleInterval(plan cron.Schedule) time.Duration {
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(intervalHorizon)
+	var longest time.Duration
+	previous := plan.Next(start)
+	for range intervalRuns {
+		next := plan.Next(previous)
+		if previous.IsZero() || next.IsZero() || next.After(end) {
+			break
+		}
+		longest = max(longest, next.Sub(previous))
+		previous = next
+	}
+	return longest
+}
+
+// interval returns the interval of a schedule, computed once per
+// schedule and time zone; false when they are invalid.
+func (m *MetricsCollector) interval(expression, timeZone string) (time.Duration, bool) {
+	key := timeZone + "\x00" + expression
+	if v, ok := m.intervals.Load(key); ok {
+		d := v.(time.Duration)
+		return d, d > 0
+	}
+	var d time.Duration
+	if plan, _, err := parseSchedule(expression, timeZone); err == nil {
+		d = scheduleInterval(plan)
+	}
+	m.intervals.Store(key, d)
+	return d, d > 0
 }
 
 // Collect reads the objects and sends the metrics. A list that fails
@@ -61,9 +118,13 @@ func (m *MetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	gauge := func(d *prometheus.Desc, v float64, labels ...string) {
 		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, v, labels...)
 	}
-
 	var storages kbov1.BackupStorageList
 	if m.Reader.List(ctx, &storages) == nil {
+		// There whenever the manager that leads serves metrics, also
+		// without any object: an alert on its absence notices a manager
+		// that is down. A standby, which has no cache of kbo's kinds,
+		// serves none of kbo's metrics.
+		gauge(descBuildInfo, 1, version.Version)
 		for _, s := range storages.Items {
 			gauge(descStorageReady, boolValue(s.Status.Phase == kbov1.BackupStorageReady), s.Name, string(s.Spec.Type()))
 			gauge(descStorageBackups, float64(s.Status.Backups), s.Name)
@@ -114,6 +175,9 @@ func (m *MetricsCollector) Collect(ch chan<- prometheus.Metric) {
 			gauge(descScheduleSuspended, boolValue(s.Spec.Suspend), s.Name)
 			if s.Status.NextScheduleTime != nil {
 				gauge(descScheduleNext, float64(s.Status.NextScheduleTime.Unix()), s.Name)
+			}
+			if every, ok := m.interval(s.Spec.Schedule, s.Spec.TimeZone); ok {
+				gauge(descScheduleInterval, every.Seconds(), s.Name)
 			}
 		}
 	}
