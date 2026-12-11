@@ -1,0 +1,6 @@
+#!/bin/sh
+# The token endpoint of the service account key that test/e2e/destinations.sh
+# gives its GCS storage: every signed assertion gets an access token, which
+# the storage emulator accepts without checking it.
+printf 'Content-Type: application/json\r\n\r\n'
+printf '{"access_token": "e2e-token", "token_type": "Bearer", "expires_in": 3600}\n'

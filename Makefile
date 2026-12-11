@@ -29,9 +29,9 @@ GOLANGCI_LINT  := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@
 GOVULNCHECK    := go run golang.org/x/vuln/cmd/govulncheck@v1.10.0
 PROMTOOL       := go run github.com/prometheus/prometheus/cmd/promtool@v0.316.0
 
-SHELL_SCRIPTS := $(wildcard scripts/*.sh test/e2e/*.sh test/e2e/nfs-server/*.sh)
+SHELL_SCRIPTS := $(wildcard scripts/*.sh test/e2e/*.sh test/e2e/nfs-server/*.sh) test/e2e/gcs-token/cgi-bin/token
 
-.PHONY: help version generate build test test-race fuzz lint vuln chart-lint alert-test manifests image e2e e2e-datastore e2e-snapshots e2e-incremental e2e-drill e2e-upgrade e2e-chaos e2e-app clean
+.PHONY: help version generate build test test-race fuzz lint vuln chart-lint alert-test manifests image e2e e2e-datastore e2e-snapshots e2e-incremental e2e-drill e2e-upgrade e2e-chaos e2e-app e2e-destinations clean
 
 ##@ General
 
@@ -122,6 +122,9 @@ e2e-drill: ## Run the disaster-recovery drill (PostgreSQL, schedule, lost cluste
 
 e2e-app: ## Run the application backup test (a Helm release and a StatefulSet, restored after their namespaces are gone) on k3d
 	test/e2e/app.sh
+
+e2e-destinations: ## Run the Azure Blob Storage, GCS and SFTP destination test against emulators on k3d
+	test/e2e/destinations.sh
 
 e2e-upgrade: ## Run the upgrade test from KBO_UPGRADE_FROM (default v0.4.0) to this code on k3d
 	test/e2e/upgrade.sh
