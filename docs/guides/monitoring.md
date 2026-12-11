@@ -34,7 +34,7 @@ in [configuration.md](../configuration.md#metrics).
    kbo_backup_last_success_size_bytes{schedule="nightly",storage="s3"} 4.823449e+06
    kbo_backup_last_success_timestamp_seconds{schedule="nightly",storage="s3"} 1.796857217e+09
    kbo_backups{phase="Completed",storage="s3"} 14
-   kbo_build_info{version="0.6.2"} 1
+   kbo_build_info{version="0.7.0"} 1
    kbo_schedule_interval_seconds{schedule="nightly"} 86400
    kbo_schedule_last_backup_failed{schedule="nightly"} 0
    kbo_schedule_next_run_timestamp_seconds{schedule="nightly"} 1.7969436e+09
@@ -59,7 +59,7 @@ in [configuration.md](../configuration.md#metrics).
    ```
 
    ```bash
-   helm upgrade kbo oci://ghcr.io/shavell/charts/kbo --version 0.6.2 -n kbo-system \
+   helm upgrade kbo oci://ghcr.io/shavell/charts/kbo --version 0.7.0 -n kbo-system \
      --reset-then-reuse-values -f kbo-monitoring.yaml
    kubectl -n kbo-system get servicemonitor kbo
    ```
@@ -134,7 +134,7 @@ in [configuration.md](../configuration.md#metrics).
    rules file for Prometheus instead:
 
    ```bash
-   helm template kbo oci://ghcr.io/shavell/charts/kbo --version 0.6.2 --kube-version 1.35.0 \
+   helm template kbo oci://ghcr.io/shavell/charts/kbo --version 0.7.0 --kube-version 1.35.0 \
      --set prometheusRule.enabled=true --show-only templates/prometheusrule.yaml |
      python3 -c 'import sys, yaml; d = yaml.safe_load(sys.stdin); yaml.safe_dump({"groups": d["spec"]["groups"]}, sys.stdout)' \
      >kbo-rules.yaml

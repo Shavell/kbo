@@ -65,7 +65,7 @@ directory (`$KUBEBENCH_PLUGINS_DIR`, by default `$KUBEBENCH_DATA_DIR/plugins`):
 ```bash
 # a VM installation
 sudo mkdir -p /var/lib/kubebench/plugins/kbo
-sudo tar -xzf kbo-kubebench-plugin-0.6.2.tar.gz -C /var/lib/kubebench/plugins/kbo
+sudo tar -xzf kbo-kubebench-plugin-0.7.0.tar.gz -C /var/lib/kubebench/plugins/kbo
 
 # Docker
 docker run -d --name kubebench -p 9876:9876 -v kubebench-data:/data \
