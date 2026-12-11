@@ -1176,8 +1176,9 @@ cluster is gone.
 - Unit tests next to the code; every `store.Store` implementation passes
   `store/storetest`: the Azure, GCS and SFTP stores against emulators in
   Docker (images pinned by digest; skipped without Docker or with
-  `KBO_TEST_DOCKER=0`), plain and encrypted. Controllers are tested with a fake client and the
-  status subresource.
+  `KBO_TEST_DOCKER=0`; host ports within `KBO_TEST_PORTS`, such as
+  `23820-23829`, when it is set), plain and encrypted. Controllers are
+  tested with a fake client and the status subresource.
 - End-to-end tests (`test/e2e`, `make e2e`) run on k3d with an S3 server
   and an NFS server in containers: backup and restore of a workload with
   a `local-path` volume to each destination type, hooks (order, `Fail`

@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	mathrand "math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -81,7 +83,10 @@ func dockerUnavailable() string {
 // test ends. It skips the test when Docker cannot be used (no docker
 // command, no daemon, or KBO_TEST_DOCKER=0) or the image cannot be
 // pulled. Container names start with KBO_TEST_CONTAINER_PREFIX, by
-// default "kbo-test".
+// default "kbo-test". The container's port is published on a free port
+// of 127.0.0.1, within KBO_TEST_PORTS ("<first>-<last>") when it is set,
+// so that tests on a host shared with others keep to the ports they were
+// given.
 func StartContainer(t testing.TB, spec ContainerSpec) *Container {
 	t.Helper()
 	if reason := dockerUnavailable(); reason != "" {
@@ -94,40 +99,21 @@ func StartContainer(t testing.TB, spec ContainerSpec) *Container {
 			t.Skipf("cannot pull %s: %v: %s", spec.Image, err, strings.TrimSpace(string(out)))
 		}
 	}
-	port := freePort(t)
 	prefix := os.Getenv("KBO_TEST_CONTAINER_PREFIX")
 	if prefix == "" {
 		prefix = "kbo-test"
 	}
-	var nonce [4]byte
-	_, _ = rand.Read(nonce[:])
-	c := &Container{Name: prefix + "-" + spec.Name + "-" + hex.EncodeToString(nonce[:]), Port: port}
-
-	args := []string{"create", "--name", c.Name, "--label", "kbo-test=true",
-		"-p", fmt.Sprintf("127.0.0.1:%d:%d", port, spec.Port), spec.Image}
-	for _, a := range spec.Args {
-		args = append(args, strings.ReplaceAll(a, "{port}", fmt.Sprint(port)))
-	}
-	docker(ctx, t, args...)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		if t.Failed() {
-			out, _ := exec.CommandContext(ctx, "docker", "logs", "--tail", "40", c.Name).CombinedOutput() //nolint:gosec // as above
-			t.Logf("logs of %s:\n%s", c.Name, out)
-		}
-		_ = exec.CommandContext(ctx, "docker", "rm", "-f", "-v", c.Name).Run() //nolint:gosec // as above
-	})
+	files := ""
 	if len(spec.Files) > 0 {
 		// One tree with every file, copied over the container's root:
 		// missing directories are created on the way.
-		dir := t.TempDir()
+		files = t.TempDir()
 		// The tree's root stands for the container's root directory.
-		if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // as above
+		if err := os.Chmod(files, 0o755); err != nil { //nolint:gosec // as above
 			t.Fatal(err)
 		}
 		for target, content := range spec.Files {
-			local := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(target, "/")))
+			local := filepath.Join(files, filepath.FromSlash(strings.TrimPrefix(target, "/")))
 			if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil { //nolint:gosec // directories of a test container
 				t.Fatal(err)
 			}
@@ -135,10 +121,56 @@ func StartContainer(t testing.TB, spec ContainerSpec) *Container {
 				t.Fatal(err)
 			}
 		}
-		docker(ctx, t, "cp", dir+"/.", c.Name+":/")
 	}
-	docker(ctx, t, "start", c.Name)
-	return c
+	// Another test process may publish the port that was free a moment
+	// ago: then the container does not start, and another port is tried.
+	for attempt := 1; ; attempt++ {
+		port := freePort(t)
+		var nonce [4]byte
+		_, _ = rand.Read(nonce[:])
+		c := &Container{Name: prefix + "-" + spec.Name + "-" + hex.EncodeToString(nonce[:]), Port: port}
+		args := []string{"create", "--name", c.Name, "--label", "kbo-test=true",
+			"-p", fmt.Sprintf("127.0.0.1:%d:%d", port, spec.Port), spec.Image}
+		for _, a := range spec.Args {
+			args = append(args, strings.ReplaceAll(a, "{port}", fmt.Sprint(port)))
+		}
+		docker(ctx, t, args...)
+		remove := func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			_ = exec.CommandContext(ctx, "docker", "rm", "-f", "-v", c.Name).Run() //nolint:gosec // as above
+		}
+		if files != "" {
+			if out, err := exec.CommandContext(ctx, "docker", "cp", files+"/.", c.Name+":/").CombinedOutput(); err != nil { //nolint:gosec // as above
+				remove()
+				t.Fatalf("docker cp: %v: %s", err, strings.TrimSpace(string(out)))
+			}
+		}
+		out, err := exec.CommandContext(ctx, "docker", "start", c.Name).CombinedOutput() //nolint:gosec // as above
+		if err != nil {
+			remove()
+			if attempt < 5 && portTaken(string(out)) {
+				continue
+			}
+			t.Fatalf("docker start: %v: %s", err, strings.TrimSpace(string(out)))
+		}
+		t.Cleanup(func() {
+			if t.Failed() {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				out, _ := exec.CommandContext(ctx, "docker", "logs", "--tail", "40", c.Name).CombinedOutput() //nolint:gosec // as above
+				t.Logf("logs of %s:\n%s", c.Name, out)
+			}
+			remove()
+		})
+		return c
+	}
+}
+
+// portTaken reports whether Docker could not publish a port because
+// something else holds it.
+func portTaken(out string) bool {
+	return strings.Contains(out, "port is already allocated") || strings.Contains(out, "address already in use")
 }
 
 func docker(ctx context.Context, t testing.TB, args ...string) {
@@ -148,15 +180,64 @@ func docker(ctx context.Context, t testing.TB, args ...string) {
 	}
 }
 
-// freePort returns a TCP port of 127.0.0.1 that nothing listens on.
+// ports are the ports of KBO_TEST_PORTS this process handed out.
+var ports struct {
+	sync.Mutex
+	given map[int]bool
+}
+
+// freePort returns a TCP port of 127.0.0.1 that nothing listens on: any
+// such port, or one of KBO_TEST_PORTS ("23820-23829") that this process
+// did not hand out yet.
 func freePort(t testing.TB) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	first, last, ok := portRange(t)
+	if !ok {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		return l.Addr().(*net.TCPAddr).Port
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	ports.Lock()
+	defer ports.Unlock()
+	if ports.given == nil {
+		ports.given = map[int]bool{}
+	}
+	n := last - first + 1
+	start := mathrand.IntN(n) // other test processes most likely start elsewhere
+	for i := range n {
+		port := first + (start+i)%n
+		if ports.given[port] {
+			continue
+		}
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			continue
+		}
+		_ = l.Close()
+		ports.given[port] = true
+		return port
+	}
+	t.Fatalf("no free port in KBO_TEST_PORTS=%d-%d", first, last)
+	return 0
+}
+
+// portRange returns the range of KBO_TEST_PORTS, if it is set.
+func portRange(t testing.TB) (first, last int, ok bool) {
+	t.Helper()
+	raw := os.Getenv("KBO_TEST_PORTS")
+	if raw == "" {
+		return 0, 0, false
+	}
+	a, b, found := strings.Cut(raw, "-")
+	first, err1 := strconv.Atoi(a)
+	last, err2 := strconv.Atoi(b)
+	if !found || err1 != nil || err2 != nil || first < 1 || last > 65535 || first > last {
+		t.Fatalf("KBO_TEST_PORTS=%q: want <first>-<last>, such as 23820-23829", raw)
+	}
+	return first, last, true
 }
 
 // WaitFor calls ready until it succeeds or the timeout passes, and then
