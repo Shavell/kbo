@@ -18,6 +18,7 @@ import (
 
 	"filippo.io/age"
 
+	"github.com/Shavell/kbo/internal/gateway/gatewaytest"
 	"github.com/Shavell/kbo/internal/store"
 	"github.com/Shavell/kbo/internal/store/crypt"
 	"github.com/Shavell/kbo/internal/store/storetest"
@@ -188,6 +189,14 @@ func TestServerConformanceWithAKey(t *testing.T) {
 	// A bare key pins the host whatever its name.
 	cfg.KnownHosts = authorized(srv.hostKey)
 	storetest.Run(t, func(t *testing.T) store.Store { return open(t, cfg) }, storetest.Options{})
+}
+
+// Behind a gateway that limits its bandwidth, an upload fills the
+// store's writes from a body that arrives a piece at a time, and a
+// download is read at the limit's rate.
+func TestServerBehindALimitedGateway(t *testing.T) {
+	srv := startServer(t)
+	gatewaytest.CheckLimitedTransfers(t, open(t, srv.config()), gatewaytest.Options{})
 }
 
 func TestServerConformanceEncrypted(t *testing.T) {

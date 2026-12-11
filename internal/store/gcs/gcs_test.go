@@ -24,6 +24,7 @@ import (
 
 	"filippo.io/age"
 
+	"github.com/Shavell/kbo/internal/gateway/gatewaytest"
 	"github.com/Shavell/kbo/internal/store"
 	"github.com/Shavell/kbo/internal/store/crypt"
 	"github.com/Shavell/kbo/internal/store/storetest"
@@ -264,6 +265,14 @@ func TestEmulatorConformanceWithAServiceAccountKey(t *testing.T) {
 	if tokens.requests.Load() == 0 {
 		t.Error("the store never asked for a token: requests were not authenticated with the key")
 	}
+}
+
+// Behind a gateway that limits its bandwidth, a resumable upload fills
+// its chunks from a body that arrives a piece at a time, and a download
+// is read at the limit's rate.
+func TestEmulatorBehindALimitedGateway(t *testing.T) {
+	cfg := Config{Bucket: "kbo", Endpoint: emulator(t), ChunkSize: 256 << 10}
+	gatewaytest.CheckLimitedTransfers(t, open(t, cfg), gatewaytest.Options{})
 }
 
 func TestEmulatorConformanceEncrypted(t *testing.T) {

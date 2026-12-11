@@ -18,6 +18,7 @@ import (
 
 	"filippo.io/age"
 
+	"github.com/Shavell/kbo/internal/gateway/gatewaytest"
 	"github.com/Shavell/kbo/internal/store"
 	"github.com/Shavell/kbo/internal/store/crypt"
 	"github.com/Shavell/kbo/internal/store/storetest"
@@ -197,6 +198,21 @@ func TestEmulatorConformanceWithASharedKey(t *testing.T) {
 	storetest.Run(t, func(t *testing.T) store.Store { return open(t, cfg) },
 		// Several blocks, and more than the single-request size.
 		storetest.Options{LargeSize: 3*minBlockSize + 1<<19})
+}
+
+// Behind a gateway that limits its bandwidth, the store reads uploads a
+// piece at a time and serves downloads that the limit slows down. A
+// download is read within the per-request try timeout of the Azure
+// client; here it takes more than twice that long, so it must be resumed
+// where it broke off (readRetries), as a download of a large chunk at a
+// low limit is with the default timeout.
+func TestEmulatorBehindALimitedGateway(t *testing.T) {
+	cfg := Config{Account: emulatorAccount, Container: "kbo", Endpoint: emulator(t), AccountKey: emulatorKey,
+		BlockSize: minBlockSize, tryTimeout: time.Second}
+	took := gatewaytest.CheckLimitedTransfers(t, open(t, cfg), gatewaytest.Options{Rate: 1 << 20, Size: 5 << 19})
+	if took < 2*cfg.tryTimeout {
+		t.Fatalf("the download took %v: not long enough to outlast the try timeout of %v", took, cfg.tryTimeout)
+	}
 }
 
 func TestEmulatorConformanceWithASASToken(t *testing.T) {

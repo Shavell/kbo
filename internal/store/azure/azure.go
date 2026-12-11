@@ -5,6 +5,7 @@
 package azure
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -43,6 +44,11 @@ const (
 	deleteConcurrency = 8
 	// readRetries is how often a broken download is resumed.
 	readRetries = 3
+	// defaultTryTimeout bounds one request. The body of a download is read
+	// within it too: a download that takes longer, such as one that a
+	// bandwidth limit slows down, breaks off and is resumed where it broke
+	// off (readRetries).
+	defaultTryTimeout = 5 * time.Minute
 )
 
 // Config describes the container and how to reach it.
@@ -62,6 +68,10 @@ type Config struct {
 	SASToken   string
 	// BlockSize of uploads; DefaultBlockSize when 0.
 	BlockSize int64
+
+	// tryTimeout bounds one request, the reading of its body included;
+	// defaultTryTimeout when 0. Tests shorten it.
+	tryTimeout time.Duration
 }
 
 // Store stores objects in a container.
@@ -100,7 +110,7 @@ func New(cfg Config) (*Store, error) {
 		// Three retries take about 15 s: well within the gateway's probe.
 		Retry: policy.RetryOptions{
 			MaxRetries:    3,
-			TryTimeout:    5 * time.Minute,
+			TryTimeout:    cmp.Or(cfg.tryTimeout, defaultTryTimeout),
 			RetryDelay:    time.Second,
 			MaxRetryDelay: 15 * time.Second,
 		},
