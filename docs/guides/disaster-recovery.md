@@ -283,7 +283,9 @@ the Restore-based recoveries there.
    ```
 
    Then restore the schedules from the same backup, naming their type,
-   or apply them from your own copies:
+   or apply them from your own copies. To bring back one schedule only,
+   name it instead: `manifests.includedObjects: [{group:
+   kbo.kubebench.io, kind: BackupSchedule, name: hourly}]`.
 
    ```yaml
    apiVersion: kbo.kubebench.io/v1alpha1
@@ -618,8 +620,9 @@ After any restore:
   Secrets by hand.
 - kbo's own BackupStorages, BackupSchedules and CustomResourceDefinitions
   come back only when `includedResources` names their type
-  (`backupschedules.kbo.kubebench.io`); `*.kbo.kubebench.io` does not
-  name them. Before 0.6.2, `clusterResources: All` restored them too.
+  (`backupschedules.kbo.kubebench.io`) or `includedObjects` names the
+  object itself; `*.kbo.kubebench.io` does not name them. Before 0.6.2,
+  `clusterResources: All` restored them too.
 - Only one cluster may write to a prefix. A run whose name exists in
   the storage fails with `a backup named <backup> already exists in
   the storage; nothing was written`.
