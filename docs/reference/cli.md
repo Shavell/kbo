@@ -268,6 +268,7 @@ as the Deployment `<release>` (`kbo` for the release name `kbo`), container
 | `--manifests-service-account` | string | `kbo-agent-manifests` | ServiceAccount of the manifests agent; it may read every resource |
 | `--restore-service-account` | string | `kbo-agent-restore` | ServiceAccount of the manifests-restore agent; it may write every resource |
 | `--agent-resources` | JSON | requests `50m`/`64Mi`, limit `1Gi` | Resources of agent containers |
+| `--agent-priority-class-name` | string | `""` | PriorityClass of agent pods whose Backup or Restore names none |
 | `--gateway-resources` | JSON | requests `20m`/`64Mi`, limit `1Gi` | Resources of gateway containers |
 | `--chunk-size` | int (bytes) | `0`, meaning 1 GiB | Size of the chunks backups are stored in |
 | `--metrics-bind-address` | string | `:8080` | Metrics endpoint; `0` turns it off |
@@ -327,6 +328,7 @@ entirely through its environment; it takes no flags.
 | `KBO_LISTEN` | Listen address; `:8443` by default |
 | `KBO_AGE_IDENTITY_FILE`, `KBO_AGE_RECIPIENTS_FILE` | Age keys of an encrypted storage |
 | `KBO_AGE_READ_UNENCRYPTED` | `false` refuses objects that are not encrypted |
+| `KBO_BANDWIDTH` | Bytes per second of object data the gateway receives and sends, all requests together (`spec.gateway.bandwidth`); optional |
 
 A writable gateway removes, at start, temporary files and pending
 multipart uploads older than 24 hours that interrupted uploads left. It
@@ -362,6 +364,8 @@ Environment of every agent:
 | `KBO_GATEWAY_TOKEN` | Token for `KBO_PREFIX` |
 | `KBO_PREFIX` | The artifact directory the agent writes or reads |
 | `KBO_CHUNK_SIZE` | Chunk size in bytes; optional |
+| `KBO_BANDWIDTH` | Bytes per second the agent's uploads and downloads may take together: its share of the run's `spec.bandwidth`; optional |
+| `KBO_COMPRESSION` | zstd level of what the agent stores: `Fastest`, `Default`, `Better` or `Best`; optional, `Default` |
 | `KBO_NODE_NAME` | The node the pod runs on |
 | `KBO_TERMINATION_LOG` | Where the result is written; `/dev/termination-log` by default |
 
