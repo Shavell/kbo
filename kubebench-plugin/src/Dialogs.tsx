@@ -15,6 +15,7 @@ import {
   mappingProblems,
   type NamespacePair,
   parseApplication,
+  parseBandwidth,
   restoreFromForm,
   splitNamespaces,
   ttlHours,
@@ -22,6 +23,36 @@ import {
 } from './forms'
 import { applyObject, type KboObject, listObjects, openBackup, openList, PLUGIN_ID, topic } from './kbo'
 import { newestFirst, restorable, storageBlock } from './status'
+
+/** The bandwidth field of both forms: a quantity of bytes per second, empty for no limit. */
+function BandwidthField({
+  value,
+  error,
+  busy,
+  onChange,
+  t,
+}: {
+  value: string
+  error?: string
+  busy: boolean
+  onChange: (value: string) => void
+  t: (key: string) => string
+}) {
+  return (
+    <Field label={t('form.bandwidth')} help={t('form.bandwidthHelp')} error={error}>
+      {(a11y) => (
+        <input
+          {...a11y}
+          className="kb-input kb-input--mono"
+          value={value}
+          placeholder={t('form.bandwidthNone')}
+          disabled={busy}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      )}
+    </Field>
+  )
+}
 
 function FooterButtons({ busy, cancel, submit, onCancel }: { busy: boolean; cancel: string; submit: string; onCancel: () => void }) {
   return (
@@ -60,6 +91,7 @@ export function NewBackupDialog({ storage, onClose }: { storage?: string; onClos
   const [volumes, setVolumes] = useState(true)
   const [ttl, setTtl] = useState('')
   const [ttlUnit, setTtlUnit] = useState<'h' | 'd'>('d')
+  const [bandwidthText, setBandwidthText] = useState('')
   const [busy, setBusy] = useState(false)
   const [submitted, setSubmitted] = useState(false)
 
@@ -70,6 +102,7 @@ export function NewBackupDialog({ storage, onClose }: { storage?: string; onClos
   const application = appKind ? parseApplication(appKind, appText) : undefined
   const withDatastore = datastore ?? datastoreByDefault(namespaces, Boolean(appKind))
   const hours = ttlHours(ttl, ttlUnit)
+  const bandwidth = parseBandwidth(bandwidthText)
   const generated = generatedName(selected || 'backup')
 
   const errors = {
@@ -81,6 +114,7 @@ export function NewBackupDialog({ storage, onClose }: { storage?: string; onClos
     application: appKind && !application ? t('backupForm.applicationInvalid') : undefined,
     parts: !withDatastore && !manifests && !volumes ? t('backupForm.noParts') : undefined,
     ttl: hours === undefined ? t('backupForm.ttlInvalid') : undefined,
+    bandwidth: bandwidth === undefined ? t('form.bandwidthInvalid') : undefined,
   }
   const valid = !Object.values(errors).some(Boolean)
   const shown = (error?: string) => (submitted ? error : undefined)
@@ -101,6 +135,7 @@ export function NewBackupDialog({ storage, onClose }: { storage?: string; onClos
           volumes,
           ttlHours: hours ?? 0,
           application,
+          bandwidth,
         }),
       )
     } catch (error) {
@@ -250,6 +285,7 @@ export function NewBackupDialog({ storage, onClose }: { storage?: string; onClos
             </div>
           )}
         </Field>
+        <BandwidthField value={bandwidthText} error={shown(errors.bandwidth)} busy={busy} onChange={setBandwidthText} t={t} />
         <Field label={t('form.name')} help={t('form.nameHelp')} error={shown(errors.name)}>
           {(a11y) => (
             <input
@@ -279,12 +315,14 @@ export function NewRestoreDialog({ backup, onClose }: { backup?: string; onClose
   const [mapping, setMapping] = useState<NamespacePair[]>([])
   const [policy, setPolicy] = useState<'Skip' | 'Update'>('Skip')
   const [volumes, setVolumes] = useState(true)
+  const [bandwidthText, setBandwidthText] = useState('')
   const [busy, setBusy] = useState(false)
   const [submitted, setSubmitted] = useState(false)
   const [confirming, setConfirming] = useState(false)
 
   const items = newestFirst((backups.data?.items ?? []).filter((b) => restorable(b.status?.phase)))
   const namespaces = splitNamespaces(namespacesText)
+  const bandwidth = parseBandwidth(bandwidthText)
   const generated = generatedName(chosen || 'restore')
 
   const mappingErrors = mappingProblems(mapping).map((problem, index) =>
@@ -301,6 +339,7 @@ export function NewRestoreDialog({ backup, onClose }: { backup?: string; onClose
       ? t('form.namespacesInvalid', { names: invalidNamespaces(namespaces, true).join(', ') })
       : undefined,
     mapping: mappingErrors.some(Boolean) ? 'mapping' : undefined,
+    bandwidth: bandwidth === undefined ? t('form.bandwidthInvalid') : undefined,
   }
   const valid = !Object.values(errors).some(Boolean)
   const shown = (error?: string) => (submitted ? error : undefined)
@@ -311,7 +350,7 @@ export function NewRestoreDialog({ backup, onClose }: { backup?: string; onClose
     const objectName = name || generated
     try {
       await applyObject(
-        restoreFromForm({ name: objectName, backup: chosen, namespaces, mapping, existingResourcePolicy: policy, volumes }),
+        restoreFromForm({ name: objectName, backup: chosen, namespaces, mapping, existingResourcePolicy: policy, volumes, bandwidth }),
       )
     } catch (error) {
       ui.notify.error(error)
@@ -470,6 +509,7 @@ export function NewRestoreDialog({ backup, onClose }: { backup?: string; onClose
             disabled={busy}
             onChange={setVolumes}
           />
+          <BandwidthField value={bandwidthText} error={shown(errors.bandwidth)} busy={busy} onChange={setBandwidthText} t={t} />
           <Field label={t('form.name')} help={t('form.nameHelp')} error={shown(errors.name)}>
             {(a11y) => (
               <input

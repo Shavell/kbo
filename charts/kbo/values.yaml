@@ -52,7 +52,9 @@ gateway:
       memory: 1Gi
 
 # The agent pods: datastore snapshot, manifest export, volume copies and
-# restores. A Backup or Restore can set the resources of its volume agents.
+# restores. A Backup or Restore can set the resources of each of its parts
+# (spec.etcd, spec.manifests, spec.volumes) and the priority class of its
+# agents (spec.priorityClassName).
 agents:
   resources:
     requests:
@@ -60,6 +62,9 @@ agents:
       memory: 64Mi
     limits:
       memory: 1Gi
+  # PriorityClass of agent pods whose Backup or Restore names none; empty
+  # for none. The class must exist.
+  priorityClassName: ""
 
 # Additional container environment, e.g. [{name: HTTPS_PROXY, value: http://proxy:3128}].
 extraEnv: []

@@ -56,6 +56,9 @@ spec:
             - --manifests-service-account={{ include "kbo.manifestsServiceAccountName" . }}
             - --restore-service-account={{ include "kbo.restoreServiceAccountName" . }}
             - {{ printf "--agent-resources=%s" (toJson .Values.agents.resources) | quote }}
+            {{- with .Values.agents.priorityClassName }}
+            - --agent-priority-class-name={{ . }}
+            {{- end }}
             - {{ printf "--gateway-resources=%s" (toJson .Values.gateway.resources) | quote }}
             {{- if .Values.config.chunkSize }}
             - --chunk-size={{ int64 .Values.config.chunkSize }}

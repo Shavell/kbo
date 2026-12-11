@@ -102,7 +102,11 @@
     "nameInvalid": "Use at most 63 lowercase letters, digits, \"-\" and \".\", starting and ending with a letter or digit.",
     "namespaces": "Namespaces",
     "namespacesPlaceholder": "all namespaces",
-    "namespacesInvalid": "Not a namespace name or pattern: {{names}}"
+    "namespacesInvalid": "Not a namespace name or pattern: {{names}}",
+    "bandwidth": "Bandwidth",
+    "bandwidthHelp": "Optional: bytes per second that all agents of the run transfer together, such as 50Mi (MiB/s) or 100M (MB/s). A limit makes the run take longer.",
+    "bandwidthNone": "no limit",
+    "bandwidthInvalid": "Enter a quantity of at least 64Ki, such as 50Mi."
   },
   "backupForm": {
     "title": "New backup",

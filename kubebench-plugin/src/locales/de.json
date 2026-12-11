@@ -102,7 +102,11 @@
     "nameInvalid": "Verwenden Sie nur Kleinbuchstaben, Ziffern, „-“ und „.“ (höchstens 63 Zeichen); der Name muss mit einem Buchstaben oder einer Ziffer beginnen und enden.",
     "namespaces": "Namespaces",
     "namespacesPlaceholder": "alle Namespaces",
-    "namespacesInvalid": "Kein Namespace-Name oder -Muster: {{names}}"
+    "namespacesInvalid": "Kein Namespace-Name oder -Muster: {{names}}",
+    "bandwidth": "Bandbreite",
+    "bandwidthHelp": "Optional: Bytes pro Sekunde, die alle Agenten des Laufs zusammen übertragen, etwa 50Mi (MiB/s) oder 100M (MB/s). Eine Grenze verlängert den Lauf.",
+    "bandwidthNone": "keine Grenze",
+    "bandwidthInvalid": "Geben Sie eine Menge von mindestens 64Ki ein, etwa 50Mi."
   },
   "backupForm": {
     "title": "Neue Sicherung",

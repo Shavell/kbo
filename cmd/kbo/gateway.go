@@ -68,7 +68,11 @@ func runGateway(ctx context.Context, log *slog.Logger) error {
 	if backend, err = encrypted(backend); err != nil {
 		return err
 	}
-	server := &gateway.Server{Store: backend, Key: key, ReaderKey: readerKey, ReadOnly: readOnly, Log: log}
+	bandwidth, err := bandwidthLimit()
+	if err != nil {
+		return err
+	}
+	server := &gateway.Server{Store: backend, Key: key, ReaderKey: readerKey, ReadOnly: readOnly, Limit: bandwidth, Log: log}
 	go server.RunProbes(ctx)
 
 	httpServer := &http.Server{
@@ -82,7 +86,8 @@ func runGateway(ctx context.Context, log *slog.Logger) error {
 		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){},
 		ErrorLog:     slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
-	log.Info("storage gateway starts", "version", version.Version, "listen", httpServer.Addr, "readOnly", readOnly)
+	log.Info("storage gateway starts", "version", version.Version, "listen", httpServer.Addr, "readOnly", readOnly,
+		"bandwidth", bandwidth.Rate())
 
 	failed := make(chan error, 1)
 	go func() { failed <- httpServer.ListenAndServeTLS(certFile, tlsKeyFile) }()

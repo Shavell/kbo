@@ -58,6 +58,7 @@ func runManager(args []string, stderr io.Writer) error {
 	fs.StringVar(&cfg.ManifestsServiceAccount, "manifests-service-account", "kbo-agent-manifests", "ServiceAccount of the manifest agent; it may read every resource")
 	fs.StringVar(&cfg.RestoreServiceAccount, "restore-service-account", "kbo-agent-restore", "ServiceAccount of the manifest restore agent; it may write every resource")
 	fs.StringVar(&agentResources, "agent-resources", "", "resources of agent containers, as JSON")
+	fs.StringVar(&cfg.AgentPriorityClassName, "agent-priority-class-name", "", "PriorityClass of agent pods that a Backup or Restore does not name (default: none)")
 	fs.StringVar(&gatewayResources, "gateway-resources", "", "resources of gateway containers, as JSON")
 	fs.Int64Var(&cfg.ChunkSize, "chunk-size", 0, "size in bytes of the chunks backups are stored in (default: 1 GiB)")
 	fs.StringVar(&metricsAddr, "metrics-bind-address", ":8080", `address of the metrics endpoint ("0" turns it off)`)

@@ -1,5 +1,6 @@
 # Every optional part: a ServiceMonitor, pull secrets, a chunk size, custom
-# resources for gateways and agents, scheduling constraints and extras.
+# resources for gateways and agents, a priority class for agents,
+# scheduling constraints and extras.
 imagePullSecrets:
   - name: registry
   - name: mirror
@@ -15,6 +16,7 @@ agents:
   resources:
     requests: {cpu: 200m, memory: 256Mi}
     limits: {memory: 4Gi}
+  priorityClassName: kbo-agents
 rbac:
   restore: false
   hooks: false

@@ -235,6 +235,22 @@ Package `internal/gateway`; the package comment lists the protocol.
   directory and at most one hour.
 - A `PUT` carries the SHA-256 of its body as the trailer `X-Kbo-Sha256`;
   the gateway commits the object only when the bytes it received match.
+- **Idle timeout**: an upload or download that makes no progress for 5
+  minutes is aborted (a stalled upload with 408). The connection's
+  deadline moves forward, at most once a second, whenever the gateway
+  reads a piece of a body and before it writes at most 32 KiB of an
+  object, so a client that reads slowly on purpose must take in 32 KiB
+  per idle timeout, not the 256 KiB the gateway reads from its storage at
+  once.
+- **Bandwidth** (`spec.gateway.bandwidth`, environment `KBO_BANDWIDTH`
+  in bytes per second): one token bucket (`internal/limit`) for every
+  object body the gateway receives and sends, all requests together;
+  listings, deletions and probes are not limited. A body is read, or
+  written, a piece at a time (an eighth of a second at the rate, 1 KiB
+  to 256 KiB), and the gateway waits for each piece outside the idle
+  deadline, before it moves it. The CRD bounds the rate to at least
+  1 MiB/s, which the manager's own requests, bounded to two minutes,
+  share with the runs.
 - The manager bounds each of its calls to a gateway to two minutes, so
   that a storage that hangs (an NFS server gone from a hard mount) holds
   no reconcile for longer.
@@ -328,6 +344,21 @@ from the environment:
 | `KBO_CHUNK_SIZE` | chunk size in bytes (optional) |
 | `KBO_NODE_NAME` | the node the pod runs on (downward API) |
 | `KBO_REPORT_TOKEN`, `KBO_REPORT_PREFIX` | manifests-restore: where the report goes |
+| `KBO_BANDWIDTH` | the agent's share of the run's `spec.bandwidth`, bytes per second (optional) |
+| `KBO_COMPRESSION` | the zstd level of what the agent stores: `Fastest`, `Default`, `Better` or `Best` (optional; `Default`) |
+
+**Limits.** With `KBO_BANDWIDTH` every gateway client of the agent (its
+own, a parent's, those of a chain) uses one token bucket
+(`internal/limit`) for the bodies of its uploads and downloads, so both
+directions together keep the rate. A body is read a piece at a time (an
+eighth of a second at the rate, 1 KiB to 256 KiB) and each piece is
+handed on when the bucket holds it: a throttled transfer moves a piece
+several times a second, far more often than the gateway's idle timeout
+(§4) needs. The smallest share the API allows, `64Ki` divided among 34
+agents (parallelism 32, the snapshot and the export), is 1.9 KiB/s: a
+piece of 1 KiB every half second, and 32 KiB written by the gateway in
+17 s. The levels of `KBO_COMPRESSION` all write zstd frames with windows
+of at most 8 MiB, so the storage format does not depend on them.
 
 Before its first request an agent waits, at most 3 minutes, for the
 gateway's `/readyz` to answer 200: a gateway restarts when its storage
@@ -898,7 +929,20 @@ cached.
    copy ended, or the snapshot is ready to use (§5.4). The volume part
    ends when its claims and its hooks ended. A Job has `backoffLimit: 1`, an
    `activeDeadlineSeconds` from the backup's timeout and
-   `ttlSecondsAfterFinished` of one day; its owner is the Backup. Results
+   `ttlSecondsAfterFinished` of one day; its owner is the Backup. Its pod
+   has the resources of its part (`spec.etcd`, `spec.manifests` or
+   `spec.volumes` `.resources`, else the manager's `--agent-resources`),
+   the run's `priorityClassName` (else `--agent-priority-class-name`) and
+   `KBO_COMPRESSION` from `spec.compression`. With `spec.bandwidth` the
+   agent gets a share in `KBO_BANDWIDTH` and in the annotation
+   `kbo.kubebench.io/bandwidth` of the Job and its pod (a quantity): the
+   limit divided by the number of the run's agents that can still run at
+   the same time when the Job is created, from the status: one for the
+   snapshot and one for the export while they are not final, plus the
+   smaller of `parallelism` and the volumes not final. That number never
+   grows during a run, so every running agent holds at most limit/n
+   while at most n agents run: together they stay within the limit, and
+   later agents get larger shares. Results
    come from the termination message of the Job's last pod; a pod that
    died without one fails the part with the pod's reason (OOMKilled,
    deadline exceeded, a rejected pod with the admission message).
@@ -996,6 +1040,11 @@ pod; otherwise the volume is `Failed` with the reason. A claim that
 holds files while `volumes.overwrite` is not set is the one case of
 `Skipped` (the agent reports it, §5.4).
 `Completed`, `PartiallyFailed` or `Failed` like a Backup.
+Jobs get resources, priority class and bandwidth as in §6.2: the
+object restore from `spec.manifests.resources` and the whole
+`spec.bandwidth`, since it never runs beside a volume agent; a volume
+agent from `spec.volumes.resources` and the limit divided by the smaller
+of `parallelism` and the volumes not final.
 
 ## 7. Command line tool
 

@@ -71,7 +71,10 @@
     "agents": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "resources": { "$ref": "#/definitions/resources" } }
+      "properties": {
+        "resources": { "$ref": "#/definitions/resources" },
+        "priorityClassName": { "type": "string", "maxLength": 253 }
+      }
     },
     "extraEnv": { "type": "array", "items": { "type": "object", "required": ["name"] } },
     "serviceAccount": {

@@ -13,6 +13,8 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
 )
 
 const (
@@ -51,7 +53,16 @@ type agentJob struct {
 	Node string
 	// TolerateAll lets the pod run on a node whatever its taints.
 	TolerateAll bool
-	Resources   *corev1.ResourceRequirements
+	// Resources of the container; the operator's AgentResources when nil.
+	Resources *corev1.ResourceRequirements
+	// PriorityClassName of the pod; the operator's AgentPriorityClassName
+	// when empty.
+	PriorityClassName string
+	// Bandwidth is the agent's share of its run's spec.bandwidth in bytes
+	// per second; 0 for none.
+	Bandwidth int64
+	// Compression is the zstd level of an agent that stores data.
+	Compression kbov1.CompressionLevel
 	// Deadline bounds the Job.
 	Deadline time.Duration
 }
@@ -70,8 +81,24 @@ func (c *Config) buildJob(scheme *runtime.Scheme, spec agentJob) (*batchv1.Job, 
 	if c.ChunkSize > 0 {
 		env = append(env, corev1.EnvVar{Name: EnvChunkSize, Value: strconv.FormatInt(c.ChunkSize, 10)})
 	}
+	if spec.Compression != "" {
+		env = append(env, corev1.EnvVar{Name: EnvCompression, Value: string(spec.Compression)})
+	}
+	annotations := maps.Clone(spec.Annotations)
+	if spec.Bandwidth > 0 {
+		env = append(env, corev1.EnvVar{Name: EnvBandwidth, Value: strconv.FormatInt(spec.Bandwidth, 10)})
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[kbov1.AnnotationBandwidth] = bandwidthAnnotation(spec.Bandwidth)
+	}
+	priorityClass := spec.PriorityClassName
+	if priorityClass == "" {
+		priorityClass = c.AgentPriorityClassName
+	}
 	pod := corev1.PodSpec{
 		RestartPolicy:                 corev1.RestartPolicyNever,
+		PriorityClassName:             priorityClass,
 		ServiceAccountName:            spec.ServiceAccount,
 		AutomountServiceAccountToken:  new(spec.ServiceAccount != ""),
 		EnableServiceLinks:            new(false),
@@ -119,13 +146,13 @@ func (c *Config) buildJob(scheme *runtime.Scheme, spec agentJob) (*batchv1.Job, 
 			Name:        spec.Name,
 			Namespace:   spec.Namespace,
 			Labels:      labels,
-			Annotations: spec.Annotations,
+			Annotations: annotations,
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            ptr.To[int32](jobBackoffLimit),
 			TTLSecondsAfterFinished: new(int32(jobTTL.Seconds())),
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: spec.Annotations},
+				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: annotations},
 				Spec:       pod,
 			},
 		},

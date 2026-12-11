@@ -1,6 +1,9 @@
 package v1alpha1
 
 import (
+	"math"
+
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -31,6 +34,10 @@ const (
 	AnnotationSkipDataDeletion = GroupName + "/skip-data-deletion"
 	// AnnotationVolume carries "<namespace>/<claim>" on a volume Job.
 	AnnotationVolume = GroupName + "/volume"
+	// AnnotationBandwidth on an agent's Job and pod carries the bytes per
+	// second the agent may transfer, as a quantity: its share of the run's
+	// spec.bandwidth.
+	AnnotationBandwidth = GroupName + "/bandwidth"
 	// AnnotationPreBackup on a pod holds a shell command (run with
 	// "/bin/sh -c" in the pod) that runs before the pod's claims are copied
 	// or snapshotted.
@@ -165,6 +172,18 @@ type SecretKeyReference struct {
 // on by default.
 func isTrue(p *bool) bool {
 	return p == nil || *p
+}
+
+// BytesPerSecond returns a bandwidth in bytes per second, rounded up, and
+// at most math.MaxInt64; 0, no limit, when it is unset or not positive.
+func BytesPerSecond(q *resource.Quantity) int64 {
+	switch {
+	case q == nil || q.Sign() <= 0:
+		return 0
+	case q.CmpInt64(math.MaxInt64) >= 0:
+		return math.MaxInt64
+	}
+	return q.Value()
 }
 
 // durationOr returns p.Duration, or def when p is nil.

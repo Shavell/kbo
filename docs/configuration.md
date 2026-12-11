@@ -65,6 +65,7 @@ Exactly one of `s3`, `nfs`, `pvc`, `azure`, `gcs` and `sftp` is set.
 | `spec.gateway.runAsUser` | `65532` | User the gateway runs as; it must be allowed to write to an NFS export or volume |
 | `spec.gateway.runAsGroup` | `65532` | Group the gateway runs as |
 | `spec.gateway.fsGroup` | `runAsGroup` | `fsGroup` of the gateway pod, for volumes that support it |
+| `spec.gateway.bandwidth` | unset (no limit) | Bytes per second of object data the gateway receives and sends, all Backups, Restores and readers together, as a quantity (`200Mi`), at least `1Mi`. Listings, deletions and probes are not limited. A change restarts the gateway. See [Limiting a backup's impact](deployment.md#limiting-a-backups-impact) |
 
 Status: `phase` (`Pending`, `Ready`, `Unavailable`), `type` (`S3`, `NFS`,
 `PVC`, `Azure`, `GCS`, `SFTP`), `target` (`s3://bucket/prefix`,
@@ -113,11 +114,15 @@ The spec cannot be changed after the Backup was created.
 | `spec.timeout` | `6h` | Bound of the whole run; Jobs still running then are stopped and their parts fail |
 | `spec.deletionPolicy` | `Delete` | `Delete` removes the stored data with the object; `Retain` keeps it (it is imported again at the next scan, with `Retain`, unless its expiry has passed) |
 | `spec.applications` | unset (no limit) | Up to 16 applications; the manifests and volumes parts store only their closures, and the filters below still apply ([Applications](#applications)) |
+| `spec.bandwidth` | unset (no limit) | Bytes per second the run's agents send to the storage gateway, all of them together, as a quantity (`50Mi`), at least `64Ki`; it counts stored (compressed) bytes. Each agent gets an equal share when it starts, in the annotation `kbo.kubebench.io/bandwidth` of its Job ([Limiting a backup's impact](deployment.md#limiting-a-backups-impact)) |
+| `spec.priorityClassName` | the chart's `agents.priorityClassName` | PriorityClass of the run's agent pods |
+| `spec.compression` | `Default` | zstd level of the stored data: `Fastest`, `Default`, `Better` (about twice the CPU time of `Default`) or `Best` (several times more). Every level is read by every kbo version and by `zstd` |
 | `spec.etcd.enabled` | `true` | Include the datastore snapshot |
 | `spec.etcd.distribution` | `Auto` | `Auto`, `K3s`, `RKE2`, `Kubeadm` or `External`. `Auto` detects k3s and RKE2 by the kubelet version and kubeadm by the etcd static Pod, and skips the snapshot with a warning when none matches (a managed control plane); with any other value a datastore that cannot be reached fails the part |
 | `spec.etcd.nodeSelector` | the distribution's control-plane label | Nodes the snapshot pod may run on |
 | `spec.etcd.endpoints` | unset | etcd members, at most 16 (`https://10.0.0.10:2379`); required with `External` and refused otherwise |
 | `spec.etcd.tlsSecretRef.name` | unset | Secret with `ca.crt`, `tls.crt` and `tls.key` for the endpoints; only with `External` |
+| `spec.etcd.resources` | the chart's `agents.resources` | Resources of the snapshot pod |
 | `spec.manifests.enabled` | `true` | Include the manifests |
 | `spec.manifests.includedNamespaces` | all | Names or `*` patterns (`team-*`), at most 256 |
 | `spec.manifests.excludedNamespaces` | none | Names or patterns; an exclusion wins |
@@ -129,6 +134,7 @@ The spec cannot be changed after the Backup was created.
 | `spec.manifests.cleanup.keepStatus` | `false` | Keep the `status` of every object |
 | `spec.manifests.cleanup.removeAnnotations` | `[]` | More annotation keys to remove; an entry ending in `*` is a prefix (`example.com/*`); at most 128 |
 | `spec.manifests.cleanup.removeLabels` | `[]` | More label keys to remove, same notation |
+| `spec.manifests.resources` | the chart's `agents.resources` | Resources of the export pod |
 | `spec.volumes.enabled` | `true` | Include volume data |
 | `spec.volumes.includedNamespaces` | all | Namespaces whose claims are copied |
 | `spec.volumes.excludedNamespaces` | none | Namespaces whose claims are not copied |
@@ -272,7 +278,7 @@ See also: [Back up and restore one application](guides/application-backup.md).
 | `spec.concurrencyPolicy` | `Forbid` | `Forbid` skips a run while a backup of the schedule is in progress; `Allow` starts it regardless |
 | `spec.startingDeadlineSeconds` | unset | How late a missed run may still start; unset means a missed run always starts once |
 | `spec.template.labels`, `spec.template.annotations` | unset | Added to every Backup of the schedule |
-| `spec.template.spec` | required | A Backup spec |
+| `spec.template.spec` | required | A Backup spec, with its limits (`bandwidth`, `priorityClassName`, `compression`, the `resources` of each part) |
 | `spec.retention.keepLast` | unset | Keep the newest N completed backups |
 | `spec.retention.keepDaily` | unset | Keep the newest backup of each of the last N days that have one |
 | `spec.retention.keepWeekly` | unset | The same per ISO week |
@@ -307,11 +313,14 @@ snapshot is never restored by the operator
 | `spec.excludedNamespaces` | none | Namespaces to leave out |
 | `spec.namespaceMapping` | unset | Backup namespace → cluster namespace (`{shop: shop-copy}`), at most 256 |
 | `spec.timeout` | `6h` | Bound of the whole run |
+| `spec.bandwidth` | unset (no limit) | Bytes per second the run's agents receive from the storage gateway, all of them together, as a quantity (`50Mi`), at least `64Ki`. The object restore runs alone and gets all of it; a volume agent gets the limit divided by the smaller of `volumes.parallelism` and the volumes not yet restored when it starts ([Limiting a backup's impact](deployment.md#limiting-a-backups-impact)) |
+| `spec.priorityClassName` | the chart's `agents.priorityClassName` | PriorityClass of the run's agent pods |
 | `spec.manifests.enabled` | `true` | Restore objects |
 | `spec.manifests.includedResources`, `excludedResources` | all, none | Resource filter, as in a Backup |
 | `spec.manifests.labelSelector` | unset | Only objects with matching labels |
 | `spec.manifests.clusterResources` | `Auto` | `Auto`: Namespaces, the CRDs of restored custom resources and statically provisioned PersistentVolumes bound to restored claims; `All`: every cluster-scoped object that passes the resource filter; `None`: only Namespaces |
 | `spec.manifests.existingResourcePolicy` | `Skip` | `Skip` leaves an existing object alone; `Update` applies the backed-up object over it with server-side apply (field manager `kbo`, forced) |
+| `spec.manifests.resources` | the chart's `agents.resources` | Resources of the object restore pods |
 | `spec.volumes.enabled` | `true` | Restore volume data into the claims (created from the manifests first, or existing) |
 | `spec.volumes.overwrite` | `false` | Restore into a volume that already holds files: files of the backup replace files with the same path, others stay. Without it such a volume is skipped |
 | `spec.volumes.parallelism` | `2` | Volumes restored at the same time, 1 to 32 |
@@ -344,6 +353,8 @@ and [Disaster recovery](guides/disaster-recovery.md).
 | `kbo.kubebench.io/restore` | any restored object, restore Jobs | Set by kbo: the Restore that created or updated it |
 | `kbo.kubebench.io/backup` | backup Jobs, VolumeSnapshots and temporary claims | Set by kbo: the Backup the object works for |
 | `kbo.kubebench.io/storage` | gateway objects, agent Jobs | Set by kbo: the BackupStorage they serve or use |
+| `kbo.kubebench.io/bandwidth` | agent Jobs and their pods | Set by kbo when the run has a `spec.bandwidth`: the agent's share, in bytes per second as a quantity (`25Mi`, or a plain number when that is not exact) |
+| `kbo.kubebench.io/volume` | volume Jobs and their pods | Set by kbo: the claim, `<namespace>/<claim>` |
 | `app.kubernetes.io/managed-by: kbo` | every object kbo creates | The manager watches Jobs with this label |
 | `app.kubernetes.io/component` | objects kbo creates | `gateway`, `etcd`, `manifests`, `volume-backup`, `volume-restore` or `manifests-restore` on pods; `volume-snapshot` on the VolumeSnapshots and temporary claims of a run |
 
@@ -374,7 +385,8 @@ This table lists every value; the chart README
 | `config.logFormat` | `json` | `json` or `console` |
 | `config.chunkSize` | `0` | Chunk size in bytes; `0` means 1 GiB; at least 64 KiB |
 | `gateway.resources` | requests `20m`/`64Mi`, limit `1Gi` | Default resources of gateway pods |
-| `agents.resources` | requests `50m`/`64Mi`, limit `1Gi` | Default resources of agent pods |
+| `agents.resources` | requests `50m`/`64Mi`, limit `1Gi` | Default resources of agent pods; a Backup or Restore sets its own per part (`spec.etcd`, `spec.manifests`, `spec.volumes`) |
+| `agents.priorityClassName` | `""` | Default PriorityClass of agent pods (the class must exist); a Backup or Restore sets its own with `spec.priorityClassName`. Empty for none |
 | `extraEnv` | `[]` | More environment of the manager container, for example `HTTPS_PROXY` |
 | `serviceAccount.create` | `true` | Create the manager's ServiceAccount |
 | `serviceAccount.name` | the release fullname | Its name |
@@ -460,6 +472,7 @@ The chart sets them; with plain manifests edit the Deployment's `args`.
 | `--manifests-service-account` | `kbo-agent-manifests` | ServiceAccount of the manifests agent |
 | `--restore-service-account` | `kbo-agent-restore` | ServiceAccount of the manifests-restore agent |
 | `--agent-resources` | requests `50m`/`64Mi`, limit `1Gi` | Resources of agent containers, as JSON |
+| `--agent-priority-class-name` | `""` | PriorityClass of agent pods whose Backup or Restore names none |
 | `--gateway-resources` | requests `20m`/`64Mi`, limit `1Gi` | Resources of gateway containers, as JSON |
 | `--chunk-size` | `0` (1 GiB) | Chunk size in bytes |
 | `--metrics-bind-address` | `:8080` | Metrics endpoint; `0` turns it off |

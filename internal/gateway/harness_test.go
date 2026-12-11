@@ -36,7 +36,8 @@ import (
 // the handler did not read to the end, such as a refused PUT, and
 // httptest.Server.Close waits for that. The linger only protects the
 // answer on a real network; the server closes in the background instead.
-func serveTLS(t *testing.T, h http.Handler, requests *inflight) *httptest.Server {
+// wrap, when set, wraps the server's listener.
+func serveTLS(t *testing.T, h http.Handler, requests *inflight, wrap func(net.Listener) net.Listener) *httptest.Server {
 	t.Helper()
 	cert, err := gatewayCertificate()
 	if err != nil {
@@ -44,6 +45,9 @@ func serveTLS(t *testing.T, h http.Handler, requests *inflight) *httptest.Server
 	}
 	return serve(t, h, requests, func(h http.Handler) *httptest.Server {
 		ts := httptest.NewUnstartedServer(h)
+		if wrap != nil {
+			ts.Listener = wrap(ts.Listener)
+		}
 		// As the gateway command serves: TLS 1.3, HTTP/1.1.
 		ts.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
 		ts.StartTLS()
@@ -157,6 +161,12 @@ type testGateway struct {
 // startGateway starts a gateway; configure may change its settings first.
 func startGateway(t *testing.T, configure func(*Server)) *testGateway {
 	t.Helper()
+	return startGatewayOn(t, configure, nil)
+}
+
+// startGatewayOn is startGateway whose listener wrap wraps.
+func startGatewayOn(t *testing.T, configure func(*Server), wrap func(net.Listener) net.Listener) *testGateway {
+	t.Helper()
 	back, err := fs.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +177,7 @@ func startGateway(t *testing.T, configure func(*Server)) *testGateway {
 	if configure != nil {
 		configure(gw.server)
 	}
-	ts := serveTLS(t, gw.server, gw.requests)
+	ts := serveTLS(t, gw.server, gw.requests, wrap)
 	gw.url = ts.URL
 	// The client waits for "100 Continue" before it sends a body, as the
 	// gateway's own client does.

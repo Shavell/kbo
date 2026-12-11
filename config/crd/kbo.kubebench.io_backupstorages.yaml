@@ -160,6 +160,23 @@ spec:
                   Gateway tunes the storage gateway pod, the only pod that holds the
                   credentials of this storage or mounts it.
                 properties:
+                  bandwidth:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      Bandwidth bounds the object data the gateway receives and sends, all
+                      requests together (every Backup, Restore and reader of the storage),
+                      in bytes per second: a quantity such as "200Mi", at least 1Mi.
+                      Listings, deletions and the gateway's own probes are not limited.
+                      The limit of a Backup or Restore (spec.bandwidth) applies as well.
+                      Changing it restarts the gateway. Unset means no limit.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                    - message: bandwidth must be at least 1Mi (bytes per second)
+                      rule: 'type(self) == int ? self >= 1048576 : isQuantity(self)
+                        && quantity(self).compareTo(quantity(''1Mi'')) >= 0'
                   fsGroup:
                     description: |-
                       FSGroup is set as the pod's fsGroup, for volumes that support it.

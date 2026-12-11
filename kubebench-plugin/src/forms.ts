@@ -68,6 +68,8 @@ export interface BackupForm {
   ttlHours: number
   /** Limits the backup to one application and what it needs. */
   application?: ApplicationRef
+  /** Bytes per second of all the backup's agents together, as a quantity ("50Mi"); empty for no limit. */
+  bandwidth?: string
 }
 
 /** The Backup object a form describes. */
@@ -82,7 +84,37 @@ export function backupFromForm(form: BackupForm): KboObject {
   // Spelled as the operator encodes durations, so that the stored spec
   // equals what the operator reads back.
   if (form.ttlHours > 0) spec.ttl = `${form.ttlHours}h0m0s`
+  if (form.bandwidth) spec.bandwidth = form.bandwidth
   return { apiVersion: API_VERSION, kind: 'Backup', metadata: { name: form.name }, spec }
+}
+
+/** Multipliers of the suffixes of a quantity of bytes. */
+const QUANTITY_SUFFIXES: Record<string, number> = {
+  '': 1,
+  k: 1e3,
+  M: 1e6,
+  G: 1e9,
+  T: 1e12,
+  Ki: 2 ** 10,
+  Mi: 2 ** 20,
+  Gi: 2 ** 30,
+  Ti: 2 ** 40,
+}
+
+/** The smallest bandwidth of a Backup or Restore, in bytes per second. */
+export const MIN_BANDWIDTH = 64 * 1024
+
+/**
+ * Reads a bandwidth typed as a quantity of bytes per second ("50Mi",
+ * "100M", "1048576"): '' when nothing is typed, undefined when it is not
+ * such a quantity of at least 64Ki, as the CRDs require.
+ */
+export function parseBandwidth(text: string): string | undefined {
+  const value = text.trim()
+  if (value === '') return ''
+  const match = /^(\d+(?:\.\d+)?)(k|M|G|T|Ki|Mi|Gi|Ti)?$/.exec(value)
+  if (!match) return undefined
+  return Number(match[1]) * QUANTITY_SUFFIXES[match[2] ?? ''] >= MIN_BANDWIDTH ? value : undefined
 }
 
 /** What the "New restore" form asks for. */
@@ -94,6 +126,8 @@ export interface RestoreForm {
   mapping: { from: string; to: string }[]
   existingResourcePolicy: 'Skip' | 'Update'
   volumes: boolean
+  /** Bytes per second of all the restore's agents together, as a quantity ("50Mi"); empty for no limit. */
+  bandwidth?: string
 }
 
 /** The Restore object a form describes. */
@@ -109,6 +143,7 @@ export function restoreFromForm(form: RestoreForm): KboObject {
       ...(Object.keys(mapping).length ? { namespaceMapping: mapping } : {}),
       manifests: { existingResourcePolicy: form.existingResourcePolicy },
       volumes: { enabled: form.volumes },
+      ...(form.bandwidth ? { bandwidth: form.bandwidth } : {}),
     },
   }
 }

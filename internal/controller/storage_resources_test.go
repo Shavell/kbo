@@ -3,6 +3,7 @@ package controller
 import (
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	kbov1 "github.com/Shavell/kbo/api/v1alpha1"
@@ -29,6 +30,31 @@ func TestGatewayOfAnEncryptedStorageSaysWhetherItReadsUnencryptedObjects(t *test
 		}
 		if !found || got != tc.want {
 			t.Errorf("readUnencrypted %v: %s = %q (set: %v), want %q", tc.read, EnvAgeReadPlain, got, found, tc.want)
+		}
+	}
+}
+
+func TestGatewayBandwidth(t *testing.T) {
+	cfg := &Config{Namespace: "kbo-system", Image: "kbo:test"}
+	for _, tc := range []struct {
+		bandwidth *resource.Quantity
+		want      string
+	}{{nil, ""}, {quantity("200Mi"), "209715200"}} {
+		storage := &kbov1.BackupStorage{
+			ObjectMeta: metav1.ObjectMeta{Name: "nfs"},
+			Spec: kbov1.BackupStorageSpec{
+				NFS:     &kbov1.NFSStorageSpec{Server: "nfs.example", Path: "/exports/kbo"},
+				Gateway: kbov1.GatewaySpec{Bandwidth: tc.bandwidth},
+			},
+		}
+		got := ""
+		for _, e := range cfg.gatewayDeployment(storage, "hash").Spec.Template.Spec.Containers[0].Env {
+			if e.Name == EnvBandwidth {
+				got = e.Value
+			}
+		}
+		if got != tc.want {
+			t.Errorf("bandwidth %v: %s = %q, want %q", tc.bandwidth, EnvBandwidth, got, tc.want)
 		}
 	}
 }
