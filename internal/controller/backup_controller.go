@@ -267,6 +267,11 @@ func (r *BackupReconciler) start(ctx context.Context, backup *kbov1.Backup) erro
 	if err := r.Reader.List(ctx, &nodes); err != nil {
 		return err
 	}
+	var controlPlane corev1.PodList
+	if err := r.Reader.List(ctx, &controlPlane, client.InNamespace(metav1.NamespaceSystem),
+		client.MatchingLabels{labelTier: tierControlPlane}); err != nil {
+		return err
+	}
 	var volumes *kbov1.VolumesBackupStatus
 	applications := applicationStatus(&backup.Spec)
 	if backup.Spec.VolumesEnabled() {
@@ -310,7 +315,7 @@ func (r *BackupReconciler) start(ctx context.Context, backup *kbov1.Backup) erro
 		Cluster: &kbov1.ClusterInfo{
 			UID:               string(system.UID),
 			KubernetesVersion: r.KubernetesVersion,
-			Distribution:      clusterDistribution(nodes.Items),
+			Distribution:      clusterDistribution(nodes.Items, controlPlane.Items),
 		},
 		Volumes:      volumes,
 		Applications: applications,

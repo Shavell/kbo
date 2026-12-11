@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the succeeded ones. After a datastore restore, the run that took the
   snapshot takes its status from the storage and its agent Job, running
   in the snapshot, goes instead of starting its pod again.
+- `status.cluster.distribution` of a Backup says `kubeadm` on a cluster
+  set up with kubeadm (its static control-plane Pods in `kube-system`);
+  it was empty there.
 
 ## [0.6.1] - 2026-12-10
 
