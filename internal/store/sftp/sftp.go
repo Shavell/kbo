@@ -205,6 +205,29 @@ func (c *conn) broken(err error) bool {
 	return isNetErr
 }
 
+// lost reports whether a request failed because the connection is gone.
+// A request on a connection the server just dropped fails with the
+// transport's EOF before the connection's end is noticed, so an EOF
+// counts as lost once the connection ends, which is soon after.
+func (c *conn) lost(err error) bool {
+	if c.broken(err) {
+		return true
+	}
+	if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return false
+	}
+	select {
+	case <-c.done:
+		return true
+	case <-time.After(lostWait):
+		return false
+	}
+}
+
+// lostWait is how long lost waits for the connection's end after an EOF;
+// a variable for the tests.
+var lostWait = 2 * time.Second
+
 func (c *conn) close() {
 	c.closing.Store(true)
 	_ = c.ssh.Close()
@@ -318,7 +341,7 @@ func (s *Store) do(ctx context.Context, op func(*sftpclient.Client) error) error
 			return err
 		}
 		err = op(c.sftp)
-		if !c.broken(err) {
+		if !c.lost(err) {
 			return wrap(err)
 		}
 		c.close()
@@ -370,7 +393,7 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader) (store.Object,
 		if err == nil {
 			break
 		}
-		if !c.broken(err) {
+		if !c.lost(err) {
 			return store.Object{}, wrap(err)
 		}
 		c.close()

@@ -8,7 +8,10 @@ import (
 	"crypto/rand"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -387,4 +390,34 @@ func encrypted(t *testing.T, inner store.Store) store.Store {
 		t.Fatal(err)
 	}
 	return s
+}
+
+// A request on a connection the server dropped fails with the transport's
+// EOF a moment before the connection's end is noticed.
+func TestLost(t *testing.T) {
+	defer func(w time.Duration) { lostWait = w }(lostWait)
+	lostWait = 200 * time.Millisecond
+	transportEOF := fmt.Errorf("failed to send packet: %w", io.EOF)
+	for _, tc := range []struct {
+		name string
+		err  error
+		ends bool // the connection ends 20 ms after the request failed
+		want bool
+	}{
+		{"no error", nil, false, false},
+		{"an error of the server", os.ErrPermission, true, false},
+		{"the transport's EOF, then the connection ends", transportEOF, true, true},
+		{"an unexpected EOF, then the connection ends", io.ErrUnexpectedEOF, true, true},
+		{"an EOF on a connection that stays", transportEOF, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &conn{done: make(chan struct{})}
+			if tc.ends {
+				time.AfterFunc(20*time.Millisecond, func() { close(c.done) })
+			}
+			if got := c.lost(tc.err); got != tc.want {
+				t.Errorf("lost(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
 }
