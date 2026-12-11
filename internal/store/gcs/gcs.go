@@ -1,8 +1,9 @@
 // Package gcs implements store.Store on a bucket of Google Cloud Storage
-// through its JSON API. A stream is uploaded as a resumable upload in
-// chunks; the object appears only when the last chunk is committed, so a
-// failed or cancelled upload leaves no object behind and an existing
-// object unchanged.
+// through its JSON API, with Google's generated client. A stream that
+// ends within the first chunk is uploaded in one request; a longer one as
+// a resumable upload in chunks, which becomes the object only with its
+// last chunk. A failed or cancelled upload therefore leaves no object
+// behind and an existing object unchanged.
 package gcs
 
 import (
@@ -20,11 +21,10 @@ import (
 	"time"
 
 	"cloud.google.com/go/auth"
-	"cloud.google.com/go/storage"
 	"github.com/googleapis/gax-go/v2"
 	"google.golang.org/api/googleapi"
-	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
+	raw "google.golang.org/api/storage/v1"
 
 	"github.com/Shavell/kbo/internal/store"
 )
@@ -38,7 +38,18 @@ const (
 	deleteConcurrency = 8
 	// apiPath is the path of the JSON API below a server's URL.
 	apiPath = "/storage/v1/"
+	// attempts bounds the calls of a request that fails for a reason that
+	// may pass; with the backoff below they take about 15 s, well within
+	// the gateway's probe.
+	attempts = 4
+	// chunkRetryDeadline bounds the retries of one chunk of an upload.
+	chunkRetryDeadline = 30 * time.Second
+	// contentType of every object.
+	contentType = "application/octet-stream"
 )
+
+// backoff between attempts.
+var backoff = gax.Backoff{Initial: time.Second, Max: 8 * time.Second, Multiplier: 2}
 
 // Config describes the bucket and how to reach it.
 type Config struct {
@@ -52,15 +63,15 @@ type Config struct {
 	// CredentialsJSON is the JSON key of a service account. Without it,
 	// requests are not authenticated: only for an emulator in tests.
 	CredentialsJSON []byte
-	// ChunkSize of uploads; DefaultChunkSize when 0.
+	// ChunkSize of uploads; DefaultChunkSize when 0. It is rounded up to a
+	// multiple of 256 KiB.
 	ChunkSize int
 }
 
 // Store stores objects in a bucket.
 type Store struct {
-	client    *storage.Client
-	bucket    *storage.BucketHandle
-	name      string
+	service   *raw.Service
+	bucket    string
 	prefix    string
 	chunkSize int
 }
@@ -79,10 +90,13 @@ func New(ctx context.Context, cfg Config) (*Store, error) {
 	if cfg.ChunkSize == 0 {
 		cfg.ChunkSize = DefaultChunkSize
 	}
+	if cfg.ChunkSize < googleapi.MinUploadChunkSize {
+		return nil, fmt.Errorf("GCS chunk size %d is below the minimum of %d bytes", cfg.ChunkSize, googleapi.MinUploadChunkSize)
+	}
 	opts := []option.ClientOption{
-		storage.WithJSONReads(),
-		storage.WithDisabledClientMetrics(),
+		// No traces or metrics leave the gateway.
 		option.WithTelemetryDisabled(),
+		option.WithScopes(raw.DevstorageReadWriteScope),
 	}
 	if cfg.Endpoint != "" {
 		endpoint, err := APIEndpoint(cfg.Endpoint)
@@ -101,27 +115,12 @@ func New(ctx context.Context, cfg Config) (*Store, error) {
 	} else {
 		opts = append(opts, option.WithoutAuthentication())
 	}
-	client, err := storage.NewClient(ctx, opts...)
+	service, err := raw.NewService(ctx, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("GCS client: %w", err)
 	}
-	// Four attempts take about 15 s: a storage that is gone is reported
-	// well within the gateway's probe rather than retried until it ends.
-	client.SetRetry(
-		storage.WithMaxAttempts(4),
-		storage.WithBackoff(gax.Backoff{Initial: time.Second, Max: 8 * time.Second, Multiplier: 2}),
-	)
-	return &Store{
-		client:    client,
-		bucket:    client.Bucket(cfg.Bucket),
-		name:      cfg.Bucket,
-		prefix:    cfg.Prefix,
-		chunkSize: cfg.ChunkSize,
-	}, nil
+	return &Store{service: service, bucket: cfg.Bucket, prefix: cfg.Prefix, chunkSize: cfg.ChunkSize}, nil
 }
-
-// Close releases the client's connections.
-func (s *Store) Close() error { return s.client.Close() }
 
 // APIEndpoint returns the URL of the JSON API for an endpoint setting: a
 // URL without a path gets "/storage/v1/".
@@ -174,48 +173,42 @@ func truncate(s string, n int) string {
 	return s
 }
 
-// object returns the handle of an object.
-func (s *Store) object(key string) *storage.ObjectHandle {
-	return s.bucket.Object(store.Join(s.prefix, key))
-}
+// name returns the name of an object in the bucket.
+func (s *Store) name(key string) string { return store.Join(s.prefix, key) }
 
-// Put uploads the stream. A stream that fails or a cancelled context stop
-// the upload before its last chunk, so nothing becomes visible.
+// Put uploads the stream. A stream that fails, or a context that ends,
+// stops the upload before its last chunk, so nothing becomes visible.
+// Every write replaces the object with the same bytes, so its requests
+// are retried even though they are not conditional.
 func (s *Store) Put(ctx context.Context, key string, r io.Reader) (store.Object, error) {
 	if err := store.ValidateKey(key); err != nil {
 		return store.Object{}, err
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	// Every write replaces the object with the same bytes: retrying one
-	// whose answer was lost is safe.
-	w := s.object(key).Retryer(storage.WithPolicy(storage.RetryAlways)).NewWriter(ctx)
-	w.ChunkSize = s.chunkSize
-	w.ContentType = "application/octet-stream"
 	counted := &countingReader{r: r}
-	if _, err := io.Copy(w, counted); err != nil {
-		cancel() // abandons the upload
-		_ = w.Close()
-		if counted.err != nil {
-			return store.Object{}, counted.err // the source failed
-		}
-		return store.Object{}, s.wrap(err, true)
+	bo := backoff // a Backoff keeps state: one per upload
+	call := s.service.Objects.Insert(s.bucket, &raw.Object{Name: s.name(key), ContentType: contentType}).
+		Media(counted,
+			googleapi.ChunkSize(s.chunkSize),
+			googleapi.ContentType(contentType),
+			googleapi.ChunkRetryDeadline(chunkRetryDeadline),
+			// A CRC32C of the whole object goes with the last chunk; the
+			// service refuses an upload that does not match it.
+			googleapi.EnableAutoChecksum(),
+		).
+		WithRetry(&bo, retryable).
+		Fields("size", "updated").
+		Context(ctx)
+	obj, err := call.Do()
+	if counted.err != nil {
+		return store.Object{}, counted.err // the source failed or the context ended
 	}
-	if err := ctx.Err(); err != nil {
-		_ = w.Close()
-		return store.Object{}, err
+	if err != nil {
+		return store.Object{}, wrap(err, s.bucket, true)
 	}
-	if err := w.Close(); err != nil {
-		return store.Object{}, s.wrap(err, true)
+	if int64(obj.Size) != counted.n { //nolint:gosec // an object size fits in int64
+		return store.Object{}, fmt.Errorf("stored %d bytes of %q, wrote %d", obj.Size, key, counted.n)
 	}
-	attrs := w.Attrs()
-	if attrs == nil {
-		return store.Object{Key: key, Size: counted.n, Modified: time.Now().UTC()}, nil
-	}
-	if attrs.Size != counted.n {
-		return store.Object{}, fmt.Errorf("stored %d bytes of %q, wrote %d", attrs.Size, key, counted.n)
-	}
-	return store.Object{Key: key, Size: attrs.Size, Modified: modified(attrs.Updated)}, nil
+	return store.Object{Key: key, Size: counted.n, Modified: modified(obj.Updated)}, nil
 }
 
 // countingReader counts what was read and remembers the source's error.
@@ -234,44 +227,61 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Get opens the object as a stream.
+// Get opens the object as a stream: the metadata first, then the data of
+// exactly that generation, so that an object replaced meanwhile is not
+// read half old and half new.
 func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, store.Object, error) {
 	if err := store.ValidateKey(key); err != nil {
 		return nil, store.Object{}, err
 	}
-	r, err := s.object(key).NewReader(ctx)
+	var resp *http.Response
+	var meta *raw.Object
+	err := retry(ctx, func() error {
+		var err error
+		if meta, err = s.service.Objects.Get(s.bucket, s.name(key)).Fields("size", "updated", "generation").Context(ctx).Do(); err != nil {
+			return err
+		}
+		resp, err = s.service.Objects.Get(s.bucket, s.name(key)).Generation(meta.Generation).Context(ctx).Download()
+		return err
+	})
 	if err != nil {
-		return nil, store.Object{}, s.wrap(err, false)
+		return nil, store.Object{}, wrap(err, s.bucket, false)
 	}
-	return &reader{r: r, store: s}, store.Object{Key: key, Size: r.Attrs.Size, Modified: modified(r.Attrs.LastModified)}, nil
+	return &reader{body: resp.Body, bucket: s.bucket},
+		store.Object{Key: key, Size: int64(meta.Size), Modified: modified(meta.Updated)}, nil //nolint:gosec // as above
 }
 
 // reader maps the errors of a download.
 type reader struct {
-	r     *storage.Reader
-	store *Store
+	body   io.ReadCloser
+	bucket string
 }
 
 func (r *reader) Read(p []byte) (int, error) {
-	n, err := r.r.Read(p)
+	n, err := r.body.Read(p)
 	if err != nil && !errors.Is(err, io.EOF) {
-		err = r.store.wrap(err, false)
+		err = wrap(err, r.bucket, false)
 	}
 	return n, err
 }
 
-func (r *reader) Close() error { return r.r.Close() }
+func (r *reader) Close() error { return r.body.Close() }
 
 // Stat asks for the object's size and modification time.
 func (s *Store) Stat(ctx context.Context, key string) (store.Object, error) {
 	if err := store.ValidateKey(key); err != nil {
 		return store.Object{}, err
 	}
-	attrs, err := s.object(key).Attrs(ctx)
+	var meta *raw.Object
+	err := retry(ctx, func() error {
+		var err error
+		meta, err = s.service.Objects.Get(s.bucket, s.name(key)).Fields("size", "updated").Context(ctx).Do()
+		return err
+	})
 	if err != nil {
-		return store.Object{}, s.wrap(err, false)
+		return store.Object{}, wrap(err, s.bucket, false)
 	}
-	return store.Object{Key: key, Size: attrs.Size, Modified: modified(attrs.Updated)}, nil
+	return store.Object{Key: key, Size: int64(meta.Size), Modified: modified(meta.Updated)}, nil //nolint:gosec // as above
 }
 
 // Delete removes the object.
@@ -279,15 +289,15 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	if err := store.ValidateKey(key); err != nil {
 		return err
 	}
-	return s.delete(ctx, s.object(key))
+	return s.delete(ctx, s.name(key))
 }
 
-func (s *Store) delete(ctx context.Context, obj *storage.ObjectHandle) error {
-	err := obj.Delete(ctx)
-	if errors.Is(err, storage.ErrObjectNotExist) {
+func (s *Store) delete(ctx context.Context, name string) error {
+	err := retry(ctx, func() error { return s.service.Objects.Delete(s.bucket, name).Context(ctx).Do() })
+	if err = wrap(err, s.bucket, false); errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
-	return s.wrap(err, false)
+	return err
 }
 
 // DeletePrefix lists the objects below prefix and removes them, several at
@@ -320,7 +330,7 @@ func (s *Store) DeletePrefix(ctx context.Context, prefix string) (int, error) {
 	for range deleteConcurrency {
 		wg.Go(func() {
 			for name := range names {
-				if err := s.delete(ctx, s.bucket.Object(name)); err != nil {
+				if err := s.delete(ctx, name); err != nil {
 					fail(fmt.Errorf("delete %s: %w", strings.TrimPrefix(name, s.prefix+"/"), err))
 					continue
 				}
@@ -330,33 +340,55 @@ func (s *Store) DeletePrefix(ctx context.Context, prefix string) (int, error) {
 			}
 		})
 	}
-	query := &storage.Query{Prefix: store.Join(s.prefix, prefix) + "/"}
-	if err := query.SetAttrSelection([]string{"Name"}); err != nil {
-		return 0, err
-	}
-	it := s.bucket.Objects(ctx, query)
-list:
-	for {
-		attrs, err := it.Next()
-		if errors.Is(err, iterator.Done) {
-			break
+	err := s.pages(ctx, s.name(prefix)+"/", "", func(page *raw.Objects) error {
+		for _, item := range page.Items {
+			select {
+			case names <- item.Name:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
-		if err != nil {
-			fail(s.wrap(err, true))
-			break
-		}
-		select {
-		case names <- attrs.Name:
-		case <-ctx.Done():
-			break list
-		}
-	}
+		return nil
+	}, "items(name)", "nextPageToken")
 	close(names)
 	wg.Wait()
+	if err != nil {
+		fail(wrap(err, s.bucket, true))
+	}
 	if firstErr == nil && ctx.Err() != nil {
 		firstErr = ctx.Err()
 	}
 	return deleted, firstErr
+}
+
+// pages lists the objects below an object name prefix page by page; with
+// a delimiter one level only. Every page is retried on its own.
+func (s *Store) pages(ctx context.Context, prefix, delimiter string, f func(*raw.Objects) error, fields ...googleapi.Field) error {
+	token := ""
+	for {
+		var page *raw.Objects
+		err := retry(ctx, func() error {
+			call := s.service.Objects.List(s.bucket).Prefix(prefix).Fields(fields...).Context(ctx)
+			if delimiter != "" {
+				call = call.Delimiter(delimiter)
+			}
+			if token != "" {
+				call = call.PageToken(token)
+			}
+			var err error
+			page, err = call.Do()
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if err := f(page); err != nil {
+			return err
+		}
+		if token = page.NextPageToken; token == "" {
+			return nil
+		}
+	}
 }
 
 // List returns one level below prefix.
@@ -364,7 +396,7 @@ func (s *Store) List(ctx context.Context, prefix string) (store.Listing, error) 
 	if err := store.ValidatePrefix(prefix); err != nil {
 		return store.Listing{}, err
 	}
-	full := store.Join(s.prefix, prefix)
+	full := s.name(prefix)
 	if full != "" {
 		full += "/"
 	}
@@ -372,31 +404,24 @@ func (s *Store) List(ctx context.Context, prefix string) (store.Listing, error) 
 	if s.prefix != "" {
 		strip = s.prefix + "/"
 	}
-	query := &storage.Query{Prefix: full, Delimiter: "/"}
-	if err := query.SetAttrSelection([]string{"Name", "Size", "Updated"}); err != nil {
-		return store.Listing{}, err
-	}
 	var out store.Listing
-	it := s.bucket.Objects(ctx, query)
-	for {
-		attrs, err := it.Next()
-		if errors.Is(err, iterator.Done) {
-			break
-		}
-		if err != nil {
-			return store.Listing{}, s.wrap(err, true)
-		}
-		if attrs.Prefix != "" {
-			if dir, ok := strings.CutSuffix(strings.TrimPrefix(attrs.Prefix, strip), "/"); ok && store.ValidateKey(dir) == nil {
+	err := s.pages(ctx, full, "/", func(page *raw.Objects) error {
+		for _, p := range page.Prefixes {
+			if dir, ok := strings.CutSuffix(strings.TrimPrefix(p, strip), "/"); ok && store.ValidateKey(dir) == nil {
 				out.Prefixes = append(out.Prefixes, dir)
 			}
-			continue
 		}
-		key := strings.TrimPrefix(attrs.Name, strip)
-		if store.ValidateKey(key) != nil {
-			continue // not an object of kbo
+		for _, item := range page.Items {
+			key := strings.TrimPrefix(item.Name, strip)
+			if store.ValidateKey(key) != nil {
+				continue // not an object of kbo
+			}
+			out.Objects = append(out.Objects, store.Object{Key: key, Size: int64(item.Size), Modified: modified(item.Updated)}) //nolint:gosec // as above
 		}
-		out.Objects = append(out.Objects, store.Object{Key: key, Size: attrs.Size, Modified: modified(attrs.Updated)})
+		return nil
+	}, "items(name,size,updated)", "prefixes", "nextPageToken")
+	if err != nil {
+		return store.Listing{}, wrap(err, s.bucket, true)
 	}
 	slices.Sort(out.Prefixes)
 	out.Prefixes = slices.Compact(out.Prefixes)
@@ -404,18 +429,62 @@ func (s *Store) List(ctx context.Context, prefix string) (store.Listing, error) 
 	return out, nil
 }
 
-func modified(t time.Time) time.Time {
-	if t.IsZero() {
-		return time.Now().UTC()
+// modified parses a time of the API, now when it is missing.
+func modified(s string) time.Time {
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.UTC()
 	}
-	return t.UTC()
+	return time.Now().UTC()
+}
+
+// retry calls f until it succeeds, fails for a reason that does not pass,
+// or has been called attempts times.
+func retry(ctx context.Context, f func() error) error {
+	bo := backoff // a Backoff keeps state: one per call
+	for attempt := 1; ; attempt++ {
+		err := f()
+		if err == nil || attempt == attempts || !retryable(err) {
+			return err
+		}
+		timer := time.NewTimer(bo.Pause())
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
+	}
+}
+
+// retryable reports whether a failed request may succeed when it is sent
+// again: throttling, a server error or a network failure, but neither a
+// refused key nor an ended context.
+func retryable(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if authErr, ok := errors.AsType[*auth.Error](err); ok && authErr.Response != nil {
+		return authErr.Response.StatusCode >= 500
+	}
+	if apiErr, ok := errors.AsType[*googleapi.Error](err); ok {
+		switch apiErr.Code {
+		case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError,
+			http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true
+		}
+		return false
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	var urlErr *url.Error
+	return errors.As(err, &netErr) || errors.As(err, &urlErr)
 }
 
 // wrap maps the errors of the client to the store's errors. bucketWide
 // says that the call was about the bucket rather than one object (a
 // listing or an upload), so that "not found" means the bucket is missing.
-func (s *Store) wrap(err error, bucketWide bool) error { return wrap(err, s.name, bucketWide) }
-
 func wrap(err error, bucket string, bucketWide bool) error {
 	if err == nil {
 		return nil
@@ -423,18 +492,11 @@ func wrap(err error, bucket string, bucketWide bool) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	missingBucket := fmt.Errorf("%w: bucket %q does not exist", store.ErrUnavailable, bucket)
-	switch {
-	case errors.Is(err, storage.ErrBucketNotExist):
-		return missingBucket
-	case errors.Is(err, storage.ErrObjectNotExist):
-		return fmt.Errorf("%w: %w", store.ErrNotFound, err)
-	}
 	if apiErr, ok := errors.AsType[*googleapi.Error](err); ok {
 		message := fmt.Sprintf("%s (HTTP %d)", strings.TrimSpace(apiErr.Message), apiErr.Code)
 		switch {
 		case apiErr.Code == http.StatusNotFound && bucketWide:
-			return missingBucket
+			return fmt.Errorf("%w: bucket %q does not exist", store.ErrUnavailable, bucket)
 		case apiErr.Code == http.StatusNotFound:
 			return fmt.Errorf("%w: %s", store.ErrNotFound, message)
 		case apiErr.Code == http.StatusUnauthorized || apiErr.Code == http.StatusForbidden:
@@ -450,7 +512,7 @@ func wrap(err error, bucket string, bucketWide bool) error {
 	}
 	var netErr net.Error
 	var urlErr *url.Error
-	if errors.As(err, &urlErr) || errors.As(err, &netErr) {
+	if errors.As(err, &netErr) || errors.As(err, &urlErr) {
 		return fmt.Errorf("%w: %w", store.ErrUnavailable, err)
 	}
 	return err

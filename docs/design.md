@@ -275,20 +275,24 @@ Package `internal/gateway`; the package comment lists the protocol.
   to the store's errors (`BlobNotFound` → not found, `ContainerNotFound`
   → unavailable, authentication and authorization failures →
   unauthorized, throttling and server errors → unavailable).
-- **Google Cloud Storage** (`internal/store/gcs`): the JSON API, at
+- **Google Cloud Storage** (`internal/store/gcs`): the JSON API through
+  Google's generated client (`google.golang.org/api/storage/v1`), at
   `spec.gcs.endpoint` when set (`/storage/v1/` appended to a URL without
   a path); credentials are the JSON key of a service account, and no
   other credential type is accepted (a credential configuration of
-  another type can run a program or fetch a URL). Writes are resumable
-  uploads in 16 MiB chunks (a stream that ends within the first chunk is
-  one request), retried even though they are not conditional (every
-  write replaces the object with the same bytes), and abandoned by
-  cancelling their context when the stream or the context fails; the
-  object appears only at the last chunk. Reads use the JSON API. Other
-  calls are retried at most four times (about 15 s), so a storage that
-  is gone is reported within one probe. A 404 of a listing or an upload
-  means a missing bucket (unavailable), of an object a missing object.
-  The client's metrics and tracing are turned off.
+  another type can run a program or fetch a URL). A stream that ends
+  within the first 16 MiB chunk is one request; a longer one a resumable
+  upload in 16 MiB chunks, one chunk in memory, with a CRC32C of the
+  whole object sent with the last chunk. The object appears only with
+  that last chunk: a stream that fails or a context that ends stops the
+  upload before it. Uploads are retried even though they are not
+  conditional (every write replaces the object with the same bytes).
+  A read asks for the object's generation and then reads exactly that
+  generation. Other calls are retried at most four times (about 15 s,
+  throttling, server errors and network failures only), so a storage
+  that is gone is reported within one probe. A 404 of a listing or an
+  upload means a missing bucket (unavailable), of an object a missing
+  object. Telemetry of the client is turned off.
 - **SFTP** (`internal/store/sftp`): files below `spec.sftp.path` (it
   must exist; relative paths start at the login directory) on one SSH
   connection that the gateway opens on first use, checks every 20 s

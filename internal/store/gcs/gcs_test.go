@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"cloud.google.com/go/storage"
 	"google.golang.org/api/googleapi"
+	raw "google.golang.org/api/storage/v1"
 
 	"filippo.io/age"
 
@@ -114,6 +115,7 @@ func TestNewRefusesABrokenConfiguration(t *testing.T) {
 		"no bucket":             {},
 		"a prefix that escapes": {Bucket: "kbo", Prefix: "../x"},
 		"a broken endpoint":     {Bucket: "kbo", Endpoint: "gcs:4443"},
+		"a chunk below 256 KiB": {Bucket: "kbo", ChunkSize: 64 << 10},
 		"another credential":    {Bucket: "kbo", CredentialsJSON: []byte(`{"type": "external_account"}`)},
 	} {
 		if _, err := New(ctx, cfg); err == nil {
@@ -129,8 +131,6 @@ func TestWrapMapsServiceErrorsToStoreErrors(t *testing.T) {
 		bucketWide bool
 		want       error
 	}{
-		{"a missing object", storage.ErrObjectNotExist, false, store.ErrNotFound},
-		{"a missing bucket", storage.ErrBucketNotExist, false, store.ErrUnavailable},
 		{"a 404 of an object", &googleapi.Error{Code: 404, Message: "No such object"}, false, store.ErrNotFound},
 		{"a 404 of a listing", &googleapi.Error{Code: 404, Message: "The specified bucket does not exist."}, true, store.ErrUnavailable},
 		{"a 401", &googleapi.Error{Code: 401}, false, store.ErrUnauthorized},
@@ -152,6 +152,40 @@ func TestWrapMapsServiceErrorsToStoreErrors(t *testing.T) {
 	}
 	if got := wrap(&googleapi.Error{Code: 400}, "kbo", false); errors.Is(got, store.ErrNotFound) || errors.Is(got, store.ErrUnavailable) || errors.Is(got, store.ErrUnauthorized) {
 		t.Errorf("wrap of a 400 = %v", got)
+	}
+}
+
+func TestRetryableErrors(t *testing.T) {
+	for _, err := range []error{
+		&googleapi.Error{Code: 429}, &googleapi.Error{Code: 503}, &googleapi.Error{Code: 408},
+		&url.Error{Op: "Get", URL: "http://gcs:4443", Err: &net.OpError{Op: "dial", Err: errors.New("connection refused")}},
+		fmt.Errorf("read: %w", io.ErrUnexpectedEOF),
+	} {
+		if !retryable(err) {
+			t.Errorf("%v is not retried", err)
+		}
+	}
+	for _, err := range []error{
+		&googleapi.Error{Code: 404}, &googleapi.Error{Code: 403}, &googleapi.Error{Code: 400},
+		context.Canceled, fmt.Errorf("put: %w", context.DeadlineExceeded), errors.New("the source broke"),
+	} {
+		if retryable(err) {
+			t.Errorf("%v is retried", err)
+		}
+	}
+}
+
+func TestRetryStopsAfterTheLastAttempt(t *testing.T) {
+	calls := 0
+	err := retry(context.Background(), func() error { calls++; return &googleapi.Error{Code: 400} })
+	if calls != 1 || err == nil {
+		t.Errorf("a request that cannot succeed was sent %d times (%v)", calls, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls = 0
+	if err := retry(ctx, func() error { calls++; return &googleapi.Error{Code: 503} }); calls != 1 || err == nil {
+		t.Errorf("after the context ended the request was sent %d times (%v)", calls, err)
 	}
 }
 
@@ -201,11 +235,11 @@ func emulator(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { admin.Close() })
 	storetest.WaitFor(t, time.Minute, func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return admin.bucket.Create(ctx, "kbo-test", nil)
+		_, err := admin.service.Buckets.Insert("kbo-test", &raw.Bucket{Name: "kbo"}).Context(ctx).Do()
+		return err
 	})
 	return endpoint
 }
@@ -217,7 +251,6 @@ func open(t *testing.T, cfg Config) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.Close() })
 	return s
 }
 

@@ -43,8 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The `kbo` binary grows from 56 MiB to 77 MiB, most of it the Google
-  Cloud Storage client library.
+- The `kbo` binary grows from 56 MiB to 61 MiB with the three new
+  destinations.
 
 ### Security
 
