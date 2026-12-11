@@ -275,6 +275,45 @@ func TestCreateRestore(t *testing.T) {
 	}
 }
 
+func TestCreateSelectiveRestore(t *testing.T) {
+	s, c := connect(t, true, backup("done", "s3", kbov1.BackupCompleted, t0, nil))
+	var created Created
+	args := map[string]any{
+		"backup": "done", "name": "files", "manifests": false, "overwrite": true,
+		"objects": []map[string]any{{"kind": "ConfigMap", "namespace": "shop", "name": "settings"}, {"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "web"}},
+		"volumeItems": []map[string]any{
+			{"namespace": "shop", "claim": "data", "paths": []string{"db/a", "/conf/"}},
+			{"namespace": "shop", "claim": "data", "targetClaim": "compare", "targetPath": "restored"},
+		},
+	}
+	if msg := call(t, s, "create_restore", args, &created); msg != "" {
+		t.Fatal(msg)
+	}
+	var r kbov1.Restore
+	if err := c.Get(context.Background(), types.NamespacedName{Name: "files"}, &r); err != nil {
+		t.Fatal(err)
+	}
+	spec := r.Spec
+	if spec.ManifestsEnabled() || !spec.Volumes.Overwrite || len(spec.Manifests.IncludedObjects) != 2 || spec.Manifests.IncludedObjects[1].Group != "apps" {
+		t.Errorf("restore spec = %+v", spec)
+	}
+	if items := spec.Volumes.Items; len(items) != 2 || len(items[0].Paths) != 2 || items[1].TargetClaim != "compare" || items[1].TargetPath != "restored" {
+		t.Errorf("volume items = %+v", items)
+	}
+
+	for _, bad := range []map[string]any{
+		{"backup": "done", "volumeItems": []map[string]any{{"namespace": "shop", "claim": "data", "paths": []string{"../etc"}}}},
+		{"backup": "done", "volumeItems": []map[string]any{{"namespace": "shop", "claim": "data", "targetPath": "/"}}},
+		{"backup": "done", "volumeItems": []map[string]any{{"namespace": "shop"}}},
+		{"backup": "done", "volumes": false, "volumeItems": []map[string]any{{"namespace": "shop", "claim": "data"}}},
+		{"backup": "done", "objects": []map[string]any{{"namespace": "shop", "name": "x"}}},
+	} {
+		if msg := call(t, s, "create_restore", bad, nil); msg == "" {
+			t.Errorf("create_restore %v was accepted", bad)
+		}
+	}
+}
+
 func TestSuspendSchedule(t *testing.T) {
 	schedule := &kbov1.BackupSchedule{ObjectMeta: metav1.ObjectMeta{Name: "nightly"}, Spec: kbov1.BackupScheduleSpec{Schedule: "@daily"}}
 	s, c := connect(t, true, schedule)
