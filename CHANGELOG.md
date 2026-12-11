@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A storage whose gateway probe fails from the start (wrong credentials,
+  a missing bucket) shows the probe's error
+  (`The storage cannot be used: …`, reason `StorageUnavailable`) instead
+  of `The storage gateway is starting` for ever: the operator asks the
+  gateway pod for its status at the pod's address, with the
+  certificate still checked against the Service's name, since the
+  Service has no endpoint while the probe fails. A storage that was
+  never ready now records a Warning Event for such a problem too.
+
 ## [0.6.1] - 2026-12-10
 
 ### Added

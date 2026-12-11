@@ -238,7 +238,18 @@ Package `internal/gateway`; the package comment lists the protocol.
   no reconcile for longer.
 - `/readyz` is the pod's readiness probe: 200 when the last storage probe
   (write, read back, delete a small object; list only for a read-only
-  storage) succeeded. `/v1/status` returns the probe's error to the manager.
+  storage) succeeded. It needs no token and so says nothing more than
+  `ready` or `not ready`. `/v1/status` returns the probe's error, to an
+  admin token without a prefix only (the manager's).
+- **Status of a gateway that is not ready**: while its probe fails, a
+  gateway is not ready and its Service has no endpoint. The manager
+  therefore asks the gateway pod for `/v1/status` at the pod's own
+  address (`<pod IP>:8443`), still over TLS and with the certificate
+  checked against the Service's name it is issued for. Agents and other
+  readers keep using the Service, which leads only to a ready gateway:
+  nothing reaches a gateway that is not ready but the manager's status
+  call. (Publishing the Service's not-ready addresses would let every
+  client reach such a gateway.)
 - **NFS**: the manager creates a PersistentVolume
   `kbo-gateway-<storage>-<hash>` (`nfs` source, the spec's `mountOptions`,
   reclaim policy `Retain`, capacity nominal) and a pre-bound claim in the
@@ -808,8 +819,12 @@ cached.
    (§4), the NFS volume pair, the Deployment and the Service. The pod template carries a checksum of everything it depends
    on, so a change of credentials restarts the gateway.
 3. `Ready` follows the Deployment's availability; when it is not ready the
-   message is the gateway's probe error (`/v1/status`) or the pod's waiting
-   reason (for example a failed mount).
+   message is the gateway's probe error (`/v1/status` of the running pod,
+   §4: `The storage cannot be used: …`, reason `StorageUnavailable`) or
+   the pod's waiting reason (for example a failed mount). A `Warning`
+   Event with the reason is emitted when a ready storage stops being
+   ready, and when the reason changes to one other than a starting
+   gateway (`GatewayNotReady`), also for a storage that was never ready.
 4. **Import**: every `syncPeriod` (default 10m, `0s` off) list
    `backups/`; for every directory with an index and without a Backup
    object, create the Backup from the index (its `storageRef` set to this

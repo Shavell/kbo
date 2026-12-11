@@ -692,6 +692,42 @@ func TestClientTLS(t *testing.T) {
 	})
 }
 
+// With DialAddress the client connects to that address, but still checks
+// the certificate against the name of its URL: the operator asks a
+// gateway's pod directly while the Service has no ready endpoint.
+func TestClientDialAddress(t *testing.T) {
+	gw := startGateway(t, nil)
+	address := strings.TrimPrefix(gw.url, "https://")
+
+	t.Run("a name the certificate holds", func(t *testing.T) {
+		// Nothing listens at port 1: the request reaches the gateway only
+		// through the address.
+		c, err := NewClient("https://localhost:1", adminToken, gw.ca, DialAddress(address))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+
+		r, err := c.Status(t.Context())
+
+		wantEqual(t, "Status", statusOf{r, failureOf(err)}, statusOf{Readiness: Readiness{Message: "the storage was not probed yet"}})
+	})
+
+	t.Run("a name the certificate does not hold", func(t *testing.T) {
+		c, err := NewClient("https://kbo-gateway-s3.kbo-system.svc:8443", adminToken, gw.ca, DialAddress(address))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+
+		_, err = c.Status(t.Context())
+
+		if err == nil || !strings.Contains(err.Error(), "certificate is valid for localhost, not kbo-gateway-s3.kbo-system.svc") {
+			t.Fatalf("Status = %v, want a certificate that does not match the name", err)
+		}
+	})
+}
+
 // The client and a gateway on a file store behave like any store.
 func TestClientConformsToTheStoreContract(t *testing.T) {
 	storetest.Run(t, func(t *testing.T) store.Store {

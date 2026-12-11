@@ -231,26 +231,25 @@ A storage that cannot be used is `Unavailable`; only a new storage
 whose gateway is being created shows `Pending` first, for one look of
 the operator (about 15 seconds), and then `Unavailable` with
 `The storage gateway is starting` until its gateway is ready. The message is
-also in the `Ready` condition, and a storage that was ready records a
-Warning Event with it when it stops being ready.
+also in the `Ready` condition. A Warning Event with it is recorded when
+a ready storage stops being ready, and when the storage gets a problem
+of its own (any reason but `GatewayNotReady`), also when it was never
+ready.
 
-A gateway whose probe fails is not ready, so the operator cannot ask
-it for the error: as long as the probe fails, the storage says
-`The storage gateway is starting` (reason `GatewayNotReady`), while the
-gateway pod runs but stays `0/1` ready. The probe's error is then only
-in the gateway's log:
+A gateway whose probe fails runs but stays `0/1` ready. The operator
+asks its pod for the probe's error directly, so the storage says
+`The storage cannot be used: <probe error>` (reason
+`StorageUnavailable`) from the first probe on, whether the probe fails
+from the gateway's start (wrong credentials, a missing bucket) or
+later. The gateway's log has the same error:
 
 ```bash
-kubectl -n kbo-system get pods -l kbo.kubebench.io/storage=<storage>
+kubectl get backupstorage <storage> -o wide
 kubectl -n kbo-system logs deploy/kbo-gateway-<storage> | grep 'storage probe failed' | tail -1
 ```
 
-The status shows the probe's error itself
-(`The storage cannot be used: …`, reason `StorageUnavailable`) only
-while a failing gateway is still ready: for up to about 30 seconds after
-a ready storage starts to fail, and only if the operator looks at it
-then. The Warning Event of that moment then has that reason; usually
-it has `GatewayNotReady`.
+The status says `The storage gateway is starting` only while the
+gateway pod does not run or does not answer yet.
 
 ### A Secret is missing or incomplete
 
@@ -275,8 +274,8 @@ them up without a restart.
 for example `FailedMount: …` for an NFS export or
 `cannot be scheduled: …` for a claim; or the storage stays at
 `The storage gateway is starting` while the gateway pod restarts. (A
-pod that runs without restarts but is not ready has a failing probe:
-see [Storages](#storages).)
+pod that runs without restarts but is not ready has a failing probe,
+and the storage shows its error: see [Storages](#storages).)
 
 **Cause.** The pod cannot mount the export or the claim, cannot be
 placed, or exits at start. A gateway that exits logs why, for example
@@ -290,9 +289,9 @@ entries below.
 ### S3: access denied, wrong bucket or endpoint
 
 **Symptom.** The storage stays `Unavailable` with
-`The storage gateway is starting`, and the gateway's log has
-`storage probe failed` with one of these errors
-([above](#storages)):
+`The storage cannot be used: <error>` (reason `StorageUnavailable`,
+[above](#storages)), and the gateway's log has `storage probe failed`
+with the same error, one of:
 
 - `write: storage access denied: … (AccessDenied)`
   (also `InvalidAccessKeyId`, `SignatureDoesNotMatch`, `ExpiredToken`)
@@ -317,9 +316,9 @@ authority with `caBundleSecretRef` instead of `insecureSkipTLSVerify`.
 ### NFS: mount fails or writes are refused
 
 **Symptom.** `The storage gateway does not start: FailedMount: …`, or
-the storage stays `Unavailable` with `The storage gateway is starting`
-and the gateway logs `storage probe failed` with
-`write: storage access denied: …: permission denied`. When the prefix
+the storage stays `Unavailable` with
+`The storage cannot be used: write: storage access denied: …: permission denied`
+(the gateway logs it as `storage probe failed`). When the prefix
 directory does not exist yet, the gateway instead restarts and logs
 `kbo gateway: storage directory: …: permission denied`.
 
@@ -352,9 +351,8 @@ the gateway runs.
 ### A claim as storage: permission denied
 
 **Symptom.** A `pvc` storage stays `Unavailable` with
-`The storage gateway is starting`, and the gateway logs
-`storage probe failed` with
-`write: storage access denied: …: permission denied`, or, when the
+`The storage cannot be used: write: storage access denied: …: permission denied`
+(the gateway logs it as `storage probe failed`), or, when the
 prefix directory does not exist yet, restarts and logs
 `kbo gateway: storage directory: …: permission denied`.
 

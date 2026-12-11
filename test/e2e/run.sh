@@ -130,6 +130,29 @@ EOF
 
 log "cluster a: SQLite datastore"
 cluster a
+
+log "a storage with wrong credentials shows the probe's error"
+kubectl -n kbo-system create secret generic wrong-credentials \
+  --from-literal=accessKeyId=kboe2ewrongaccesskey --from-literal=secretAccessKey=kboe2ewrongsecretkey0000000000000000000 >/dev/null
+kubectl apply -f - >/dev/null <<'EOF'
+apiVersion: kbo.kubebench.io/v1alpha1
+kind: BackupStorage
+metadata: {name: wrong-credentials}
+spec:
+  prefix: wrong
+  syncPeriod: 0s
+  s3: {endpoint: "http://s3:7070", bucket: kbo, credentialsSecretRef: {name: wrong-credentials}}
+EOF
+storage_reason() { kubectl get backupstorage wrong-credentials -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'; }
+wait_for 180 bash -c "[[ \$(kubectl get backupstorage wrong-credentials -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].reason}') == StorageUnavailable ]]" ||
+  fail "a storage with wrong credentials has reason $(storage_reason): $(kubectl get backupstorage wrong-credentials -o jsonpath='{.status.message}')"
+kubectl get backupstorage wrong-credentials -o jsonpath='{.status.message}' | grep -q '^The storage cannot be used: write: storage access denied' ||
+  fail "the message of a storage with wrong credentials: $(kubectl get backupstorage wrong-credentials -o jsonpath='{.status.message}')"
+wait_for 30 bash -c "kubectl get events -n default --field-selector involvedObject.name=wrong-credentials,reason=StorageUnavailable,type=Warning --no-headers | grep -q ." ||
+  fail "no Warning Event StorageUnavailable for a storage that was never ready"
+kubectl delete backupstorage wrong-credentials --wait --timeout=120s >/dev/null
+kubectl -n kbo-system delete secret wrong-credentials >/dev/null
+
 kubectl apply -f "$root/test/e2e/workload.yaml" >/dev/null
 kubectl -n shop rollout status deploy/web --timeout=180s >/dev/null
 wait_for 60 kubectl -n shop exec deploy/web -- test -s /data/sub/blob.sha256

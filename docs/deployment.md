@@ -142,14 +142,15 @@ object:
 
 ```bash
 kubectl get backupstorage                 # TYPE, TARGET, PHASE, BACKUPS
-kubectl describe backupstorage s3         # why it is not ready
-kubectl -n kbo-system logs deploy/kbo-gateway-s3 | grep 'storage probe failed'
+kubectl get backupstorage s3 -o wide      # MESSAGE: why it is not ready
+kubectl describe backupstorage s3         # the Ready condition and Warning Events
 ```
 
-A gateway whose probe fails is not ready, and the operator cannot ask it
-why: such a storage shows `The storage gateway is starting` for as long
-as the probe fails, also for wrong credentials or a missing bucket. The
-probe's error is in the gateway's log
+A gateway whose probe fails is not ready; the storage then shows the
+probe's error, for example for wrong credentials
+`The storage cannot be used: write: storage access denied: … (InvalidAccessKeyId)`,
+and records it in a Warning Event `StorageUnavailable`. The gateway's
+log has it too, as `storage probe failed`
 ([troubleshooting](troubleshooting.md#storages)).
 
 Several clusters can share one destination with a `prefix` each. Every

@@ -30,17 +30,43 @@ type Client struct {
 
 var _ store.Store = (*Client)(nil)
 
+// Option changes how a Client reaches its gateway.
+type Option func(*clientOptions)
+
+type clientOptions struct {
+	dialAddress string
+}
+
+// DialAddress makes the client connect to address ("host:port") instead of
+// the host of its URL. The certificate is still checked against the URL's
+// host name: the operator uses it to ask a gateway pod for its status at
+// the pod's address while the Service has no ready endpoint.
+func DialAddress(address string) Option {
+	return func(o *clientOptions) { o.dialAddress = address }
+}
+
 // NewClient returns a client for the gateway at baseURL (for example
 // "https://kbo-gateway-s3.kbo-system.svc:8443") that authenticates with
 // token. caPEM holds the certificate the gateway serves; it is the only
 // certificate the client trusts. caPEM may be empty for an http:// URL.
-func NewClient(baseURL, token string, caPEM []byte) (*Client, error) {
+func NewClient(baseURL, token string, caPEM []byte, opts ...Option) (*Client, error) {
 	base, err := baseURLOf(baseURL)
 	if err != nil {
 		return nil, err
 	}
+	var o clientOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	dial := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	if o.dialAddress != "" {
+		next := dial
+		dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return next(ctx, network, o.dialAddress)
+		}
+	}
 	transport := &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:           dial,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 10 * time.Second,
 		// A PUT is answered when the storage has committed the object,

@@ -310,15 +310,16 @@ after their `timeout`; Restores from it wait; no backups are imported.
 | `SecretInvalid` | `Secret kbo-system/<secret> has no key "accessKeyId"`; age keys that cannot be used |
 | `ClaimNotFound` | `PersistentVolumeClaim kbo-system/<claim> does not exist` |
 | `GatewayNotReady` | `The storage gateway is starting`, `… is being created`, `… does not start: <reason>` |
-| `StorageUnavailable` | `The storage cannot be used: <probe error>`, only briefly (below) |
+| `StorageUnavailable` | `The storage cannot be used: <probe error>` |
 
 The gateway probes the storage every minute; a gateway whose probe
-fails is not ready, and the operator cannot ask it. Whenever the probe
-fails, from the gateway's start (wrong credentials, a missing bucket)
-or later, the message soon becomes `The storage gateway is starting`,
-and the cause is only in the gateway's log as `storage probe failed`.
-`StorageUnavailable` shows only in the half minute before the gateway
-is marked not ready.
+fails is not ready. The operator asks the gateway's pod for the error
+directly, so whenever the probe fails, from the gateway's start (wrong
+credentials, a missing bucket) or later, the message names the cause,
+for example
+`The storage cannot be used: write: storage access denied: … (SignatureDoesNotMatch)`.
+`The storage gateway is starting` means that the gateway pod does not
+run or answer yet.
 
 **Check.**
 
@@ -326,11 +327,10 @@ is marked not ready.
 kubectl get backupstorage s3 -o wide
 kubectl get backupstorage s3 -o jsonpath='{.status.conditions[?(@.type=="Ready")]}{"\n"}'
 kubectl -n kbo-system get pods -l kbo.kubebench.io/storage=s3
-kubectl -n kbo-system logs deploy/kbo-gateway-s3 | grep 'storage probe failed' | tail -1
 kubectl -n kbo-system describe pod -l kbo.kubebench.io/storage=s3
 ```
 
-The log line names the cause, for example wrong credentials:
+The gateway's log has the probe's error too:
 
 ```text
 {"time":"…","level":"WARN","msg":"storage probe failed","error":"write: storage access denied: … (SignatureDoesNotMatch)"}
@@ -429,7 +429,7 @@ default); the status and the metrics stay.
 | Kind | Reason | Type | When |
 |---|---|---|---|
 | BackupStorage | `Ready` | Normal | The storage became ready |
-| BackupStorage | `SecretNotFound`, `SecretInvalid`, `ClaimNotFound`, `GatewayNotReady`, `StorageUnavailable` | Warning | A ready storage stopped being ready; a storage that never was ready records none |
+| BackupStorage | `SecretNotFound`, `SecretInvalid`, `ClaimNotFound`, `GatewayNotReady`, `StorageUnavailable` | Warning | A ready storage stopped being ready, or a storage got another problem than a starting gateway (`GatewayNotReady`), also before it was ever ready |
 | BackupStorage | `Imported`, `ImportFailed` | Normal, Warning | The scan imported a backup, or could not |
 | Backup | `Started`, `Completed` | Normal | The run started, or completed with its size |
 | Backup | `PartiallyFailed`, `Failed` | Warning | The run ended so, with its message |
@@ -537,8 +537,9 @@ kubectl get backupschedules -o json | jq -r --argjson max 93600 '
 - `PartiallyFailed` counts as failed for `KboBackupFailed` and never
   as a success for the age alerts, although the backup is restorable.
 - `kbo_storage_backups` changes only at the import scan.
-- A storage that never was ready records no Warning Event; watch the
-  alert or the phase.
+- A storage that never was ready records no Warning Event while its
+  gateway is merely starting (`GatewayNotReady`); watch the alert or
+  the phase.
 - An invalid schedule is accepted by the API server and only shows in
   its `Ready` condition and in the missing next run; the chart alerts
   on it only after `maxBackupAgeSeconds`.
